@@ -17,7 +17,10 @@ class LodnarbService : Service() {
         const val NOTIFICATION_ID = 1
         const val CHANNEL_ID = "lodnarb_service"
         const val ACTION_UPDATE_STATUS = "com.postcog.lodnarb.UPDATE_STATUS"
+        const val ACTION_STOP_CHAT = "com.postcog.lodnarb.STOP_CHAT"
+        const val ACTION_MUSIC_KEEPALIVE = "com.postcog.lodnarb.MUSIC_KEEPALIVE"
         const val EXTRA_STATUS = "status"
+        const val EXTRA_MUSIC_ACTIVE = "music_active"
     }
 
     // Whether we've already promoted ourselves to a foreground service. The first
@@ -26,6 +29,10 @@ class LodnarbService : Service() {
     // delivers (e.g. a START_STICKY restart, or updateNotification racing the
     // initial start), so we must startForeground there too before notify().
     private var isForeground = false
+    private var chatActive = false
+    private var musicActive = false
+    private var chatStatus: String = "LODNARB is ready"
+    private var musicStatus: String? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -33,7 +40,37 @@ class LodnarbService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val action = intent?.action
         val status = intent?.getStringExtra(EXTRA_STATUS)
+
+        when (action) {
+            ACTION_MUSIC_KEEPALIVE -> {
+                val active = intent.getBooleanExtra(EXTRA_MUSIC_ACTIVE, false)
+                musicActive = active
+                musicStatus = if (active) (status ?: musicStatus ?: "Making music...") else null
+                if (!musicActive && !chatActive) {
+                    if (isForeground) stopForeground(STOP_FOREGROUND_REMOVE)
+                    isForeground = false
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
+            }
+            ACTION_STOP_CHAT -> {
+                chatActive = false
+                if (!musicActive) {
+                    if (isForeground) stopForeground(STOP_FOREGROUND_REMOVE)
+                    isForeground = false
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
+            }
+            else -> {
+                chatActive = true
+                if (status != null) chatStatus = status
+            }
+        }
+
+        val display = if (musicActive && !musicStatus.isNullOrBlank()) musicStatus!! else chatStatus
 
         if (!isForeground) {
             // Always go foreground on the first start, using the status as the
@@ -43,15 +80,15 @@ class LodnarbService : Service() {
             // an IllegalStateException). There is no model to keep then: end quietly instead of
             // taking the app down (BUGS #153). The next app start starts the service again.
             try {
-                startForegroundCompat(status ?: "LODNARB is ready")
+                startForegroundCompat(display)
             } catch (e: IllegalStateException) {
                 Log.w("LodnarbService", "not allowed to run in the foreground now")
                 stopSelf()
                 return START_NOT_STICKY
             }
-        } else if (status != null) {
+        } else {
             // Already foreground — just refresh the notification text.
-            updateNotification(status)
+            updateNotification(display)
         }
 
         return START_STICKY

@@ -11,6 +11,7 @@ export function MusicAddonSwitch() {
   const router = useRouter();
   const loaded = useMusicAddonStore((s) => s.loaded);
   const enabled = useMusicAddonStore((s) => s.config.enabled);
+  const engineAvailable = useMusicAddonStore((s) => s.engineAvailable);
   const hydrate = useMusicAddonStore((s) => s.hydrate);
   const setEnabled = useMusicAddonStore((s) => s.setEnabled);
   const [error, setError] = useState<string | null>(null);
@@ -35,7 +36,9 @@ export function MusicAddonSwitch() {
       <View style={styles.row}>
         <View style={styles.copy}>
           <Text style={styles.title}>{t("music.addons.enable")}</Text>
-          <Text style={styles.hint}>{t("music.addons.enableHint")}</Text>
+          <Text style={styles.hint}>
+            {engineAvailable ? t("music.addons.enableHint") : t("music.addons.engineMissing")}
+          </Text>
         </View>
         <Switch
           value={enabled}

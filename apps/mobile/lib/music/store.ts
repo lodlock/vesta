@@ -16,10 +16,17 @@ import {
   type MusicPlaybackState,
   type MusicSharer,
 } from "./audio-and-share";
-import { FakeChatEngineSuspender, type ChatEngineSuspender } from "./chat-suspender";
+import {
+  ChatRestoreError,
+  FakeChatEngineSuspender,
+  RealChatEngineSuspender,
+  type ChatEngineSuspender,
+} from "./chat-suspender";
 import { MusicController, type MusicRunOutcome } from "./controller";
 import type { MusicEngine, MusicEngineError, MusicEngineState, MusicModelsSnapshot } from "./engine";
 import { FakeMusicEngine, isRequiredModelSetInstalled } from "./fake-engine";
+import { createDefaultMusicEngine } from "./native-engine";
+import { clearActiveSongMarker, loadActiveSongMarker, saveActiveSongMarker } from "./recovery";
 import { noopMusicLogger, sanitizeMusicMessage, type MusicLogger } from "./privacy";
 import { sqliteMusicSongStore, type MusicSongStore } from "./songs";
 import {
@@ -49,9 +56,11 @@ export interface MusicDependencies {
   logger: MusicLogger;
 }
 
+const initialEngine = createDefaultMusicEngine();
+
 const defaultDeps: MusicDependencies = {
-  engine: new FakeMusicEngine({ installedModels: [] }),
-  suspender: new FakeChatEngineSuspender({ hadLoadedModel: false }),
+  engine: initialEngine.engine,
+  suspender: new RealChatEngineSuspender(),
   songStore: sqliteMusicSongStore,
   player: new FakeMusicAudioPlayer(),
   sharer: new FakeMusicSharer(),
@@ -60,12 +69,18 @@ const defaultDeps: MusicDependencies = {
 };
 
 let deps: MusicDependencies = defaultDeps;
-let controller = new MusicController({
-  engine: deps.engine,
-  suspender: deps.suspender,
-  songStore: deps.songStore,
-  logger: deps.logger,
-});
+let controller = makeController(deps);
+
+function makeController(d: MusicDependencies): MusicController {
+  return new MusicController({
+    engine: d.engine,
+    suspender: d.suspender,
+    songStore: d.songStore,
+    logger: d.logger,
+    onSongStart: (jobId, suspendToken, startedAt) => saveActiveSongMarker({ jobId, suspendToken, startedAt }),
+    onSongSettled: () => clearActiveSongMarker(),
+  });
+}
 let unsubEngine: (() => void) | null = null;
 let unsubModels: (() => void) | null = null;
 let unsubPlayer: (() => void) | null = null;
@@ -180,6 +195,7 @@ export interface MusicStoreState {
   songsStatusText: string;
   isFakeEngine: boolean;
   isFakePlayer: boolean;
+  engineAvailable: boolean;
   isRunning: boolean;
 
   hydrate: () => Promise<void>;
@@ -270,15 +286,12 @@ async function persistConfig(config: MusicAddonConfig): Promise<void> {
 
 export function configureMusicDependencies(overrides: Partial<MusicDependencies>): void {
   deps = { ...defaultDeps, ...overrides };
-  controller = new MusicController({
-    engine: deps.engine,
-    suspender: deps.suspender,
-    songStore: deps.songStore,
-    logger: deps.logger,
-  });
+  controller = makeController(deps);
+  const available = deps.engine.isFake || createDefaultMusicEngine().available;
   useMusicAddonStore.setState({
     isFakeEngine: deps.engine.isFake || deps.suspender.isFake,
     isFakePlayer: deps.player.isFake,
+    engineAvailable: available,
   });
   attachSubscriptions();
 }
@@ -293,12 +306,7 @@ export function resetMusicDependenciesForTests(): void {
     filePicker: new FakeMusicFilePicker(),
     logger: noopMusicLogger,
   };
-  controller = new MusicController({
-    engine: deps.engine,
-    suspender: deps.suspender,
-    songStore: deps.songStore,
-    logger: deps.logger,
-  });
+  controller = makeController(deps);
   unsubEngine?.();
   unsubModels?.();
   unsubPlayer?.();
@@ -321,6 +329,7 @@ export function resetMusicDependenciesForTests(): void {
     songsStatusText: "",
     isFakeEngine: true,
     isFakePlayer: true,
+    engineAvailable: true,
     isRunning: false,
   });
 }
@@ -341,6 +350,7 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
   songsStatusText: "",
   isFakeEngine: deps.engine.isFake || deps.suspender.isFake,
   isFakePlayer: deps.player.isFake,
+  engineAvailable: initialEngine.available,
   isRunning: false,
 
   hydrate: async () => {
@@ -352,7 +362,39 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
       deps.engine.models.freeBytes().catch(() => null),
       deps.songStore.list().catch(() => []),
     ]);
+    const available = deps.engine.isFake || createDefaultMusicEngine().available;
     const ready = isRequiredModelSetInstalled(models, config.settings.model);
+
+    let statusText = !available
+      ? t("music.addons.engineMissing")
+      : ready
+        ? t("music.status.idle")
+        : t("music.status.modelsMissing");
+    let statusTone: MusicStatusTone = !available ? "warning" : ready ? "idle" : "warning";
+
+    // Recovery: if Android ended the app while a song was being made, say so and restore the chat.
+    const marker = await loadActiveSongMarker().catch(() => null);
+    if (marker) {
+      await clearActiveSongMarker().catch(() => undefined);
+      if (marker.suspendToken) {
+        try {
+          await deps.suspender.restore(marker.suspendToken);
+          statusText = t("music.status.appEndedRestored");
+          statusTone = "warning";
+        } catch (err) {
+          if (err instanceof ChatRestoreError && err.kind === "no_room") {
+            statusText = t("music.status.appEndedNoRoom");
+          } else {
+            statusText = t("music.status.appEndedFallback");
+          }
+          statusTone = "warning";
+        }
+      } else {
+        statusText = t("music.status.appEndedNoChat");
+        statusTone = "warning";
+      }
+    }
+
     set({
       loaded: true,
       config,
@@ -360,8 +402,9 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
       songs,
       isFakeEngine: deps.engine.isFake || deps.suspender.isFake,
       isFakePlayer: deps.player.isFake,
-      statusText: ready ? t("music.status.idle") : t("music.status.modelsMissing"),
-      statusTone: ready ? "idle" : "warning",
+      engineAvailable: available,
+      statusText,
+      statusTone,
     });
   },
 
@@ -442,6 +485,13 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
 
     const outcome = await controller.run(config.settings, draft);
 
+    const formatRestoreStatus = (base: string, err: string | null, kind?: import("./chat-suspender").ChatRestoreErrorKind | null): string => {
+      if (!err) return base;
+      if (kind === "no_room") return t("music.status.restoreNoRoom", { status: base });
+      if (kind === "restore_refused") return t("music.status.restoreRefused", { status: base });
+      return t("music.status.restoreWarning", { status: base, reason: err });
+    };
+
     if (outcome.kind === "completed") {
       const songs = await deps.songStore.list().catch(() => get().songs);
       const base = t("music.status.completed", { device: formatMusicDevice(outcome.deviceUsed) });
@@ -450,9 +500,7 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
         songs,
         progressText: "",
         statusTone: outcome.restoreError ? "warning" : "success",
-        statusText: outcome.restoreError
-          ? t("music.status.restoreWarning", { status: base, reason: outcome.restoreError })
-          : base,
+        statusText: formatRestoreStatus(base, outcome.restoreError, outcome.restoreErrorKind),
       });
     } else if (outcome.kind === "cancelled") {
       const base = t("music.status.cancelled");
@@ -460,9 +508,7 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
         isRunning: false,
         progressText: "",
         statusTone: outcome.restoreError ? "warning" : "idle",
-        statusText: outcome.restoreError
-          ? t("music.status.restoreWarning", { status: base, reason: outcome.restoreError })
-          : base,
+        statusText: formatRestoreStatus(base, outcome.restoreError, outcome.restoreErrorKind),
       });
     } else if (outcome.kind === "suspend_failed") {
       set({
@@ -482,9 +528,7 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
         isRunning: false,
         progressText: "",
         statusTone: "danger",
-        statusText: outcome.restoreError
-          ? t("music.status.restoreWarning", { status: base, reason: outcome.restoreError })
-          : base,
+        statusText: formatRestoreStatus(base, outcome.restoreError, outcome.restoreErrorKind),
       });
     }
 

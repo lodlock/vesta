@@ -1247,6 +1247,14 @@ export const EN = {
   "music.validation.invalidInteger": "Enter a whole number.",
   "music.validation.outOfRange": "Value is outside the allowed range.",
   "music.validation.abcNotAllowedWhenScoreOff": "Clear ABC or choose Melody/Full score.",
+  "music.addons.engineMissing": "The music engine is not in this app.",
+  "music.error.chatBusy": "Wait for the current chat answer to finish before making a song.",
+  "music.status.restoreNoRoom": "{status} Not enough NPU memory to restore the chat right now. Your saved chat was kept.",
+  "music.status.restoreRefused": "{status} The saved chat could not be restored. It will reload from your chat history next time.",
+  "music.status.appEndedRestored": "Android ended the app while a song was being made. Your chat was restored.",
+  "music.status.appEndedNoRoom": "Android ended the app while a song was being made. Not enough NPU memory to restore the chat right now; your saved chat was kept.",
+  "music.status.appEndedFallback": "Android ended the app while a song was being made. Your chat could not be restored and will reload from history next time.",
+  "music.status.appEndedNoChat": "Android ended the app while a song was being made.",
 } as const;
 
 export type StringId = keyof typeof EN;

@@ -1,7 +1,7 @@
 // Coordinates a song generation around chat engine suspend/restore (brief 042 §5).
 // Order: validate -> suspend chat -> start engine -> wait for terminal state -> fetch result -> ALWAYS restore chat.
 
-import type { ChatEngineSuspender, ChatSuspendToken } from "./chat-suspender";
+import { ChatRestoreError, type ChatEngineSuspender, type ChatRestoreErrorKind, type ChatSuspendToken } from "./chat-suspender";
 import type { MusicEngine, MusicEngineError, MusicEngineState } from "./engine";
 import {
   noopMusicLogger,
@@ -28,11 +28,13 @@ export type MusicRunOutcome =
       song: MusicSongRecord;
       deviceUsed: "npu" | "cpu";
       restoreError: string | null;
+      restoreErrorKind?: ChatRestoreErrorKind | null;
     }
   | {
       kind: "cancelled";
       jobId: string;
       restoreError: string | null;
+      restoreErrorKind?: ChatRestoreErrorKind | null;
     }
   | {
       kind: "validation_failed";
@@ -51,6 +53,7 @@ export type MusicRunOutcome =
       jobId: string;
       error: MusicEngineError;
       restoreError: string | null;
+      restoreErrorKind?: ChatRestoreErrorKind | null;
     };
 
 export interface MusicControllerDeps {
@@ -61,6 +64,9 @@ export interface MusicControllerDeps {
   nextJobId?: () => string;
   now?: () => number;
   pollIntervalMs?: number;
+  /** Optional persistence hook so an OS kill during a song can restore the chat on next launch. */
+  onSongStart?: (jobId: string, token: ChatSuspendToken, startedAt: number) => Promise<void>;
+  onSongSettled?: (jobId: string) => Promise<void>;
 }
 
 const TERMINAL: ReadonlySet<MusicEngineState["status"]> = new Set([
@@ -123,6 +129,8 @@ export class MusicController {
   private readonly nextJobId: () => string;
   private readonly now: () => number;
   private readonly pollIntervalMs: number;
+  private readonly onSongStart?: MusicControllerDeps["onSongStart"];
+  private readonly onSongSettled?: MusicControllerDeps["onSongSettled"];
   private activeJobId: string | null = null;
   private seq = 1;
 
@@ -134,6 +142,8 @@ export class MusicController {
     this.nextJobId = deps.nextJobId ?? (() => `song-${Date.now()}-${this.seq++}`);
     this.now = deps.now ?? (() => Date.now());
     this.pollIntervalMs = deps.pollIntervalMs ?? 50;
+    this.onSongStart = deps.onSongStart;
+    this.onSongSettled = deps.onSongSettled;
   }
 
   get currentJobId(): string | null {
@@ -167,6 +177,7 @@ export class MusicController {
 
     let token: ChatSuspendToken | null = null;
     let restoreError: string | null = null;
+    let restoreErrorKind: ChatRestoreErrorKind | null = null;
     let outcome: MusicRunOutcome | null = null;
 
     try {
@@ -177,6 +188,7 @@ export class MusicController {
           event: "music.chat_suspended",
           fields: { jobId, hadLoadedModel: token.hadLoadedModel },
         });
+        await this.onSongStart?.(jobId, token, this.now()).catch(() => undefined);
       } catch (err) {
         const message = sanitizeMusicMessage(err instanceof Error ? err.message : String(err), draft);
         this.logger({
@@ -305,16 +317,21 @@ export class MusicController {
           });
         } catch (err) {
           restoreError = sanitizeMusicMessage(err instanceof Error ? err.message : String(err), draft);
+          restoreErrorKind = err instanceof ChatRestoreError ? err.kind : null;
           this.logger({
             level: "error",
             event: "music.chat_restore_failed",
             fields: { jobId, detail: restoreError },
           });
         }
+        await this.onSongSettled?.(jobId).catch(() => undefined);
       }
       this.activeJobId = null;
       if (outcome && outcome.kind !== "suspend_failed") {
         outcome.restoreError = restoreError;
+        if (restoreErrorKind !== null) {
+          outcome.restoreErrorKind = restoreErrorKind;
+        }
       }
     }
   }

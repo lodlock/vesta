@@ -1,15 +1,38 @@
-// Second interface (brief 042 §5): pause the chat engine before a song and restore it afterwards.
-// Bestagon's thread provides the real implementation; tests and the current UI use FakeChatEngineSuspender.
+// Suspend/restore the active chat engine around YuE2 music generation (brief 044 §A).
+// - RealChatEngineSuspender talks to BigMoeBackend (and handles other local/cloud engines).
+// - FakeChatEngineSuspender stays for unit and UI tests.
+
+import type { BigMoeRestoreOutcome, BigMoeSuspendOutcome, SavedBigMoeChat } from "../llm/backends/bigmoe-backend";
+import { acquireEngine, currentEngineOwner, releaseEngine, type EngineClaim } from "../llm/engine-owner";
+import { t } from "../strings";
 
 export interface MusicSuspendReason {
   jobId: string;
   device: "npu" | "auto" | "cpu";
 }
 
+export type ChatSuspendMode = "fake" | "bigmoe_suspended" | "unloaded" | "none";
+
 export interface ChatSuspendToken {
   readonly id: string;
   readonly suspendedAt: number;
   readonly hadLoadedModel: boolean;
+  readonly mode?: ChatSuspendMode;
+  readonly saved?: SavedBigMoeChat;
+  readonly reason?: string;
+}
+
+export type ChatRestoreErrorKind = "no_room" | "restore_refused" | "load_failed";
+
+export class ChatRestoreError extends Error {
+  constructor(
+    readonly kind: ChatRestoreErrorKind,
+    message: string,
+    readonly fileKept: boolean,
+  ) {
+    super(message);
+    this.name = "ChatRestoreError";
+  }
 }
 
 export interface ChatEngineSuspender {
@@ -24,7 +47,7 @@ export interface FakeSuspenderOptions {
   failRestoreWith?: Error | null;
 }
 
-/** In-memory fake that records the exact suspend/restore order for tests and unbridged UI. */
+/** In-memory fake that records the exact suspend/restore order for tests. */
 export class FakeChatEngineSuspender implements ChatEngineSuspender {
   readonly isFake = true;
   readonly events: string[] = [];
@@ -49,6 +72,7 @@ export class FakeChatEngineSuspender implements ChatEngineSuspender {
       id: `fake-suspend-${this.nextId++}`,
       suspendedAt: Date.now(),
       hadLoadedModel: this.options.hadLoadedModel ?? false,
+      mode: "fake",
     };
     this.suspendedToken = token;
     return token;
@@ -62,5 +86,167 @@ export class FakeChatEngineSuspender implements ChatEngineSuspender {
     if (this.suspendedToken?.id === token.id) {
       this.suspendedToken = null;
     }
+  }
+}
+
+/** Ports for RealChatEngineSuspender so tests can exercise every branch without native devices. */
+export interface RealSuspenderPorts {
+  hasBigMoeSession(): boolean;
+  suspendBigMoe(checkpointName: string): Promise<BigMoeSuspendOutcome>;
+  restoreBigMoe(saved: SavedBigMoeChat): Promise<BigMoeRestoreOutcome>;
+  hasOtherLocalModel(): boolean;
+  unloadOtherLocalModel(): Promise<boolean>;
+  setAdmitReason?(reason: string | null): Promise<void>;
+  acquire?(): { acquired: true; claim: EngineClaim } | { acquired: false; reason: string };
+  release?(claim: EngineClaim): void;
+  isBusy?(): boolean;
+  now?: () => number;
+}
+
+/** Safe checkpoint filename matching Bestagon's `resolve_state_name` rule. */
+export function checkpointNameForJob(jobId: string): string {
+  const safe = jobId.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 80) || "song";
+  return `music-${safe}.bckp`;
+}
+
+export function createDefaultRealSuspenderPorts(): RealSuspenderPorts {
+  return {
+    hasBigMoeSession: () => {
+      const { bigMoeBackend } = require("../llm/backends/bigmoe-instance") as typeof import("../llm/backends/bigmoe-instance");
+      return bigMoeBackend.hasLoadedSession();
+    },
+    suspendBigMoe: (name) => {
+      const { bigMoeBackend } = require("../llm/backends/bigmoe-instance") as typeof import("../llm/backends/bigmoe-instance");
+      return bigMoeBackend.suspendForMusic(name);
+    },
+    restoreBigMoe: (saved) => {
+      const { bigMoeBackend } = require("../llm/backends/bigmoe-instance") as typeof import("../llm/backends/bigmoe-instance");
+      return bigMoeBackend.restoreFromMusic(saved);
+    },
+    hasOtherLocalModel: () => {
+      const { isLoaded } = require("../llm/llm-engine") as typeof import("../llm/llm-engine");
+      return isLoaded();
+    },
+    unloadOtherLocalModel: async () => {
+      const { useModelStore } = require("../store/model-store") as typeof import("../store/model-store");
+      return useModelStore.getState().rest("memory");
+    },
+    setAdmitReason: async (reason) => {
+      const { lodnarbMusicNative } = require("../native/music") as typeof import("../native/music");
+      await lodnarbMusicNative()?.setAdmitReason(reason);
+    },
+    acquire: () => acquireEngine({ surface: "system", state: "loading" }),
+    release: (claim) => releaseEngine(claim),
+    isBusy: () => currentEngineOwner() !== null,
+  };
+}
+
+/**
+ * Real chat suspender for LODNARB:
+ * - Acquires the engine owner lock so user chat turns written during a song are cleanly refused.
+ * - BigMoE session: saves checkpoint (unless stopped answer / no token count), ends process.
+ * - Other local engine (llama.rn, GenieX): unloads cleanly, no error.
+ * - Cloud or nothing loaded: does nothing, no error.
+ * - Restore: passes `--state-keep`, verifies NPU before resuming, deletes file on success;
+ *   keeps file on low memory; falls back to unload/re-read if restore is refused.
+ */
+export class RealChatEngineSuspender implements ChatEngineSuspender {
+  readonly isFake = false;
+  private readonly ports: RealSuspenderPorts;
+  private readonly now: () => number;
+  private activeClaim: EngineClaim | null = null;
+
+  constructor(ports: RealSuspenderPorts = createDefaultRealSuspenderPorts()) {
+    this.ports = ports;
+    this.now = ports.now ?? Date.now;
+  }
+
+  async suspend(reason: MusicSuspendReason): Promise<ChatSuspendToken> {
+    if (this.ports.isBusy?.()) {
+      throw new Error(t("music.error.chatBusy"));
+    }
+    const acquireFn = this.ports.acquire ?? (() => acquireEngine({ surface: "system", state: "loading" }));
+    const taken = acquireFn();
+    if (!taken.acquired) {
+      throw new Error(taken.reason || t("music.error.chatBusy"));
+    }
+    this.activeClaim = taken.claim;
+
+    try {
+      await this.ports.setAdmitReason?.("waiting for the chat model").catch(() => undefined);
+
+      if (this.ports.hasBigMoeSession()) {
+        const name = checkpointNameForJob(reason.jobId);
+        const outcome = await this.ports.suspendBigMoe(name);
+        if (outcome.mode === "busy") {
+          this.releaseClaim();
+          throw new Error(outcome.reason || t("music.error.chatBusy"));
+        }
+        await this.ports.setAdmitReason?.(null).catch(() => undefined);
+        if (outcome.mode === "suspended") {
+          return {
+            id: name,
+            suspendedAt: this.now(),
+            hadLoadedModel: true,
+            mode: "bigmoe_suspended",
+            saved: outcome.saved,
+          };
+        }
+        return {
+          id: `unload-${reason.jobId}`,
+          suspendedAt: this.now(),
+          hadLoadedModel: outcome.mode === "unloaded",
+          mode: outcome.mode === "unloaded" ? "unloaded" : "none",
+          reason: outcome.mode === "unloaded" ? outcome.reason : undefined,
+        };
+      }
+
+      if (this.ports.hasOtherLocalModel()) {
+        await this.ports.unloadOtherLocalModel();
+        await this.ports.setAdmitReason?.(null).catch(() => undefined);
+        return {
+          id: `unload-${reason.jobId}`,
+          suspendedAt: this.now(),
+          hadLoadedModel: true,
+          mode: "unloaded",
+        };
+      }
+
+      // Cloud model or nothing loaded: do nothing, no error.
+      await this.ports.setAdmitReason?.(null).catch(() => undefined);
+      return {
+        id: `none-${reason.jobId}`,
+        suspendedAt: this.now(),
+        hadLoadedModel: false,
+        mode: "none",
+      };
+    } catch (err) {
+      await this.ports.setAdmitReason?.("waiting for the chat model").catch(() => undefined);
+      this.releaseClaim();
+      throw err;
+    }
+  }
+
+  async restore(token: ChatSuspendToken): Promise<void> {
+    try {
+      await this.ports.setAdmitReason?.("waiting for the chat model").catch(() => undefined);
+
+      if (token.mode === "bigmoe_suspended" && token.saved) {
+        const res = await this.ports.restoreBigMoe(token.saved);
+        if (!res.ok) {
+          throw new ChatRestoreError(res.kind, res.reason, res.fileKept);
+        }
+      }
+      // For "unloaded" and "none": nothing to restore; the next chat turn loads and reads history.
+    } finally {
+      this.releaseClaim();
+    }
+  }
+
+  private releaseClaim(): void {
+    const claim = this.activeClaim;
+    if (!claim) return;
+    this.activeClaim = null;
+    (this.ports.release ?? releaseEngine)(claim);
   }
 }

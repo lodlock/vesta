@@ -30,6 +30,8 @@ class SystemActionsPackage : ReactPackage {
             ?.let { modules.add(it) }
         optionalModule(reactContext, "com.postcog.lodnarb.LodnarbVulkanModule", "LodnarbVulkan")
             ?.let { modules.add(it) }
+        optionalModule(reactContext, "com.postcog.lodnarb.LodnarbMusicModule", "LodnarbMusic")
+            ?.let { modules.add(it) }
         return modules
     }
 

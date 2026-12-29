@@ -1,0 +1,100 @@
+package com.postcog.lodnarb
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class MusicBridgeCoreTest {
+    private fun validReq() = MusicBridgeCore.ValidatedRequest(
+        modelId = "yue2-3b-q5_k_m",
+        style = "Warm indie folk guitar",
+        lyrics = "[Verse]\nSecret lyric line",
+        abc = null,
+        score = "full",
+        seconds = 60.0,
+        seed = 42L,
+        steps = 32,
+        guidance = null,
+        format = "mp3",
+        device = "npu",
+        power = "sustained_high_performance",
+        npuSessions = "auto",
+        cpuThreads = 8,
+        heat = "ease",
+        endWithScore = true,
+        faults = "ask",
+    )
+
+    @Test fun `detects only the yue2engine child process`() {
+        assertTrue(MusicBridgeCore.isYue2EngineProcess("com.postcog.lodnarb:yue2engine", "com.postcog.lodnarb"))
+        assertFalse(MusicBridgeCore.isYue2EngineProcess("com.postcog.lodnarb", "com.postcog.lodnarb"))
+        assertFalse(MusicBridgeCore.isYue2EngineProcess("com.postcog.lodnarb:other", "com.postcog.lodnarb"))
+        assertFalse(MusicBridgeCore.isYue2EngineProcess(null, "com.postcog.lodnarb"))
+        assertFalse(MusicBridgeCore.isYue2EngineProcess("com.other:yue2engine", "com.postcog.lodnarb"))
+    }
+
+    @Test fun `maps stage labels and execution devices`() {
+        assertEquals("start", MusicBridgeCore.mapStage("Starting"))
+        assertEquals("load_lm", MusicBridgeCore.mapStage("Loading language model"))
+        assertEquals("plan", MusicBridgeCore.mapStage("Writing the score (ABC)"))
+        assertEquals("semantic", MusicBridgeCore.mapStage("Writing the music tokens"))
+        assertEquals("load_nar", MusicBridgeCore.mapStage("Loading acoustic model"))
+        assertEquals("nar", MusicBridgeCore.mapStage("Shaping the sound (flow matching)"))
+        assertEquals("load_vae", MusicBridgeCore.mapStage("Loading audio decoder"))
+        assertEquals("vae", MusicBridgeCore.mapStage("Decoding audio"))
+        assertEquals("done", MusicBridgeCore.mapStage("done"))
+        assertEquals("failed", MusicBridgeCore.mapStage("failed"))
+
+        assertEquals("npu", MusicBridgeCore.mapDeviceUsed("HTP0"))
+        assertEquals("npu", MusicBridgeCore.mapDeviceUsed("HTP1"))
+        assertEquals("cpu", MusicBridgeCore.mapDeviceUsed("CPU"))
+        assertNull(MusicBridgeCore.mapDeviceUsed(null))
+    }
+
+    @Test fun `enforces strict NPU rule and maps failure stages`() {
+        assertNull(MusicBridgeCore.mapResultErrorCode(true, "done", "npu", "npu"))
+        assertEquals("unexpected_device_fallback", MusicBridgeCore.mapResultErrorCode(true, "done", "npu", "cpu"))
+        assertEquals("unexpected_device_fallback", MusicBridgeCore.mapResultErrorCode(true, "done", "npu", null))
+        assertNull(MusicBridgeCore.mapResultErrorCode(true, "done", "auto", "cpu"))
+
+        assertEquals("cancelled", MusicBridgeCore.mapResultErrorCode(false, "cancelled", "npu", null))
+        assertEquals("npu_unavailable", MusicBridgeCore.mapResultErrorCode(false, "device", "npu", null))
+        assertEquals("npu_unavailable", MusicBridgeCore.mapResultErrorCode(false, "preflight", "npu", null))
+        assertEquals("npu_unavailable", MusicBridgeCore.mapResultErrorCode(false, "npu_library", "auto", null))
+        assertEquals("invalid_request", MusicBridgeCore.mapResultErrorCode(false, "request", "npu", null))
+        assertEquals("busy", MusicBridgeCore.mapResultErrorCode(false, "busy", "npu", null))
+        assertEquals("engine_failed", MusicBridgeCore.mapResultErrorCode(false, "memory", "npu", null))
+    }
+
+    @Test fun `maps refusal and transfer error messages`() {
+        assertEquals("busy", MusicBridgeCore.mapRefusalErrorCode("a song is already being generated"))
+        assertEquals("busy", MusicBridgeCore.mapRefusalErrorCode("waiting for the chat model"))
+        assertEquals("model_missing", MusicBridgeCore.mapRefusalErrorCode("YuE2-3B-Q5_K_M.gguf is not installed and verified"))
+        assertEquals("insufficient_space", MusicBridgeCore.mapTransferErrorCode("not enough free space"))
+        assertEquals("sha256_mismatch", MusicBridgeCore.mapTransferErrorCode("SHA-256 mismatch"))
+        assertEquals("unknown_model", MusicBridgeCore.mapTransferErrorCode("not a known model file"))
+        assertEquals("cancelled", MusicBridgeCore.mapTransferErrorCode("cancelled"))
+    }
+
+    @Test fun `redacts style lyrics and abc from error messages`() {
+        val redacted = MusicBridgeCore.redactSongText(
+            "Failed near Secret lyric line and X:1 CDEF",
+            style = "Warm indie folk",
+            lyrics = "Secret lyric line",
+            abc = "X:1 CDEF",
+        )
+        assertFalse(redacted.contains("Secret lyric line"))
+        assertFalse(redacted.contains("X:1 CDEF"))
+        assertTrue(redacted.contains("[redacted]"))
+    }
+
+    @Test fun `validates request bounds and score off rule`() {
+        assertNull(MusicBridgeCore.validateRequest(validReq()))
+        assertEquals("ABC is not allowed when score is off", MusicBridgeCore.validateRequest(validReq().copy(score = "off", abc = "X:1")))
+        assertEquals("duration out of range", MusicBridgeCore.validateRequest(validReq().copy(seconds = 601.0)))
+        assertEquals("steps out of range", MusicBridgeCore.validateRequest(validReq().copy(steps = 0)))
+        assertEquals("invalid device", MusicBridgeCore.validateRequest(validReq().copy(device = "gpu")))
+    }
+}

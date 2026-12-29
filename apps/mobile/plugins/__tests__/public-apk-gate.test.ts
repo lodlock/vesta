@@ -57,6 +57,41 @@ const engineFor = (htp: Buffer, over = {}) =>
   gate.parseEngineManifest([{ ...entry(ENGINE, htp), ...over }, entry(SERVER, SERVER_BYTES)]);
 
 describe("public APK gate", () => {
+  describe("the YuE2 music engine", () => {
+    const engFile = "lib/arm64-v8a/libyue2engine.so";
+    const probeFile = "lib/arm64-v8a/libyue2probe.so";
+
+    it("refuses YuE2 libraries without an engine manifest", async () => {
+      const eng = elf(AARCH64, "htp_iface libbestagon-bigmoe-htp-");
+      const probe = elf(AARCH64, "libcdsprpc");
+      expect(await rules({ [engFile]: eng })).toEqual([`ENGINE ${engFile}`, `CONTENT ${engFile}`]);
+      expect(await rules({ [probeFile]: probe })).toEqual([`ENGINE ${probeFile}`, `CONTENT ${probeFile}`]);
+    });
+
+    it("refuses YuE2 manifest entries with unpinned hashes or missing Bestagon library", () => {
+      const engHash = gate.MUSIC_PINS.native["libyue2engine.so"];
+      const probeHash = gate.MUSIC_PINS.native["libyue2probe.so"];
+      const htpHash = gate.MUSIC_PINS.needs.sha256;
+      const src = "https://github.com/lodlock/YuE2-Android";
+      const commit = "b".repeat(40);
+      const valid = [
+        { path: engFile, sha256: engHash, source: src, commit },
+        { path: probeFile, sha256: probeHash, source: src, commit },
+        { path: ENGINE, sha256: htpHash, source: "https://github.com/lodlock/Bestagon", commit: "a".repeat(40) },
+        { path: SERVER, sha256: "c".repeat(64), source: "https://github.com/lodlock/Bestagon", commit: "a".repeat(40) },
+      ];
+      expect(() => gate.parseEngineManifest(valid)).not.toThrow();
+      expect(() => gate.parseEngineManifest(valid.slice(0, 1))).toThrow(/missing/);
+      expect(() =>
+        gate.parseEngineManifest([{ ...valid[0], sha256: "0".repeat(64) }, valid[1], valid[2], valid[3]]),
+      ).toThrow(/does not match pinned/);
+      expect(() =>
+        gate.parseEngineManifest([valid[0], valid[1], { ...valid[2], sha256: "0".repeat(64) }, valid[3]]),
+      ).toThrow(/does not match YuE2's required/);
+      expect(() => gate.parseEngineManifest(valid.slice(0, 2))).toThrow(/required with YuE2/);
+    });
+  });
+
   describe("the Vulkan engine", () => {
     const file = `lib/arm64-v8a/${gate.VULKAN_ENGINE}`;
     const built = elf(AARCH64, "ggml_vulkan libvulkan.so");

@@ -23,9 +23,19 @@ class LodnarbServiceModule(reactContext: ReactApplicationContext) :
     @ReactMethod
     fun stopService(promise: Promise) {
         try {
-            val intent = Intent(reactApplicationContext, LodnarbService::class.java)
-            reactApplicationContext.stopService(intent)
+            val intent = Intent(reactApplicationContext, LodnarbService::class.java).apply {
+                action = LodnarbService.ACTION_STOP_CHAT
+            }
+            reactApplicationContext.startService(intent)
             promise.resolve(null)
+        } catch (e: IllegalStateException) {
+            // Service not running or background start disallowed; fall back to plain stopService.
+            try {
+                reactApplicationContext.stopService(Intent(reactApplicationContext, LodnarbService::class.java))
+                promise.resolve(null)
+            } catch (inner: Exception) {
+                promise.reject("STOP_SERVICE_ERROR", inner.message, inner)
+            }
         } catch (e: Exception) {
             promise.reject("STOP_SERVICE_ERROR", e.message, e)
         }

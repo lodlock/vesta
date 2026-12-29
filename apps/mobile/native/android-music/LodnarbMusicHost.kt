@@ -1,0 +1,92 @@
+package com.postcog.lodnarb
+
+import android.app.ActivityManager
+import android.app.Application
+import android.content.Context
+import android.content.Intent
+import android.os.Build
+import android.util.Log
+import androidx.core.content.ContextCompat
+import com.postcog.yue2.runtime.DiagnosticsStore
+import com.postcog.yue2.runtime.studio.Yue2Host
+import com.postcog.yue2.runtime.studio.Yue2JobKind
+import com.postcog.yue2.runtime.studio.Yue2Studio
+import java.io.File
+
+/**
+ * Process-lifetime holder for YuE2's `Yue2Studio` inside LODNARB (main process only).
+ *
+ * Uses LODNARB's own foreground service ([LodnarbService]) for `keepAlive`, and stores
+ * models/outputs under `noBackupFilesDir/music` (private, excluded from Android backups).
+ */
+object LodnarbMusicHost : Yue2Host {
+    private const val TAG = "LodnarbMusicHost"
+
+    @Volatile private var appContext: Context? = null
+    @Volatile private var studioInstance: Yue2Studio? = null
+    @Volatile private var diagnosticsStore: DiagnosticsStore? = null
+
+    /**
+     * Gate controlled by JS: non-null holds jobs back while LODNARB's chat model owns the NPU.
+     * Defaults to waiting for chat model admission so a job can never run before suspend completes.
+     */
+    @Volatile var admitReason: String? = "waiting for the chat model"
+
+    override val storageDir: File
+        get() {
+            val ctx = checkNotNull(appContext) { "LodnarbMusicHost not initialized" }
+            return File(ctx.noBackupFilesDir, "music").apply { mkdirs() }
+        }
+
+    fun getOrCreate(context: Context): Yue2Studio {
+        studioInstance?.let { return it }
+        synchronized(this) {
+            studioInstance?.let { return it }
+            val app = context.applicationContext
+            if (MusicBridgeCore.isYue2EngineProcess(currentProcessName(app), app.packageName)) {
+                error("Yue2Studio must not be created inside :yue2engine")
+            }
+            appContext = app
+            val store = DiagnosticsStore(app).also { diagnosticsStore = it }
+            return Yue2Studio(app, store.diagnostics, this).also { studioInstance = it }
+        }
+    }
+
+    override fun keepAlive(active: Boolean, status: String) {
+        val ctx = appContext ?: return
+        try {
+            val intent = Intent(ctx, LodnarbService::class.java).apply {
+                action = LodnarbService.ACTION_MUSIC_KEEPALIVE
+                putExtra(LodnarbService.EXTRA_MUSIC_ACTIVE, active)
+                putExtra(LodnarbService.EXTRA_STATUS, status)
+            }
+            if (active) {
+                ContextCompat.startForegroundService(ctx, intent)
+            } else {
+                // Only update/stop if the service may already be running; never start a new foreground service to turn it off.
+                ctx.startService(intent)
+            }
+        } catch (e: IllegalStateException) {
+            // Android 12+ refuses foreground start from background (same guard as #153).
+            Log.w(TAG, "keepAlive($active) refused by Android: ${e.message}")
+        } catch (e: Throwable) {
+            Log.w(TAG, "keepAlive($active) failed: ${e.message}")
+        }
+    }
+
+    override fun admit(kind: Yue2JobKind): String? = admitReason
+
+    /** Safe on API 27+ (minSdk 27). */
+    fun currentProcessName(context: Context): String? {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            return Application.getProcessName()
+        }
+        return try {
+            File("/proc/self/cmdline").readText().trim('\u0000', ' ', '\n', '\r')
+        } catch (_: Throwable) {
+            val pid = android.os.Process.myPid()
+            val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+            am?.runningAppProcesses?.firstOrNull { it.pid == pid }?.processName
+        }
+    }
+}

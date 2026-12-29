@@ -1,0 +1,18 @@
+{
+  "aar": {
+    "file": "yue2.aar",
+    "sha256": "40c20d763c6d6f7a17efce39eca75677149fddeb28fa4e35c3d85d0e299a2d42",
+    "yue2_tree": "ca80d8810e302b1ade31f2db16d7a728ff4e6076",
+    "yue2_cpp_commit": "1c5453a75dc8a52176dcb4dba21e5398bdd5e142",
+    "llama_commit": "2cde9986583de78ac04b06b8652ccba31bc1b0eb"
+  },
+  "native": {
+    "libyue2engine.so": "89e7721f351603c098e891f36869744d3cb12224cebaa2f0d265c37ab6180788",
+    "libyue2probe.so": "e2ba0ef02fb1349f950e70daa27b8a32b29eb5b413dc3a4e5f96239489dd80ab"
+  },
+  "needs": {
+    "library": "libbestagon-bigmoe-htp-v81.so",
+    "sha256": "0bcea1e64c871eea1bd4fd82d121ea702cae78db703e1ecfb85caaeba92e4bf2",
+    "interface_sha256": "d3f07e9ed64e29dd6c4fdfa737dd5de8d36ff0fb80288aed2381742daae1090b"
+  }
+}

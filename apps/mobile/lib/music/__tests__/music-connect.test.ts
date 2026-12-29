@@ -1,0 +1,290 @@
+// Integration and unit tests for brief 044:
+// real suspend/restore order, BigMoE v4+ changes, RealChatEngineSuspender,
+// active-song crash recovery, and chat-during-song locking.
+
+const mockConfig: Record<string, string> = {};
+jest.mock("../../storage/database", () => ({
+  getConfig: jest.fn(async (k: string) => mockConfig[k] ?? null),
+  setConfig: jest.fn(async (k: string, v: string) => {
+    mockConfig[k] = v;
+  }),
+}));
+
+import { acquireEngine, currentEngineOwner, releaseEngine, __resetEngineOwnerForTests } from "../../llm/engine-owner";
+import type { SavedBigMoeChat } from "../../llm/backends/bigmoe-backend";
+import {
+  ChatRestoreError,
+  RealChatEngineSuspender,
+  checkpointNameForJob,
+  type RealSuspenderPorts,
+} from "../chat-suspender";
+import { MusicController } from "../controller";
+import { FakeMusicEngine } from "../fake-engine";
+import { InMemoryMusicSongStore } from "../songs";
+import {
+  clearActiveSongMarker,
+  loadActiveSongMarker,
+  saveActiveSongMarker,
+} from "../recovery";
+import {
+  configureMusicDependencies,
+  resetMusicDependenciesForTests,
+  useMusicAddonStore,
+} from "../store";
+import { DEFAULT_MUSIC_SETTINGS } from "../types";
+import { t } from "../../strings";
+
+const DRAFT = {
+  style: "Ambient piano",
+  lyrics: "[Verse]\nPrivate test lyric line",
+  abc: "",
+};
+
+const SAVED_CHAT: SavedBigMoeChat = {
+  name: "music-job-1.bckp",
+  model: {
+    id: "m1",
+    filePath: "/models/bigmoe.gguf",
+    artifact: "gguf",
+    backend: "bigmoe",
+    contextSize: 4096,
+    displayName: "BigMoE Test",
+  },
+  compute: "npu_reads",
+  contextSize: 4096,
+  modelSha256: "1".repeat(64),
+  dspLibSha256: "0".repeat(64),
+  llamaCommit: "7".repeat(40),
+  expectedTokens: 512,
+};
+
+function makePorts(overrides: Partial<RealSuspenderPorts> = {}) {
+  const events: string[] = [];
+  const ports: RealSuspenderPorts = {
+    hasBigMoeSession: () => true,
+    suspendBigMoe: async (name) => {
+      events.push(`suspendBigMoe:${name}`);
+      return { mode: "suspended", saved: { ...SAVED_CHAT, name } };
+    },
+    restoreBigMoe: async (saved) => {
+      events.push(`restoreBigMoe:${saved.name}`);
+      return { ok: true, restored: true, nTokens: saved.expectedTokens };
+    },
+    hasOtherLocalModel: () => false,
+    unloadOtherLocalModel: async () => {
+      events.push("unloadOther");
+      return true;
+    },
+    setAdmitReason: async (r) => {
+      events.push(`admit:${r === null ? "null" : "wait"}`);
+    },
+    ...overrides,
+  };
+  return { ports, events };
+}
+
+beforeEach(() => {
+  for (const k of Object.keys(mockConfig)) delete mockConfig[k];
+  __resetEngineOwnerForTests();
+  resetMusicDependenciesForTests();
+});
+
+describe("RealChatEngineSuspender and MusicController order (brief 044 §C)", () => {
+  it("success: suspends BigMoE, allows admit, runs song, restores chat, clears marker", async () => {
+    const { ports, events } = makePorts();
+    const suspender = new RealChatEngineSuspender(ports);
+    const engine = new FakeMusicEngine({ installedModels: ["yue2-3b-q5_k_m", "yue2-vae-f32"], autoStepDelayMs: 1 });
+    const songStore = new InMemoryMusicSongStore();
+    const markerEvents: string[] = [];
+    const controller = new MusicController({
+      engine,
+      suspender,
+      songStore,
+      nextJobId: () => "job-ok",
+      onSongStart: async (id) => {
+        markerEvents.push(`start:${id}`);
+      },
+      onSongSettled: async (id) => {
+        markerEvents.push(`settled:${id}`);
+      },
+    });
+
+    const outcome = await controller.run(DEFAULT_MUSIC_SETTINGS, DRAFT);
+    expect(outcome.kind).toBe("completed");
+    if (outcome.kind === "completed") expect(outcome.restoreError).toBeNull();
+    expect(events).toEqual([
+      "admit:wait",
+      `suspendBigMoe:${checkpointNameForJob("job-ok")}`,
+      "admit:null",
+      "admit:wait",
+      `restoreBigMoe:${checkpointNameForJob("job-ok")}`,
+    ]);
+    expect(markerEvents).toEqual(["start:job-ok", "settled:job-ok"]);
+    expect(currentEngineOwner()).toBeNull();
+  });
+
+  it("error: still restores chat and clears lock when music engine fails", async () => {
+    const { ports, events } = makePorts();
+    const suspender = new RealChatEngineSuspender(ports);
+    const engine = new FakeMusicEngine({
+      installedModels: ["yue2-3b-q5_k_m", "yue2-vae-f32"],
+      autoStepDelayMs: 1,
+      failRunWith: { code: "engine_failed", detail: "boom" },
+    });
+    const controller = new MusicController({ engine, suspender, songStore: new InMemoryMusicSongStore(), nextJobId: () => "job-err" });
+
+    const outcome = await controller.run(DEFAULT_MUSIC_SETTINGS, DRAFT);
+    expect(outcome.kind).toBe("failed");
+    if (outcome.kind === "failed") expect(outcome.restoreError).toBeNull();
+    expect(events).toContain(`restoreBigMoe:${checkpointNameForJob("job-err")}`);
+    expect(currentEngineOwner()).toBeNull();
+  });
+
+  it("cancel: still restores chat and clears lock when user cancels mid-song", async () => {
+    const { ports, events } = makePorts();
+    const suspender = new RealChatEngineSuspender(ports);
+    const engine = new FakeMusicEngine({ installedModels: ["yue2-3b-q5_k_m", "yue2-vae-f32"], autoStepDelayMs: 20 });
+    const controller = new MusicController({ engine, suspender, songStore: new InMemoryMusicSongStore(), nextJobId: () => "job-cancel" });
+
+    const running = controller.run(DEFAULT_MUSIC_SETTINGS, DRAFT);
+    await new Promise((r) => setTimeout(r, 15));
+    await controller.cancel();
+    const outcome = await running;
+
+    expect(outcome.kind).toBe("cancelled");
+    if (outcome.kind === "cancelled") expect(outcome.restoreError).toBeNull();
+    expect(events).toContain(`restoreBigMoe:${checkpointNameForJob("job-cancel")}`);
+    expect(currentEngineOwner()).toBeNull();
+  });
+
+  it("low memory: reports no_room, keeps saved chat, and releases engine lock", async () => {
+    const { ports } = makePorts({
+      restoreBigMoe: async () => ({
+        ok: false,
+        kind: "no_room",
+        fileKept: true,
+        reason: "Not enough NPU memory",
+      }),
+    });
+    const suspender = new RealChatEngineSuspender(ports);
+    const engine = new FakeMusicEngine({ installedModels: ["yue2-3b-q5_k_m", "yue2-vae-f32"], autoStepDelayMs: 1 });
+    configureMusicDependencies({ engine, suspender, songStore: new InMemoryMusicSongStore() });
+    useMusicAddonStore.getState().updateField("style", DRAFT.style);
+    useMusicAddonStore.getState().updateField("lyrics", DRAFT.lyrics);
+
+    const outcome = await useMusicAddonStore.getState().generate();
+    expect(outcome.kind).toBe("completed");
+    if (outcome.kind === "completed") expect(outcome.restoreErrorKind).toBe("no_room");
+    expect(useMusicAddonStore.getState().statusText).toBe(
+      t("music.status.restoreNoRoom", { status: t("music.status.completed", { device: t("music.songs.deviceNpu") }) }),
+    );
+    expect(currentEngineOwner()).toBeNull();
+  });
+
+  it("restore refused: reports fallback reload message and releases engine lock", async () => {
+    const { ports } = makePorts({
+      restoreBigMoe: async () => ({
+        ok: false,
+        kind: "restore_refused",
+        fileKept: false,
+        reason: "409 incompatible",
+      }),
+    });
+    const suspender = new RealChatEngineSuspender(ports);
+    const engine = new FakeMusicEngine({ installedModels: ["yue2-3b-q5_k_m", "yue2-vae-f32"], autoStepDelayMs: 1 });
+    configureMusicDependencies({ engine, suspender, songStore: new InMemoryMusicSongStore() });
+    useMusicAddonStore.getState().updateField("style", DRAFT.style);
+    useMusicAddonStore.getState().updateField("lyrics", DRAFT.lyrics);
+
+    const outcome = await useMusicAddonStore.getState().generate();
+    expect(outcome.kind).toBe("completed");
+    if (outcome.kind === "completed") expect(outcome.restoreErrorKind).toBe("restore_refused");
+    expect(useMusicAddonStore.getState().statusText).toBe(
+      t("music.status.restoreRefused", { status: t("music.status.completed", { device: t("music.songs.deviceNpu") }) }),
+    );
+    expect(currentEngineOwner()).toBeNull();
+  });
+
+  it("app ended during song: hydrate notifies user, clears marker, and restores chat", async () => {
+    const { ports, events } = makePorts();
+    const suspender = new RealChatEngineSuspender(ports);
+    await saveActiveSongMarker({
+      jobId: "killed-job",
+      startedAt: 1000,
+      suspendToken: {
+        id: SAVED_CHAT.name,
+        suspendedAt: 1000,
+        hadLoadedModel: true,
+        mode: "bigmoe_suspended",
+        saved: SAVED_CHAT,
+      },
+    });
+    configureMusicDependencies({
+      engine: new FakeMusicEngine({ installedModels: ["yue2-3b-q5_k_m", "yue2-vae-f32"] }),
+      suspender,
+      songStore: new InMemoryMusicSongStore(),
+    });
+
+    await useMusicAddonStore.getState().hydrate();
+    expect(events).toContain(`restoreBigMoe:${SAVED_CHAT.name}`);
+    expect(useMusicAddonStore.getState().statusText).toBe(t("music.status.appEndedRestored"));
+    expect(useMusicAddonStore.getState().statusTone).toBe("warning");
+    expect(await loadActiveSongMarker()).toBeNull();
+  });
+
+  it("user writes in chat while a song is being made: engine lock blocks chat turn", async () => {
+    const { ports } = makePorts();
+    const suspender = new RealChatEngineSuspender(ports);
+    const engine = new FakeMusicEngine({ installedModels: ["yue2-3b-q5_k_m", "yue2-vae-f32"], autoStepDelayMs: 25 });
+    const controller = new MusicController({ engine, suspender, songStore: new InMemoryMusicSongStore(), nextJobId: () => "job-lock" });
+
+    const run = controller.run(DEFAULT_MUSIC_SETTINGS, DRAFT);
+    await new Promise((r) => setTimeout(r, 10));
+    const chatAttempt = acquireEngine({ surface: "chat", conversationId: "c1", state: "generating" });
+    expect(chatAttempt.acquired).toBe(false);
+    await run;
+    const after = acquireEngine({ surface: "chat", conversationId: "c1", state: "generating" });
+    expect(after.acquired).toBe(true);
+    if (after.acquired) releaseEngine(after.claim);
+  });
+
+  it("other local engine unloads cleanly; cloud/empty does nothing without error", async () => {
+    const other = makePorts({ hasBigMoeSession: () => false, hasOtherLocalModel: () => true });
+    const s1 = new RealChatEngineSuspender(other.ports);
+    const tok1 = await s1.suspend({ jobId: "j1", device: "npu" });
+    expect(tok1.mode).toBe("unloaded");
+    expect(other.events).toContain("unloadOther");
+    await s1.restore(tok1);
+    expect(other.events).not.toContain("restoreBigMoe:music-j1.bckp");
+
+    const cloud = makePorts({ hasBigMoeSession: () => false, hasOtherLocalModel: () => false });
+    const s2 = new RealChatEngineSuspender(cloud.ports);
+    const tok2 = await s2.suspend({ jobId: "j2", device: "npu" });
+    expect(tok2.mode).toBe("none");
+    expect(cloud.events).not.toContain("unloadOther");
+    await s2.restore(tok2);
+    expect(currentEngineOwner()).toBeNull();
+  });
+
+  it("refuses suspend while a chat turn is already running", async () => {
+    const taken = acquireEngine({ surface: "chat", conversationId: "c1", state: "generating" });
+    expect(taken.acquired).toBe(true);
+    const { ports } = makePorts();
+    const s = new RealChatEngineSuspender(ports);
+    await expect(s.suspend({ jobId: "j-busy", device: "npu" })).rejects.toThrow();
+    if (taken.acquired) releaseEngine(taken.claim);
+  });
+
+  it("marker round-trip and clearActiveSongMarker", async () => {
+    await saveActiveSongMarker({ jobId: "j-m", startedAt: 42, suspendToken: null });
+    expect((await loadActiveSongMarker())?.jobId).toBe("j-m");
+    await clearActiveSongMarker();
+    expect(await loadActiveSongMarker()).toBeNull();
+  });
+
+  it("ChatRestoreError preserves kind and fileKept", () => {
+    const err = new ChatRestoreError("no_room", "no room", true);
+    expect(err.kind).toBe("no_room");
+    expect(err.fileKept).toBe(true);
+  });
+});
