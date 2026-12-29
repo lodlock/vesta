@@ -1,0 +1,14 @@
+// For build machines with little memory (scripts/ci-prepare.sh puts it into Gradle's init.d).
+//
+// llama.rn is compiled from source with link-time optimisation. Linking ONE of its seven engines took
+// 2.9 GB (measured 2026-12-29), and ninja starts six jobs at once on GitHub's machine with 4 cores and
+// 16 GB, which was lost twice (docs/BUGS.md #172). So every native project links one library at a time.
+// This changes the order of the work only, not what is compiled.
+allprojects { project ->
+    ['com.android.library', 'com.android.application'].each { id ->
+        project.plugins.withId(id) {
+            project.android.defaultConfig.externalNativeBuild.cmake.arguments(
+                '-DCMAKE_JOB_POOLS=link=1', '-DCMAKE_JOB_POOL_LINK=link')
+        }
+    }
+}

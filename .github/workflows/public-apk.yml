@@ -12,6 +12,11 @@ name: Public APK
 #                       build that one again with a new number. GitHub shows
 #                       this button only when the file is also on the
 #                       repository's default branch.
+#   test build          by hand with "test", or [test-apk] in the message of a
+#                       push's last commit: the whole app is built and checked
+#                       with a debug key. It needs no approval, cannot read the
+#                       signing key and keeps nothing. Run it after a change of
+#                       the build, before a signed run costs an approval.
 #   twice a week        only the engine jobs, so that GitHub does not drop its
 #                       caches. On the default branch, where every other
 #                       branch can read them.
@@ -28,6 +33,10 @@ on:
         description: Publish the app as a prerelease
         type: boolean
         default: true
+      test:
+        description: Test build only - no signing key, no approval, nothing published
+        type: boolean
+        default: false
   push:
     branches: ["**"]
   schedule:
@@ -75,7 +84,8 @@ jobs:
       vars.BESTAGON_ENGINE != 'off' && (
       github.event_name == 'schedule' ||
       github.event_name == 'workflow_dispatch' ||
-      contains(github.event.head_commit.message, '[apk]'))
+      contains(github.event.head_commit.message, '[apk]') ||
+      contains(github.event.head_commit.message, '[test-apk]'))
     runs-on: ubuntu-24.04
     timeout-minutes: 350
     outputs:
@@ -156,7 +166,8 @@ jobs:
       vars.VULKAN_ENGINE == 'on' && (
       github.event_name == 'schedule' ||
       github.event_name == 'workflow_dispatch' ||
-      contains(github.event.head_commit.message, '[apk]'))
+      contains(github.event.head_commit.message, '[apk]') ||
+      contains(github.event.head_commit.message, '[test-apk]'))
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
@@ -182,18 +193,22 @@ jobs:
           retention-days: 7
 
   apk:
-    name: Signed public APK
+    name: ${{ ((github.event_name == 'workflow_dispatch' && !inputs.test) || (github.event_name == 'push' && contains(github.event.head_commit.message, '[apk]'))) && 'Signed public APK' || 'Test build without the key' }}
     needs: [checks, engine, vulkan]
     # The engines may have been skipped or have failed; the checks may not.
     if: >-
       !cancelled() && needs.checks.result == 'success' && (
       github.event_name == 'workflow_dispatch' ||
-      contains(github.event.head_commit.message, '[apk]'))
+      contains(github.event.head_commit.message, '[apk]') ||
+      contains(github.event.head_commit.message, '[test-apk]'))
     runs-on: ubuntu-latest
     timeout-minutes: 180
     # The secrets live in this environment. With yourself as required reviewer,
     # GitHub asks for a tap on the phone before a job can read them.
-    environment: official-signing
+    # A test build gets no environment, and so GitHub gives it no secret.
+    environment: ${{ ((github.event_name == 'workflow_dispatch' && !inputs.test) || (github.event_name == 'push' && contains(github.event.head_commit.message, '[apk]'))) && 'official-signing' || '' }}
+    env:
+      SIGNING: ${{ ((github.event_name == 'workflow_dispatch' && !inputs.test) || (github.event_name == 'push' && contains(github.event.head_commit.message, '[apk]'))) && 'official' || 'development' }}
     permissions:
       contents: write # create the prerelease
     # No concurrency group: GitHub drops the older of two waiting jobs, and an
@@ -203,6 +218,7 @@ jobs:
 
     steps:
       - name: Are the signing secrets there?
+        if: env.SIGNING == 'official'
         env:
           KS: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           KS_PW: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -300,20 +316,13 @@ jobs:
           fi
           echo "note=$note" >> "$GITHUB_OUTPUT"
 
-      # Expo's default of 2 GB is too little to package a release. Two tasks at a
-      # time, because each C++ task starts a compiler for every core: the machine
-      # was shut down once in the middle of that (BUGS #172).
-      - name: Gradle memory
-        run: |
-          mkdir -p "$HOME/.gradle"
-          {
-            echo "org.gradle.jvmargs=-Xmx4096m -XX:MaxMetaspaceSize=1024m"
-            echo "kotlin.daemon.jvmargs=-Xmx2048m"
-            echo "org.gradle.workers.max=2"
-          } >> "$HOME/.gradle/gradle.properties"
+      # Memory: what a build of this app needs, and what Gradle does at once.
+      - name: Prepare the machine
+        run: bash scripts/ci-prepare.sh
 
       # Outside the checkout; the signing script refuses a keystore inside it.
       - name: Decode official keystore
+        if: env.SIGNING == 'official'
         env:
           KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
         run: |
@@ -335,10 +344,13 @@ jobs:
         run: |
           $engine = @{}
           if ($env:ENGINE_MANIFEST) { $engine.EngineManifest = $env:ENGINE_MANIFEST }
+          $key = @{}
+          if ($env:SIGNING -eq 'official') { $key.StoredCredentials = $true }
+          else { Get-ChildItem Env:ORG_GRADLE_PROJECT_LODNARB_OFFICIAL_* | Remove-Item }
           # Memory and disk every 30 seconds. When the machine is lost, these lines are all that is left.
           $watch = Start-Process bash -ArgumentList scripts/ci-machine.sh -NoNewWindow -PassThru
           try {
-            ./scripts/build-release.ps1 -Profile public -Signing official -StoredCredentials @engine
+            ./scripts/build-release.ps1 -Profile public -Signing $env:SIGNING @key @engine
             $code = $LASTEXITCODE
           } finally {
             Stop-Process -Id $watch.Id -ErrorAction SilentlyContinue
@@ -350,6 +362,7 @@ jobs:
         run: rm -f "$RUNNER_TEMP/lodnarb-official.keystore"
 
       - name: Name the app
+        if: env.SIGNING == 'official'
         id: app
         env:
           BRANCH: ${{ github.ref_name }}
@@ -379,6 +392,7 @@ jobs:
           echo "build=$build" >> "$GITHUB_OUTPUT"
 
       - uses: actions/upload-artifact@v7
+        if: env.SIGNING == 'official'
         with:
           name: lodnarb-${{ steps.app.outputs.version }}
           path: dist/*.apk
@@ -387,7 +401,7 @@ jobs:
 
       # The tag apk-<build> is not a version tag and starts no other workflow.
       - name: Publish the prerelease
-        if: github.event_name != 'workflow_dispatch' || inputs.publish
+        if: env.SIGNING == 'official' && (github.event_name != 'workflow_dispatch' || inputs.publish)
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.app.outputs.version }}

@@ -5082,13 +5082,18 @@ row; it now asks the engine.
   that holds the signing key.
 
 ### 172. GitHub's machine is shut down while it compiles the app
-**Status:** Open (seen once, 2026-12-29; the change below has not run on GitHub yet).
+**Status:** Cause found, fix not proven on GitHub yet (2026-12-29, two runs lost).
 
-- *Public APK* ended after 28 minutes of the build step with "The runner has received a shutdown signal" while
-  llama.rn was compiled from source. No time limit, no error of the build, nobody stopped it.
-- Cause not known: too little memory, or a fault at GitHub. The log had no figures of the machine.
-- Changed: two Gradle tasks at a time, a smaller Kotlin process, and `scripts/ci-machine.sh` writes free memory
-  and disk into the log every 30 seconds. If it happens again, the last `[machine]` lines tell the two apart.
+- **Cause:** memory. The public app compiles llama.rn from source, and llama.rn links with link-time optimisation.
+  Linking one of its seven engines takes 2.9 GB (measured on a PC). Ninja starts six jobs at once on GitHub's
+  4 cores, about 17 GB on a machine with 16. In the second run free memory fell from 5.3 to 1.8 GB and the 3 GB of
+  swap filled up within two minutes, right after the last source file; then the machine was gone. The disk had
+  77 GB free. The first run ended at the same point.
+- A limit on Gradle's own tasks did not help, because the links are started by ninja.
+- **Fix:** `scripts/ci-prepare.sh`, used by both signing workflows: every native project links one library at a time
+  (`scripts/ci-native.init.gradle`), and 12 GB of swap as a reserve. What is compiled stays the same.
+- `scripts/ci-machine.sh` keeps writing memory and disk into the log every 30 seconds.
+- A test build (REMOTE-DEVELOPMENT.md) shows such faults without the key and without an approval.
 
 ## Existing parked issues
 

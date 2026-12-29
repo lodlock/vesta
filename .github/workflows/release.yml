@@ -79,11 +79,9 @@ jobs:
       - name: Android SDK packages
         run: node scripts/setup-android.js --profile public --skip-npm --accept-licenses
 
-      # Expo's default of 2 GB is too little to package a release.
-      - name: Raise Gradle heap
-        run: |
-          mkdir -p "$HOME/.gradle"
-          echo "org.gradle.jvmargs=-Xmx4096m -XX:MaxMetaspaceSize=1024m" >> "$HOME/.gradle/gradle.properties"
+      # Memory: what a build of this app needs, and what Gradle does at once.
+      - name: Prepare the machine
+        run: bash "$GITHUB_WORKSPACE/scripts/ci-prepare.sh"
 
       # Outside the checkout: the signing script refuses a keystore inside it,
       # and nothing under the workspace can be archived by accident.

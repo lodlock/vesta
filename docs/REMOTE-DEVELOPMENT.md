@@ -61,6 +61,11 @@ Every push runs type check and tests (*Actions → Public APK*). An app is built
 To build without another change:
 `git commit --allow-empty -m "build: test app [apk]"`.
 
+**Test build first after a change of the build** (`.github/`, `scripts/`, `plugins/`, dependencies, native code): tick
+"Test build only" in *Run workflow*, or put `[test-apk]` into the last commit's message. It builds and checks the whole app
+with a debug key. It needs no approval, cannot read the signing key and keeps no app. When it is green, start the
+signed build.
+
 Without the button *Run workflow* (it needs the workflow on the default branch), the first way works.
 
 The maintainer must then approve the signature on the run's page: *Review deployments →
@@ -99,6 +104,7 @@ earlier code has to be checked against it first.
 
 | What it says | What to do |
 |---|---|
+| "The runner has received a shutdown signal" | the machine was lost: read the last `[machine]` lines of the log (BUGS #172) |
 | Missing signing secrets | only the maintainer can add them, from the PC with the key |
 | Type check and tests | read the log, repair, push |
 | Bestagon engine | the app is still built, without NPU, and its notes say why. RELEASING.md, "Bestagon engine" |

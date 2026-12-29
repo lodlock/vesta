@@ -416,7 +416,7 @@ Until one of them is done, name the development branch when starting a cloud ses
 
 | | Push to a branch | Tag | By hand |
 |---|---|---|---|
-| `public-apk.yml` | type check and tests; engine and signed app only if the last commit's message has `[apk]` | nothing | tests, engine, signed app |
+| `public-apk.yml` | type check and tests; engine and signed app only if the last commit's message has `[apk]`; with `[test-apk]` the app with a debug key, not kept | nothing | tests, engine, signed app or test build |
 | `release.yml` | nothing | `v*`: a signed app **without the NPU engine**, published as a full release | not possible |
 | `ci.yml` | only on `main` and for pull requests to it: type check, lint, tests, an unsigned test build | nothing | not possible |
 

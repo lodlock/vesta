@@ -19,12 +19,12 @@ changes it. Details belong in the document of the subsystem, faults in [BUGS.md]
 - **NPU engine:** Bestagon at the commit in `apps/mobile/plugins/bestagon-source.json`. This server has not
   answered on a phone yet; an earlier one with the same NPU library has.
 - **GitHub:** the tests and the Bestagon engine (1 h 44 min, now stored) have passed there, and the signing key opens.
-  No app has been finished yet: the machine was shut down while compiling (BUGS #172).
+  No app has been finished yet: the machine ran out of memory twice while linking (BUGS #172). The fix is in, not proven.
 - **Off on purpose:** the Vulkan engine (variable `VULKAN_ENGINE`), GenieX and QNN (not in a public app).
 
 ## Next steps, in this order
 
-1. First finished app from *Public APK* on GitHub. Put the real times into
+1. A test build on GitHub without the key, then the first signed app from *Public APK*. Put the real times into
    the table in REMOTE-DEVELOPMENT.md.
 2. Faults that the owner reports from the phone. They come before everything else.
 3. The phone checks below, by the owner. Write each result into BUGS.md or the subsystem's document.
