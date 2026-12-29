@@ -302,7 +302,7 @@ function Card({ model }: { model: InstalledModel }) {
       <Text style={styles.title}>{t("compute.title")}</Text>
       {shape && <Text style={styles.hint}>{t(shape.dense ? "compute.engine.npu" : "compute.engine.expert")}</Text>}
       {offers && resolved && (
-        <ModeList id={model.id} offers={withFreeMemory(offers, shape?.memory ?? null)} selected={saved && bigMoeMode(saved)} automatic={[automaticNote(resolved), automatic && isLayerSplit(automatic) && computeLabel(automatic) + "."].filter(Boolean).join(" ")}
+        <ModeList id={model.id} offers={withFreeMemory(offers, shape?.memory ?? null, saved && isLayerSplit(saved) ? saved : automatic && isLayerSplit(automatic) ? automatic : shared)} selected={saved && bigMoeMode(saved)} automatic={[automaticNote(resolved), automatic && isLayerSplit(automatic) && computeLabel(automatic) + "."].filter(Boolean).join(" ")}
           hints={{ npu_cpu: t(splitWay ? "compute.hint.npuLayers" : "compute.hint.npuCpu"), npu: computeHint("npu_only", shape?.dense ?? null), cpu: free && shape?.dense ? null : computeHint("cpu_only", null),
             gpu: t("compute.hint.gpu"), gpu_cpu: t("compute.hint.gpuCpu") }}
           disabled={busy} onChoose={chooseMode} />

@@ -78,7 +78,8 @@ The engine can measure it: `--measure-npu-window`, in a process of its own (`Big
 most, with the same guard). It is offered once on the Models screen, can be declined, and is always in Limits;
 it is offered again after an update of Android or of the engine. A mark is saved before it starts, so a test that
 takes the app or the phone down is shown as interrupted and does not start again by itself. It needs about
-6.5 GB of free memory, and "not measured" is an ordinary result.
+6.5 GB of free memory, and "not measured" is an ordinary result. With less, the engine may say "at least" a size
+(`kind=at_least`): that is shown as incomplete.
 
 **The measured value is stored and shown, and no model uses it.** It is not handed to the engine
 (`GGML_HEXAGON_VMEM_RECORD`) until the test has been checked on a phone. The engine's record names the phone

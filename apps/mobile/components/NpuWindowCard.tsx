@@ -14,6 +14,7 @@ const assumed = () => gigabytes(ASSUMED_WINDOW_BYTES);
 function resultText({ outcome, windowBytes, at }: WindowResult): string {
   const date = new Date(at).toLocaleDateString("en-GB");
   if (outcome === "measured") return t("npuWindow.measured", { size: gigabytes(windowBytes ?? 0), date, assumed: assumed() });
+  if (outcome === "atLeast") return t("npuWindow.atLeast", { size: gigabytes(windowBytes ?? 0), date, assumed: assumed() });
   return t("npuWindow.notMeasured", { reason: t(`npuWindow.why.${outcome}`), date, assumed: assumed() });
 }
 

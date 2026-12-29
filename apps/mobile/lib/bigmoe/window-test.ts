@@ -13,11 +13,11 @@ import engineHashes from "../../plugins/bigmoe-engine-hashes.json";
 import { computeOffers } from "./compute";
 import { withPhoneToItself } from "./exclusive";
 
-export type WindowOutcome = "measured" | "memory" | "time" | "driver" | "error" | "interrupted";
+export type WindowOutcome = "measured" | "atLeast" | "memory" | "time" | "driver" | "error" | "interrupted";
 
 export interface WindowResult {
   outcome: WindowOutcome;
-  /** Only when it was measured. */
+  /** Only when it was measured, or as much as was reached before memory ran short. */
   windowBytes?: number;
   at: number;
 }
@@ -72,7 +72,7 @@ export async function skipWindowTest(): Promise<void> {
 }
 
 const OUTCOMES: readonly WindowOutcome[] = ["measured", "memory", "time", "driver"];
-const FORM = /^bestagon-npu-window-\d+;window=(\d+);kind=(measured|assumed);/;
+const FORM = /^bestagon-npu-window-\d+;window=(\d+);kind=(measured|at_least|assumed);/;
 
 /** Only after the user asked for it. A second call joins the first. */
 export function runWindowTest(): Promise<WindowResult> {
@@ -90,8 +90,10 @@ async function test(): Promise<WindowResult> {
     const { code, record } = await native.measureWindow().catch(() => ({ code: -1, record: null }));
     const form = FORM.exec(record ?? "");
     const measured = code === 0 && form?.[2] === "measured";
-    const outcome = measured ? "measured" : code === 0 ? "error" : OUTCOMES[code] ?? "error";
-    const result: WindowResult = { outcome, ...(measured ? { windowBytes: Number(form![1]) } : {}), at: Date.now() };
+    // Memory ran short, but the window is this large or larger.
+    const atLeast = code === 1 && form?.[2] === "at_least";
+    const outcome = atLeast ? "atLeast" : measured ? "measured" : code === 0 ? "error" : OUTCOMES[code] ?? "error";
+    const result: WindowResult = { outcome, ...(measured || atLeast ? { windowBytes: Number(form![1]) } : {}), at: Date.now() };
     await setConfig(KEY, JSON.stringify({ ...result, scope } satisfies Kept));
     return result;
   });

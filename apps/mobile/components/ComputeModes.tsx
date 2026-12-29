@@ -113,7 +113,7 @@ function LlamaCard({ model }: { model: InstalledModel }) {
       const llama = withCheck(withCheck(llamaOffers(gpu, facts), "gpu", checks.gpu), "gpu_cpu", split && checks[split]);
       const npuCheck = npu && await loadNpuCheck(model.id, "npu_only");
       const offers = ggufOffers(llama, npu ? withCheck(npu.offers, "npu", npuCheck) : null);
-      if (alive) setKnown({ offers, shown: withFreeMemory(offers, npu?.memory ?? null), facts, own, preset, npu,
+      if (alive) setKnown({ offers, shown: withFreeMemory(offers, npu?.memory ?? null, npu ? sharedCompute(npu.dense, npu.memory) : undefined), facts, own, preset, npu,
         agreed: check?.verdict === "passed" ? t("compute.check.passed", { agreed: check.agreed, places: check.places }) : null });
     })().catch((err) => { if (alive) fail(err); });
     return () => { alive = false; };

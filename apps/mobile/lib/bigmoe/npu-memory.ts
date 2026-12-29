@@ -88,3 +88,12 @@ export function npuTight(compute: BigMoeCompute, memory: NpuMemory | null): stri
   if (!needed || memory.freeBytes === null || needed + keptFree(memory.totalBytes) <= memory.freeBytes) return null;
   return t("compute.warn.npuMemory", { needed: up(needed), free: down(memory.freeBytes) });
 }
+
+/** The most that a phone has been seen to give the NPU (Bestagon's second phone check, without a model). */
+const SEEN_BYTES = 9e9;
+
+/** It may well work, but more has not been tried yet. */
+export function npuUntested(compute: BigMoeCompute, memory: NpuMemory | null): string | null {
+  const needed = memory && npuBytes(compute, memory);
+  return needed && needed > SEEN_BYTES ? t("compute.warn.npuUntested") : null;
+}

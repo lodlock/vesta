@@ -74,6 +74,13 @@ it.each([[1, "too little memory was free"], [2, "took too long"], [3, "driver re
     expect(texts()).toContain(words);
   });
 
+it("says how much it was at least when memory ran short", async () => {
+  mockMeasure.mockResolvedValue({ code: 1, record: RECORD.replace("measured", "at_least") });
+  await mount(false);
+  await press("npu-window-run");
+  expect(texts()).toMatch(/At least 3\.4 GB on .*not measured completely.*assumes 3\.3 GB/);
+});
+
 it("a test that took the phone down is seen at the next start, and is not repeated by itself", async () => {
   let marked = "";
   mockMeasure.mockImplementation(async () => { marked = mockConfig.npu_window; return { code: 3, record: null }; });

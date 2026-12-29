@@ -1,4 +1,4 @@
-import { computeOffers, type DenseShape } from "../compute";
+import { computeOffers, type BigMoeCompute, type DenseShape } from "../compute";
 import { npuBytes, npuTight, npuTooLarge } from "../npu-memory";
 import { bigMoeOffers, resolveMode, withFreeMemory } from "../../compute/modes";
 
@@ -35,8 +35,17 @@ it("is grey in the list, also as the default for all models, and leaves the othe
   expect(computeOffers(probe, null).find((o) => o.compute === "npu_only")!.reason).toBeNull();
 });
 
+it("warns about a part of the layers too, and says in one line that more than 9 GB is untested", () => {
+  const warned = (free: number, shared: BigMoeCompute, mode: string) =>
+    withFreeMemory(bigMoeOffers(probe, { layers: 40, sizeBytes: 9e9 }, { ...middle, modelBytes: 9e9, freeBytes: free }), { ...middle, modelBytes: 9e9, freeBytes: free }, shared)
+      .find((o) => o.mode === mode)!;
+  expect(warned(3e9, "npu_layers:16", "npu_cpu").warning).toContain("close other apps");
+  expect(warned(14e9, "npu_layers:16", "npu_cpu").warning ?? "").not.toMatch(/apps|tested/);
+  expect(warned(14e9, "npu_layers:16", "npu")).toMatchObject({ reason: null, warning: expect.stringContaining("nobody has tested it") });
+});
+
 it("adds the figures of the free memory to the warnings, not to a mode that is refused", () => {
   const npu = (list: ReturnType<typeof bigMoeOffers>) => list.find((o) => o.mode === "npu")!;
-  expect(npu(withFreeMemory(bigMoeOffers(probe, { layers: 40, sizeBytes: 6.9e9 }, middle), middle)).warning).toContain("closes other apps");
+  expect(npu(withFreeMemory(bigMoeOffers(probe, { layers: 40, sizeBytes: 6.9e9 }, middle), middle)).warning).toMatch(/also end background services.*Keep other apps open/);
   expect(npu(withFreeMemory(bigMoeOffers(probe, null, qwen), qwen)).warning).toBeUndefined();
 });

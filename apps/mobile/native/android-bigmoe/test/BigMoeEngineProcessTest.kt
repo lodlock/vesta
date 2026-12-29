@@ -214,6 +214,22 @@ class BigMoeEngineProcessTest {
         assertFalse(engine.lastExit()!!.requested)
     }
 
+    @Test fun `a short dip during a load does not end it, also when it comes back`() {
+        val free = java.util.concurrent.atomic.AtomicLong(9000)
+        val process = FakeProcess()
+        val engine = BigMoeEngineProcess(spawn = { command, _ -> portOf(command).writeText("40123\n"); process })
+        engine.start(guarded(free))
+        repeat(3) {
+            free.set(700)
+            Thread.sleep(500)
+            free.set(850)
+            Thread.sleep(200)
+        }
+        assertTrue(process.isAlive)
+        assertEquals(null, engine.lastShortage())
+        engine.stop()
+    }
+
     @Test fun `without the figure nothing that uses the NPU starts`() {
         val blind = { mode: String -> launch(mode).copy(guard = BigMoeGuard({ null }, floorMb = 800)) }
         val engine = BigMoeEngineProcess(spawn = { command, _ -> portOf(command).writeText("40123\n"); FakeProcess() })

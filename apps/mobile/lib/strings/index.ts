@@ -238,7 +238,7 @@ export const EN = {
   "bigmoe.refused.driver": "The phone's NPU driver did not give the memory. Restarting the phone may help.",
   "bigmoe.refused.unknown": "The phone does not say how much memory is free, so the NPU was not used.",
   "bigmoe.refused.buffer": "One piece of this model is larger than the NPU can take at once (2 GB).",
-  "bigmoe.phase.makingRoom": "Android is making room. Other apps may be closed. {seconds} s so far...",
+  "bigmoe.phase.makingRoom": "Android is making room. Other apps and background services may be closed. {seconds} s so far...",
   "bigmoe.cancelled": "Loading was cancelled.",
   "load.cancel": "Cancel loading",
 
@@ -304,7 +304,8 @@ export const EN = {
   "compute.no.npuMemory":
     "Too large for this phone: this mode needs {needed} GB of memory for the NPU. The phone has {total} GB, and at most {most} GB of it can go to a model.",
   "compute.warn.npuMemory":
-    "This mode needs {needed} GB of memory for the NPU, and {free} GB is free now. Android then closes other apps to make room, and loading may still end without success.",
+    "This mode needs {needed} GB of memory for the NPU, and {free} GB is free now. Android and the phone maker's own cleaner then close other apps, and may also end background services, such as a music player or a step counter. \"Keep other apps open\" in Limits avoids that. Loading may still end without success.",
+  "compute.warn.npuUntested": "More than 9 GB for the NPU is possible here, but nobody has tested it.",
   "load.stopped.title": "The last load did not finish",
   "load.stopped.body":
     "LODNARB or the phone stopped while {model} was being loaded with \"{mode}\". So nothing was loaded this time.",
@@ -684,6 +685,7 @@ export const EN = {
   "npuWindow.running": "Testing... The phone may be slow for a moment.",
   "npuWindow.never": "Not tested yet. LODNARB assumes {assumed} GB.",
   "npuWindow.measured": "Measured on {date}: {size} GB. For now this is only shown: models still use the assumed {assumed} GB until the test has proven itself.",
+  "npuWindow.atLeast": "At least {size} GB on {date}, not measured completely, because memory ran short. LODNARB assumes {assumed} GB.",
   "npuWindow.notMeasured": "Not measured on {date}: {reason} LODNARB assumes {assumed} GB.",
   "npuWindow.why.memory": "too little memory was free.",
   "npuWindow.why.time": "it took too long.",
@@ -699,7 +701,7 @@ export const EN = {
   "memory.model.less": "Less",
   "memory.model.more": "More",
   "memory.model.keepApps": "Keep other apps open",
-  "memory.model.keepAppsHelp": "On: a model takes only the memory that is free, with fewer layers on the NPU. Off: Android may close background apps to make room.",
+  "memory.model.keepAppsHelp": "On: a model takes only the memory that is free, with fewer layers on the NPU. Off: Android and the phone maker's own cleaner may close background apps, and background services as well.",
   "limits.name.answerSaveSeconds": "Save a running answer every (seconds)",
   "limits.help.answerSaveSeconds": "If Android closes LODNARB, at most this much of an answer is lost.",
   "limits.risk.answerSaveSeconds": "Above {usual} a sudden end can lose a noticeable part of the answer.",
