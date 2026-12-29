@@ -218,10 +218,39 @@ export class DocumentPickerMusicFilePicker implements MusicFilePicker {
   }
 }
 
+export class UnavailableMusicAudioPlayer implements MusicAudioPlayer {
+  readonly isFake = false;
+  private readonly empty: MusicPlaybackState = {
+    songId: null,
+    playing: false,
+    positionSeconds: 0,
+    durationSeconds: 0,
+  };
+
+  async play(): Promise<void> {
+    throw new Error("Audio playback is not available in this build.");
+  }
+
+  async pause(): Promise<void> {}
+
+  async seek(): Promise<void> {}
+
+  async stop(): Promise<void> {}
+
+  state(): MusicPlaybackState {
+    return { ...this.empty };
+  }
+
+  subscribe(listener: (state: MusicPlaybackState) => void): () => void {
+    listener(this.state());
+    return () => {};
+  }
+}
+
 export function createDefaultMusicAudioPlayer(): MusicAudioPlayer {
   const native = lodnarbMusicPlayerNative();
   if (native) return new NativeMusicAudioPlayer(native);
-  return new FakeMusicAudioPlayer();
+  return new UnavailableMusicAudioPlayer();
 }
 
 export function createDefaultMusicSharer(): MusicSharer {

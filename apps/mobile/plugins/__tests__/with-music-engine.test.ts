@@ -114,4 +114,41 @@ describe("with-music-engine plugin", () => {
     expect(plugin.injectBlock(once, plugin.gradleBlock())).toBe(once);
     expect(plugin.injectBlock(once, null).trim()).toBe(base.trim());
   });
+
+  it("works without the music engine even with today's repo pins", async () => {
+    await expect(plugin.syncFiles(root, android, false)).resolves.toBeUndefined();
+    const props = plugin.applyMusicGradleProperties(
+      [{ type: "property", key: "android.compileSdkVersion", value: "35" }],
+      false,
+    );
+    expect(props.find((p: { key: string }) => p.key === plugin.MIN_SDK_PROPERTY)).toBeUndefined();
+    expect(props.find((p: { key: string }) => p.key === "lodnarb.music")).toBeUndefined();
+  });
+
+  it("raises minSdk to 27 only with music enabled and rejects compileSdk below 36 or minSdk below 27", () => {
+    const raised = plugin.applyMusicGradleProperties([], true);
+    expect(raised).toEqual(
+      expect.arrayContaining([
+        { type: "property", key: "lodnarb.music", value: "true" },
+        { type: "property", key: plugin.MIN_SDK_PROPERTY, value: "27" },
+      ]),
+    );
+    const higherKept = plugin.applyMusicGradleProperties(
+      [{ type: "property", key: plugin.MIN_SDK_PROPERTY, value: "29" }],
+      true,
+    );
+    expect(higherKept.find((p: { key: string }) => p.key === plugin.MIN_SDK_PROPERTY)?.value).toBe("29");
+
+    expect(() =>
+      plugin.applyMusicGradleProperties([{ type: "property", key: plugin.COMPILE_SDK_PROPERTY, value: "35" }], true),
+    ).toThrow(/compileSdk 36/);
+    expect(() =>
+      plugin.applyMusicGradleProperties([{ type: "property", key: plugin.COMPILE_SDK_PROPERTY, value: "36" }], true),
+    ).not.toThrow();
+
+    expect(() => plugin.checkMusicSdkInGradle("android { compileSdk 35 }", true)).toThrow(/compileSdk 36/);
+    expect(() => plugin.checkMusicSdkInGradle("android { compileSdk 36\n minSdk 24 }", true)).toThrow(/minSdk 27/);
+    expect(() => plugin.checkMusicSdkInGradle("android { compileSdk 35\n minSdk 24 }", false)).not.toThrow();
+    expect(() => plugin.checkMusicSdkInGradle("android { compileSdk 36\n minSdk 27 }", true)).not.toThrow();
+  });
 });

@@ -79,4 +79,38 @@ export const bigMoeBackend = new BigMoeBackend({
     const { t } = require("../../strings") as typeof import("../../strings");
     Alert.alert(t("bigmoe.memory.title"), t("bigmoe.memory.little", { model, free }));
   },
+  verifiedModelHash: async (model) => {
+    if (!model.id) return null;
+    const { getModelById } = require("../../models/model-registry") as typeof import("../../models/model-registry");
+    const row = await getModelById(model.id).catch(() => null);
+    if (!row || row.trust === "unverified" || !row.sha256) return null;
+    return { sha256: row.sha256, sizeBytes: Number.isFinite(row.sizeBytes) ? row.sizeBytes : null };
+  },
+  modelHashCache: {
+    load: async (key) => {
+      const { getConfig } = require("../../storage/database") as typeof import("../../storage/database");
+      const raw = await getConfig("bigmoe_model_hashes").catch(() => null);
+      if (!raw) return null;
+      try {
+        const map = JSON.parse(raw) as Record<string, import("../../bigmoe/model-hash").ModelHashCacheEntry>;
+        return map?.[key] ?? null;
+      } catch {
+        return null;
+      }
+    },
+    save: async (key, entry) => {
+      const { getConfig, setConfig } = require("../../storage/database") as typeof import("../../storage/database");
+      const raw = await getConfig("bigmoe_model_hashes").catch(() => null);
+      let map: Record<string, import("../../bigmoe/model-hash").ModelHashCacheEntry> = {};
+      if (raw) {
+        try {
+          map = JSON.parse(raw) as typeof map;
+        } catch {
+          map = {};
+        }
+      }
+      map[key] = entry;
+      await setConfig("bigmoe_model_hashes", JSON.stringify(map));
+    },
+  },
 });

@@ -250,4 +250,191 @@ describe("BigMoeBackend suspend/restore (brief 044 §A)", () => {
     }
     expect(backend.hasLoadedSession()).toBe(false);
   });
+
+  it("B.1: refuses restore when server hash, library hash, or model file changed in between", async () => {
+    const serverChanged = makeHarness();
+    let curServer = SERVER_SHA;
+    let curDsp = DSP_SHA;
+    let curModel = MODEL_SHA;
+    const dynNative: BigMoeNative = {
+      probe: async () => ({ engineFile: true, npuFile: true, cpuSupported: true, soc: "SM8850", coreKhz: [3000000] }),
+      start: async (opts) => {
+        serverChanged.state.starts.push(opts);
+        serverChanged.state.running = true;
+        return { port: 9123, key: "secret-key", startMs: 10 };
+      },
+      measureWindow: async () => ({ code: 0, record: null }),
+      stop: async () => {
+        serverChanged.state.stops += 1;
+        serverChanged.state.running = false;
+        return { wasRunning: true, gone: true, forced: false, tookMs: 5 };
+      },
+      status: async () => ({ running: serverChanged.state.running, exit: null, log: [], npuLog: serverChanged.state.npuLog }),
+      markLoaded: async () => {},
+      setBusy: async () => {},
+      delay: async () => {},
+      serverIdentity: async () => ({ serverSha256: curServer, dspLibSha256: curDsp }),
+      hashFile: async () => curModel,
+      statFiles: async (paths) => paths.map((p) => ({ path: p, sizeBytes: 1024, mtimeMs: curModel === MODEL_SHA ? 100 : 200 })),
+    };
+    const backend = new BigMoeBackend({
+      native: () => dynNative,
+      fetch: async (url, init) => {
+        const body = init.body ? (JSON.parse(init.body) as Record<string, unknown>) : {};
+        if (url.endsWith("/api/npu-memory")) return jsonRes(200, { total_bytes: 16e9, budget_bytes: 12e9, available_bytes: 10e9 });
+        if (url.endsWith("/api/session/load")) return jsonRes(200, { ok: true });
+        if (url.endsWith("/api/info")) return jsonRes(200, { state: "ready", model: { n_ctx: 4096, arch: "qwen3" } });
+        if (url.endsWith("/v1/chat/completions/input_tokens")) return jsonRes(200, { input_tokens: 100 });
+        if (url.endsWith("/v1/chat/completions")) {
+          return sseRes([
+            { choices: [{ delta: { content: "Hi" } }] },
+            { choices: [{ delta: {}, finish_reason: "stop" }], usage: { prompt_tokens: 100, completion_tokens: 20, total_tokens: 120 } },
+          ]);
+        }
+        if (url.endsWith("/api/session/capabilities")) return jsonRes(200, serverChanged.state.capsResponse);
+        if (url.endsWith("/api/session/suspend")) {
+          serverChanged.state.suspendCalls.push(body);
+          return jsonRes(200, { ok: true, n_tokens: 120 });
+        }
+        if (url.endsWith("/api/session/resume")) {
+          serverChanged.state.resumeCalls.push(body);
+          return jsonRes(200, { ok: true, n_tokens: 120, file_removed: true });
+        }
+        return jsonRes(404, { error: "not found" });
+      },
+      savedCompute: async () => ({ compute: "npu_reads", automatic: false }),
+      npuCheck: { load: async () => null, save: async () => {} },
+      savedShape: async () => null,
+      npuWaitSeconds: async () => 120,
+      keepApps: async () => false,
+      offers: () => [{ compute: "npu_reads", label: "NPU", reason: null }],
+      ask: () => {},
+      releaseOthers: async () => {},
+      freeBytes: async () => 10e9,
+      modelBytes: async () => 2e9,
+      totalBytes: async () => 16e9,
+      chatBytes: async () => 1e8,
+      marked: async (_m, _c, fn) => fn(),
+      askOther: () => {},
+      worked: { start: async () => {}, speed: async () => {}, weights: async () => {} },
+      sayLittle: () => {},
+      sayCareful: () => {},
+      prepareContext: async () => {},
+      contextSize: async () => 4096,
+      contextExtra: async () => 0,
+    });
+
+    await backend.load(MODEL);
+    await backend.generate([{ role: "user", content: "Hello" }], { purpose: "foreground" });
+    const out = await backend.suspendForMusic("music-changed.bckp");
+    if (out.mode !== "suspended") throw new Error("expected suspended");
+
+    // 1. New server hash
+    curServer = "1".repeat(64);
+    let res = await backend.restoreFromMusic(out.saved);
+    expect(res).toEqual({ ok: false, kind: "restore_refused", fileKept: false, reason: "server_hash_changed" });
+    expect(serverChanged.state.resumeCalls).toHaveLength(0);
+
+    // 2. New library hash
+    curServer = SERVER_SHA;
+    curDsp = "2".repeat(64);
+    res = await backend.restoreFromMusic(out.saved);
+    expect(res).toEqual({ ok: false, kind: "restore_refused", fileKept: false, reason: "library_hash_changed" });
+    expect(serverChanged.state.resumeCalls).toHaveLength(0);
+
+    // 3. Changed model file
+    curDsp = DSP_SHA;
+    curModel = "3".repeat(64);
+    res = await backend.restoreFromMusic(out.saved);
+    expect(res).toEqual({ ok: false, kind: "restore_refused", fileKept: false, reason: "model_hash_changed" });
+    expect(serverChanged.state.resumeCalls).toHaveLength(0);
+    expect(serverChanged.state.starts).toHaveLength(1);
+  });
+
+  it("B.2: restoreFromMusic protects start() with ports.marked just like load()", async () => {
+    const markedCalls: string[] = [];
+    const { state } = makeHarness();
+    const backend = new BigMoeBackend({
+      native: () => ({
+        probe: async () => ({ engineFile: true, npuFile: true, cpuSupported: true, soc: "SM8850", coreKhz: [3000000] }),
+        start: async (opts) => {
+          state.starts.push(opts);
+          state.running = true;
+          return { port: 9123, key: "secret-key", startMs: 10 };
+        },
+        measureWindow: async () => ({ code: 0, record: null }),
+        stop: async () => {
+          state.stops += 1;
+          state.running = false;
+          return { wasRunning: true, gone: true, forced: false, tookMs: 5 };
+        },
+        status: async () => ({ running: state.running, exit: null, log: [], npuLog: state.npuLog }),
+        markLoaded: async () => {},
+        setBusy: async () => {},
+        delay: async () => {},
+        serverIdentity: async () => ({ serverSha256: SERVER_SHA, dspLibSha256: DSP_SHA }),
+        hashFile: async () => MODEL_SHA,
+      }),
+      fetch: async (url, init) => {
+        const body = init.body ? (JSON.parse(init.body) as Record<string, unknown>) : {};
+        if (url.endsWith("/api/npu-memory")) return jsonRes(200, { total_bytes: 16e9, budget_bytes: 12e9, available_bytes: 10e9 });
+        if (url.endsWith("/api/session/load")) return jsonRes(200, { ok: true });
+        if (url.endsWith("/api/info")) return jsonRes(200, { state: "ready", model: { n_ctx: 4096, arch: "qwen3" } });
+        if (url.endsWith("/v1/chat/completions/input_tokens")) return jsonRes(200, { input_tokens: 100 });
+        if (url.endsWith("/v1/chat/completions")) {
+          return sseRes([
+            { choices: [{ delta: { content: "Hi" } }] },
+            { choices: [{ delta: {}, finish_reason: "stop" }], usage: { prompt_tokens: 100, completion_tokens: 20, total_tokens: 120 } },
+          ]);
+        }
+        if (url.endsWith("/api/session/capabilities")) return jsonRes(200, state.capsResponse);
+        if (url.endsWith("/api/session/suspend")) {
+          state.suspendCalls.push(body);
+          return jsonRes(200, { ok: true, n_tokens: 120 });
+        }
+        if (url.endsWith("/api/session/resume")) {
+          state.resumeCalls.push(body);
+          return jsonRes(200, { ok: true, n_tokens: 120, file_removed: true });
+        }
+        return jsonRes(404, { error: "not found" });
+      },
+      savedCompute: async () => ({ compute: "npu_reads", automatic: false }),
+      npuCheck: { load: async () => null, save: async () => {} },
+      savedShape: async () => null,
+      npuWaitSeconds: async () => 120,
+      keepApps: async () => false,
+      offers: () => [{ compute: "npu_reads", label: "NPU", reason: null }],
+      ask: () => {},
+      releaseOthers: async () => {},
+      freeBytes: async () => 10e9,
+      modelBytes: async () => 2e9,
+      totalBytes: async () => 16e9,
+      chatBytes: async () => 1e8,
+      marked: async (m, c, fn) => {
+        markedCalls.push(`enter:${m.id}:${c}`);
+        try {
+          await fn();
+        } finally {
+          markedCalls.push(`exit:${m.id}:${c}`);
+        }
+      },
+      askOther: () => {},
+      worked: { start: async () => {}, speed: async () => {}, weights: async () => {} },
+      sayLittle: () => {},
+      sayCareful: () => {},
+      prepareContext: async () => {},
+      contextSize: async () => 4096,
+      contextExtra: async () => 0,
+    });
+
+    await backend.load(MODEL);
+    await backend.generate([{ role: "user", content: "Hello" }], { purpose: "foreground" });
+    const out = await backend.suspendForMusic("music-marked.bckp");
+    if (out.mode !== "suspended") throw new Error("expected suspended");
+
+    markedCalls.length = 0;
+    const restored = await backend.restoreFromMusic(out.saved);
+    expect(restored).toEqual({ ok: true, restored: true, nTokens: 120 });
+    expect(markedCalls).toEqual(["enter:bm-1:npu_reads", "exit:bm-1:npu_reads"]);
+  });
 });

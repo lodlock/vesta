@@ -66,7 +66,13 @@ export interface BigMoeNative {
   serverIdentity?(): Promise<{ serverSha256: string | null; dspLibSha256: string | null }>;
   /** Real SHA-256 hash of a model file inside the app's models folder. */
   hashFile?(path: string): Promise<string>;
+  /** Cancels an in-flight `hashFile` call. */
+  cancelHash?(): Promise<void>;
+  /** Size and last-modified time for each model part inside the app's models folder. */
+  statFiles?(paths: string[]): Promise<Array<{ path: string; sizeBytes: number; mtimeMs: number }>>;
 }
+
+export const BIGMOE_HASH_PROGRESS_EVENT = "LodnarbBigMoeHashProgress";
 
 /** Null in a build without the engine. */
 export function bigMoeNative(): BigMoeNative | null {

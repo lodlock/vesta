@@ -1210,6 +1210,7 @@ export const EN = {
   "music.songs.playerPlaying": "Playing: {title}",
   "music.songs.playerPaused": "Paused: {title}",
   "music.songs.playerFakeNote": "Fake audio player active; no real audio output in this build.",
+  "music.songs.playerUnavailable": "Audio playback is not available in this build.",
   "music.songs.renameTitle": "Rename song",
   "music.songs.renamePlaceholder": "Song title",
   "music.songs.deviceUnknown": "unknown device",

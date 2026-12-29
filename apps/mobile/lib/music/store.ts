@@ -628,7 +628,13 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
   },
 
   playSong: async (song) => {
-    await deps.player.play(song);
+    try {
+      await deps.player.play(song);
+    } catch (err) {
+      set({
+        songsStatusText: err instanceof Error ? err.message : t("music.songs.playerUnavailable"),
+      });
+    }
   },
 
   pausePlayback: async () => {

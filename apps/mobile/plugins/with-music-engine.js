@@ -47,6 +47,11 @@ const BLOCK_START = "// >>> lodnarb music engine (plugins/with-music-engine.js) 
 const BLOCK_END = "// <<< lodnarb music engine <<<";
 const PROPERTY = "lodnarb.music";
 
+const MUSIC_MIN_SDK = 27;
+const MUSIC_COMPILE_SDK = 36;
+const MIN_SDK_PROPERTY = "android.minSdkVersion";
+const COMPILE_SDK_PROPERTY = "android.compileSdkVersion";
+
 const GUARD_START = "// >>> lodnarb yue2engine guard (plugins/with-music-engine.js) >>>";
 const GUARD_END = "// <<< lodnarb yue2engine guard <<<";
 
@@ -252,6 +257,66 @@ async function syncFiles(projectRoot, androidRoot, enabled, options = {}) {
   }
 }
 
+/**
+ * Enforces SDK levels required by `yue2.aar` when music is enabled:
+ * - Raises `android.minSdkVersion` in `gradle.properties` to at least 27 (same lever as
+ *   `with-system-actions.js`), ONLY for builds with music enabled.
+ * - Rejects builds whose configured `compileSdkVersion` is below 36.
+ */
+function applyMusicGradleProperties(properties, enabled) {
+  const next = properties.filter((p) => !(p.type === "property" && p.key === PROPERTY));
+  if (!enabled) return next;
+
+  next.push({ type: "property", key: PROPERTY, value: "true" });
+
+  const minProp = next.find((p) => p.type === "property" && p.key === MIN_SDK_PROPERTY);
+  if (minProp) {
+    const parsed = Number.parseInt(String(minProp.value), 10);
+    if (!Number.isFinite(parsed) || parsed < MUSIC_MIN_SDK) {
+      minProp.value = String(MUSIC_MIN_SDK);
+    }
+  } else {
+    next.push({ type: "property", key: MIN_SDK_PROPERTY, value: String(MUSIC_MIN_SDK) });
+  }
+
+  const compileProp = next.find((p) => p.type === "property" && p.key === COMPILE_SDK_PROPERTY);
+  if (compileProp) {
+    const parsed = Number.parseInt(String(compileProp.value), 10);
+    if (!Number.isFinite(parsed) || parsed < MUSIC_COMPILE_SDK) {
+      throw new Error(
+        `[with-music-engine] LODNARB_ENABLE_MUSIC=1 requires compileSdk ${MUSIC_COMPILE_SDK} or higher ` +
+          `(found ${COMPILE_SDK_PROPERTY}=${compileProp.value}).`,
+      );
+    }
+  }
+  return next;
+}
+
+/** Stops the build when `app/build.gradle` explicitly sets `compileSdk` or `minSdk` below the AAR floor. */
+function checkMusicSdkInGradle(appBuildGradle, enabled) {
+  if (!enabled) return;
+  const compileMatch = /\bcompileSdk(?:Version)?\s*=?\s*(\d+)\b/.exec(appBuildGradle);
+  if (compileMatch) {
+    const level = Number.parseInt(compileMatch[1], 10);
+    if (level < MUSIC_COMPILE_SDK) {
+      throw new Error(
+        `[with-music-engine] LODNARB_ENABLE_MUSIC=1 requires compileSdk ${MUSIC_COMPILE_SDK} or higher ` +
+          `(found compileSdk ${level} in android/app/build.gradle).`,
+      );
+    }
+  }
+  const minMatch = /\bminSdk(?:Version)?\s*=?\s*(\d+)\b/.exec(appBuildGradle);
+  if (minMatch) {
+    const level = Number.parseInt(minMatch[1], 10);
+    if (level < MUSIC_MIN_SDK) {
+      throw new Error(
+        `[with-music-engine] LODNARB_ENABLE_MUSIC=1 requires minSdk ${MUSIC_MIN_SDK} or higher ` +
+          `(found minSdk ${level} in android/app/build.gradle).`,
+      );
+    }
+  }
+}
+
 function withMusicEngine(config) {
   const enabled = requested();
   config = withDangerousMod(config, [
@@ -262,12 +327,12 @@ function withMusicEngine(config) {
     },
   ]);
   config = withAppBuildGradle(config, (cfg) => {
+    checkMusicSdkInGradle(cfg.modResults.contents, enabled);
     cfg.modResults.contents = injectBlock(cfg.modResults.contents, enabled ? gradleBlock() : null);
     return cfg;
   });
   config = withGradleProperties(config, (cfg) => {
-    cfg.modResults = cfg.modResults.filter((p) => !(p.type === "property" && p.key === PROPERTY));
-    if (enabled) cfg.modResults.push({ type: "property", key: PROPERTY, value: "true" });
+    cfg.modResults = applyMusicGradleProperties(cfg.modResults, enabled);
     return cfg;
   });
   return withMainApplication(config, (cfg) => {
@@ -282,6 +347,10 @@ Object.assign(module.exports, {
   AAR_DIR_ENV,
   PINS,
   BIGMOE_HASHES,
+  MUSIC_MIN_SDK,
+  MUSIC_COMPILE_SDK,
+  MIN_SDK_PROPERTY,
+  COMPILE_SDK_PROPERTY,
   KOTLIN,
   KOTLIN_TESTS,
   SOURCE_DIR,
@@ -291,6 +360,8 @@ Object.assign(module.exports, {
   sha256File,
   checkSharedBestagonLibrary,
   checkAarPackage,
+  applyMusicGradleProperties,
+  checkMusicSdkInGradle,
   gradleBlock,
   injectBlock,
   patchMainApplication,

@@ -41,6 +41,12 @@ import { fewerLayers, layersOnNpu, placesLayers, type BigMoeCompute, type Comput
 import type { CurrentCompute } from "../../bigmoe/settings";
 import { agreement, CHECK_NEEDED, CHECK_PLACES, nextWords, type CheckResult } from "../../compute/check";
 import { modelParts } from "../../bigmoe/parts";
+import {
+  computeModelSha256,
+  type ModelHashCacheStore,
+  type ModelHashProgress,
+  type VerifiedModelHash,
+} from "../../bigmoe/model-hash";
 import { ChatClientError, type ChatDelta, type HttpFetch } from "../../openai-chat/client";
 import { plainPath, type BigMoeNative, type BigMoeProbe } from "../../native/bigmoe";
 import type { NpuQuestion } from "../../bigmoe/npu-question";
@@ -109,6 +115,12 @@ export interface BigMoeBackendPorts {
   contextSize: (model: BackendModelRef, freeBytes: number | null, modelBytes: number | null) => Promise<number>;
   /** What this context needs beyond the smallest one, in bytes. */
   contextExtra: (model: BackendModelRef, tokens: number) => Promise<number>;
+  /** Verified single-part SHA-256 already recorded at download or import, if any. */
+  verifiedModelHash?: (model: BackendModelRef) => Promise<VerifiedModelHash | null>;
+  /** Persistent on-disk cache of computed model hashes keyed by model id/path. */
+  modelHashCache?: ModelHashCacheStore;
+  /** Optional progress callback while hashing a multi-GB model. */
+  onHashProgress?: (progress: ModelHashProgress) => void;
 }
 
 /** Fewer layers than asked for, because the engine refused more. */
@@ -423,21 +435,18 @@ export class BigMoeBackend implements ModelBackend {
     const id = await native.serverIdentity?.().catch(() => null);
     const llamaCommit = id?.serverSha256 ?? PINNED_BIGMOE_HASHES["libbestagon-bigmoe-server.so"];
     const dspLibSha256 = id?.dspLibSha256 ?? PINNED_BIGMOE_HASHES["libbestagon-bigmoe-htp-v81.so"];
-    let modelSha256 = session.modelSha256;
-    if (!modelSha256) {
-      try {
-        const primary = plainPath(modelParts(session.model.filePath)[0]);
-        modelSha256 = native.hashFile ? await native.hashFile(primary) : null;
-      } catch (err) {
-        await this.unload();
-        return { mode: "unloaded", reason: err instanceof Error ? err.message : "model_hash_failed" };
-      }
-      if (!modelSha256) {
-        await this.unload();
-        return { mode: "unloaded", reason: "model_hash_unavailable" };
-      }
-      session.modelSha256 = modelSha256;
+    let modelSha256: string | null = null;
+    try {
+      modelSha256 = await this.resolveModelSha256(native, session.model);
+    } catch (err) {
+      await this.unload();
+      return { mode: "unloaded", reason: err instanceof Error ? err.message : "model_hash_failed" };
     }
+    if (!modelSha256) {
+      await this.unload();
+      return { mode: "unloaded", reason: "model_hash_unavailable" };
+    }
+    session.modelSha256 = modelSha256;
     let res;
     try {
       res = await session.engine.suspendState({
@@ -475,23 +484,92 @@ export class BigMoeBackend implements ModelBackend {
     return { mode: "suspended", saved };
   }
 
+  private hashCancelled = false;
+
+  /** Cancels an in-flight model hash calculation (JS loop and native read). */
+  cancelModelHash(): void {
+    this.hashCancelled = true;
+    void this.ports.native()?.cancelHash?.().catch(() => {});
+  }
+
+  private async resolveModelSha256(native: BigMoeNative, model: BackendModelRef): Promise<string | null> {
+    if (!native.hashFile && !this.ports.verifiedModelHash) return null;
+    this.hashCancelled = false;
+    const partPaths = modelParts(plainPath(model.filePath)).map((p) => plainPath(p));
+    const cacheKey = model.id ? `id:${model.id}` : `path:${partPaths[0]}`;
+    return computeModelSha256({
+      cacheKey,
+      partPaths,
+      statFiles: native.statFiles ? (paths) => native.statFiles!(paths) : undefined,
+      hashFile: async (p) => {
+        if (!native.hashFile) throw new Error("model_hash_unavailable");
+        return native.hashFile(p);
+      },
+      verified: this.ports.verifiedModelHash ? () => this.ports.verifiedModelHash!(model) : undefined,
+      cache: this.ports.modelHashCache,
+      onProgress: this.ports.onHashProgress,
+      isCancelled: () => this.hashCancelled,
+    });
+  }
+
   /**
    * Restores a previously suspended chat after passing `--state-keep <name>` at server startup.
-   * Checks that the NPU is actually in use BEFORE calling `/api/session/resume`; if there is no
-   * room, stops without deleting the saved file and returns `{ kind: "no_room", fileKept: true }`.
-   * If resume is refused, unloads cleanly so the next turn loads normally and re-reads history.
+   * Rules (brief 045 §B):
+   * - Take the REAL current hashes of the server, library, and model present NOW (never saved.*).
+   *   If any differs or cannot be read, do NOT restore — return `restore_refused` so the next turn
+   *   loads normally and re-reads history.
+   * - Protect `start()` with `ports.marked(...)`, just like `load()` and `trial()`.
+   * - Check that the NPU is actually in use BEFORE calling `/api/session/resume`; if there is no
+   *   room, stop without deleting the saved file and return `{ kind: "no_room", fileKept: true }`.
    */
   async restoreFromMusic(saved: SavedBigMoeChat): Promise<BigMoeRestoreOutcome> {
     if (this.loading || this.running) {
       return { ok: false, kind: "load_failed", fileKept: true, reason: "BigMoE is busy" };
     }
+    const native = this.ports.native();
+    if (!native) {
+      return { ok: false, kind: "restore_refused", fileKept: false, reason: "engine_missing" };
+    }
+    // 1. Verify current server & NPU library hashes before starting or resuming.
+    const currentId = await native.serverIdentity?.().catch(() => null);
+    const currentLlamaCommit = currentId?.serverSha256 ?? null;
+    const currentDspLibSha256 = currentId?.dspLibSha256 ?? null;
+    if (!currentLlamaCommit || !currentDspLibSha256) {
+      return { ok: false, kind: "restore_refused", fileKept: false, reason: "server_identity_unavailable" };
+    }
+    if (currentLlamaCommit !== saved.llamaCommit) {
+      return { ok: false, kind: "restore_refused", fileKept: false, reason: "server_hash_changed" };
+    }
+    if (currentDspLibSha256 !== saved.dspLibSha256) {
+      return { ok: false, kind: "restore_refused", fileKept: false, reason: "library_hash_changed" };
+    }
+    // 2. Verify current model hash across all parts (using cache invalidated by path/size/mtime).
+    let currentModelSha256: string | null = null;
+    try {
+      currentModelSha256 = await this.resolveModelSha256(native, saved.model);
+    } catch (err) {
+      return { ok: false, kind: "restore_refused", fileKept: false, reason: err instanceof Error ? err.message : "model_hash_failed" };
+    }
+    if (!currentModelSha256) {
+      return { ok: false, kind: "restore_refused", fileKept: false, reason: "model_hash_unavailable" };
+    }
+    if (currentModelSha256 !== saved.modelSha256) {
+      return { ok: false, kind: "restore_refused", fileKept: false, reason: "model_hash_changed" };
+    }
+
     if (this.session) {
       await this.unload();
     }
     if (saved.model.id) this.computes.set(saved.model.id, saved.compute);
-    this.loading = { cancelled: false };
     try {
-      await this.start(saved.model, { stateKeep: saved.name });
+      await this.ports.marked(saved.model, saved.compute, async () => {
+        this.loading = { cancelled: false };
+        try {
+          await this.start(saved.model, { stateKeep: saved.name });
+        } finally {
+          this.loading = null;
+        }
+      });
     } catch (err) {
       const e = err as { kind?: string; code?: string; thrown?: { code?: string }; cause?: { code?: string } };
       const failureKind = e?.kind;
@@ -504,8 +582,6 @@ export class BigMoeBackend implements ModelBackend {
         code === "npu-unavailable" ||
         code === "BIGMOE_LOW_MEMORY";
       return { ok: false, kind: noRoom ? "no_room" : "load_failed", fileKept: true, reason };
-    } finally {
-      this.loading = null;
     }
     const session = this.session;
     if (!session) {
@@ -521,14 +597,14 @@ export class BigMoeBackend implements ModelBackend {
         return { ok: false, kind: "no_room", fileKept: true, reason: "NPU not active after load" };
       }
     }
-    session.modelSha256 = saved.modelSha256;
+    session.modelSha256 = currentModelSha256;
     let res;
     try {
       res = await session.engine.resumeState({
         name: saved.name,
-        modelSha256: saved.modelSha256,
-        dspLibSha256: saved.dspLibSha256,
-        llamaCommit: saved.llamaCommit,
+        modelSha256: currentModelSha256,
+        dspLibSha256: currentDspLibSha256,
+        llamaCommit: currentLlamaCommit,
         maxCtxCheckpoints: 2,
         keep: false,
       });
