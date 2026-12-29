@@ -578,4 +578,56 @@ describe("RealChatEngineSuspender and MusicController order (brief 044 §C)", ()
     expect(cancelSpy).toHaveBeenCalledTimes(1);
     expect(outcome.kind).toBe("cancelled");
   });
+
+  it("B6: remembers cancel requested during suspend or start, cancels engine, and restores chat", async () => {
+    // 1. Cancel during suspend: engine.start is never called and chat is restored.
+    let releaseSuspend!: () => void;
+    const events1: string[] = [];
+    const { ports: ports1 } = makePorts({
+      suspendBigMoe: async (name) => {
+        events1.push("suspend:start");
+        await new Promise<void>((r) => {
+          releaseSuspend = r;
+        });
+        events1.push("suspend:done");
+        return { mode: "suspended", saved: { ...SAVED_CHAT, name } };
+      },
+      restoreBigMoe: async (saved) => {
+        events1.push(`restore:${saved.name}`);
+        return { ok: true, restored: true, nTokens: saved.expectedTokens };
+      },
+    });
+    const engine1 = new FakeMusicEngine({ installedModels: ["yue2-3b-q5_k_m", "yue2-vae-f32"], autoStepDelayMs: 5 });
+    const startSpy1 = jest.spyOn(engine1, "start");
+    const c1 = new MusicController({ engine: engine1, suspender: new RealChatEngineSuspender(ports1), songStore: new InMemoryMusicSongStore(), nextJobId: () => "b6-suspend" });
+
+    const run1 = c1.run(DEFAULT_MUSIC_SETTINGS, DRAFT);
+    await new Promise((r) => setTimeout(r, 10));
+    await c1.cancel();
+    releaseSuspend();
+    const out1 = await run1;
+
+    expect(out1.kind).toBe("cancelled");
+    expect(startSpy1).not.toHaveBeenCalled();
+    expect(events1).toContain(`restore:${checkpointNameForJob("b6-suspend")}`);
+    expect(currentEngineOwner()).toBeNull();
+
+    // 2. Cancel during engine.start: calls engine.cancel right after start and restores chat.
+    const { ports: ports2, events: events2 } = makePorts();
+    const engine2 = new FakeMusicEngine({ installedModels: ["yue2-3b-q5_k_m", "yue2-vae-f32"], autoStepDelayMs: 30 });
+    const origStart = engine2.start.bind(engine2);
+    const cancelSpy2 = jest.spyOn(engine2, "cancel");
+    let c2!: MusicController;
+    jest.spyOn(engine2, "start").mockImplementationOnce(async (req) => {
+      await c2.cancel();
+      return origStart(req);
+    });
+    c2 = new MusicController({ engine: engine2, suspender: new RealChatEngineSuspender(ports2), songStore: new InMemoryMusicSongStore(), nextJobId: () => "b6-start" });
+
+    const out2 = await c2.run(DEFAULT_MUSIC_SETTINGS, DRAFT);
+    expect(out2.kind).toBe("cancelled");
+    expect(cancelSpy2.mock.calls.length).toBeGreaterThanOrEqual(2);
+    expect(events2).toContain(`restoreBigMoe:${checkpointNameForJob("b6-start")}`);
+    expect(currentEngineOwner()).toBeNull();
+  });
 });

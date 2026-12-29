@@ -151,6 +151,7 @@ export class MusicController {
   private readonly onHashProgress?: MusicControllerDeps["onHashProgress"];
   private readonly onHashDone?: MusicControllerDeps["onHashDone"];
   private activeJobId: string | null = null;
+  private cancelRequested = false;
   private seq = 1;
 
   constructor(deps: MusicControllerDeps) {
@@ -190,6 +191,7 @@ export class MusicController {
     const jobId = this.nextJobId();
     const request = buildMusicJobRequest(jobId, settings, draft);
     this.activeJobId = jobId;
+    this.cancelRequested = false;
 
     this.logger({
       level: "info",
@@ -210,6 +212,15 @@ export class MusicController {
           onHashProgress: this.onHashProgress,
         });
         this.onHashDone?.();
+        if (this.cancelRequested) {
+          this.logger({
+            level: "info",
+            event: "music.job_cancelled",
+            fields: { jobId, stage: "before_start" },
+          });
+          outcome = { kind: "cancelled", jobId, restoreError: null };
+          return outcome;
+        }
         this.logger({
           level: "info",
           event: "music.chat_suspended",
@@ -237,6 +248,16 @@ export class MusicController {
         return outcome;
       }
 
+      if (this.cancelRequested) {
+        this.logger({
+          level: "info",
+          event: "music.job_cancelled",
+          fields: { jobId, stage: "before_start" },
+        });
+        outcome = { kind: "cancelled", jobId, restoreError: null };
+        return outcome;
+      }
+
       const start = await this.engine.start(request);
       if (!start.ok) {
         const safeErr: MusicEngineError = {
@@ -250,6 +271,10 @@ export class MusicController {
         });
         outcome = { kind: "failed", jobId, error: safeErr, restoreError: null };
         return outcome;
+      }
+
+      if (this.cancelRequested) {
+        await this.engine.cancel(jobId).catch(() => undefined);
       }
 
       const finalState = await waitForTerminalState(this.engine, jobId, this.pollIntervalMs);
@@ -382,6 +407,7 @@ export class MusicController {
         await this.onSongSettled?.(jobId).catch(() => undefined);
       }
       this.activeJobId = null;
+      this.cancelRequested = false;
       if (outcome && outcome.kind !== "suspend_failed" && outcome.kind !== "suspend_cancelled") {
         outcome.restoreError = restoreError;
         if (restoreErrorKind !== null) {
@@ -394,6 +420,7 @@ export class MusicController {
   async cancel(): Promise<void> {
     if (!this.activeJobId) return;
     const jobId = this.activeJobId;
+    this.cancelRequested = true;
     this.logger({
       level: "info",
       event: "music.cancel_requested",
