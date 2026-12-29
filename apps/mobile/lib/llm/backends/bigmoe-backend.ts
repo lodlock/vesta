@@ -48,7 +48,13 @@ import {
   type VerifiedModelHash,
 } from "../../bigmoe/model-hash";
 import { ChatClientError, type ChatDelta, type HttpFetch } from "../../openai-chat/client";
-import { plainPath, type BigMoeNative, type BigMoeProbe } from "../../native/bigmoe";
+import {
+  plainPath,
+  subscribeBigMoeHashProgress,
+  type BigMoeHashProgressEvent,
+  type BigMoeNative,
+  type BigMoeProbe,
+} from "../../native/bigmoe";
 import type { NpuQuestion } from "../../bigmoe/npu-question";
 import { gigabytes, settledFreeBytes, wantedBytes } from "../../bigmoe/memory";
 import { npuBytes, npuTooLarge } from "../../bigmoe/npu-memory";
@@ -123,6 +129,8 @@ export interface BigMoeBackendPorts {
   withEngineLock?: <T>(fn: () => Promise<T>) => Promise<T>;
   /** Optional progress callback while hashing a multi-GB model. */
   onHashProgress?: (progress: ModelHashProgress) => void;
+  /** Optional override for subscribing to native single-file hash progress events. */
+  subscribeHashProgress?: (listener: (event: BigMoeHashProgressEvent) => void) => () => void;
 }
 
 /** Fewer layers than asked for, because the engine refused more. */
@@ -517,19 +525,36 @@ export class BigMoeBackend implements ModelBackend {
     this.hashCancelled = false;
     const partPaths = modelParts(plainPath(model.filePath)).map((p) => plainPath(p));
     const cacheKey = model.id ? `id:${model.id}` : `path:${partPaths[0]}`;
-    return computeModelSha256({
-      cacheKey,
-      partPaths,
-      statFiles: native.statFiles ? (paths) => native.statFiles!(paths) : undefined,
-      hashFile: async (p) => {
-        if (!native.hashFile) throw new Error("model_hash_unavailable");
-        return native.hashFile(p);
-      },
-      verified: this.ports.verifiedModelHash ? () => this.ports.verifiedModelHash!(model) : undefined,
-      cache: this.ports.modelHashCache,
-      onProgress: onProgress ?? this.ports.onHashProgress,
-      isCancelled: () => this.hashCancelled,
-    });
+    const progressCb = onProgress ?? this.ports.onHashProgress;
+    const subscribe = this.ports.subscribeHashProgress ?? subscribeBigMoeHashProgress;
+    const unsub = progressCb
+      ? subscribe((ev) => {
+          const idx = partPaths.findIndex((p) => p === ev.path);
+          progressCb({
+            partIndex: idx >= 0 ? idx + 1 : 1,
+            partCount: partPaths.length,
+            bytesDone: ev.bytesDone,
+            bytesTotal: ev.bytesTotal,
+          });
+        })
+      : null;
+    try {
+      return await computeModelSha256({
+        cacheKey,
+        partPaths,
+        statFiles: native.statFiles ? (paths) => native.statFiles!(paths) : undefined,
+        hashFile: async (p) => {
+          if (!native.hashFile) throw new Error("model_hash_unavailable");
+          return native.hashFile(p);
+        },
+        verified: this.ports.verifiedModelHash ? () => this.ports.verifiedModelHash!(model) : undefined,
+        cache: this.ports.modelHashCache,
+        onProgress: progressCb,
+        isCancelled: () => this.hashCancelled,
+      });
+    } finally {
+      unsub?.();
+    }
   }
 
   /**

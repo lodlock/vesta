@@ -513,4 +513,83 @@ describe("BigMoeBackend suspend/restore (brief 044 §A)", () => {
     expect(capsCalled).toBe(false);
     expect(hashCalled).toBe(false);
   });
+
+  it("C2: forwards native single-file hash progress events and unsubscribes afterward", async () => {
+    const progressEvents: Array<{ partIndex: number; partCount: number; bytesDone: number; bytesTotal: number }> = [];
+    let emitHash!: (ev: { path: string; bytesDone: number; bytesTotal: number }) => void;
+    let unsubscribed = false;
+
+    const native: BigMoeNative = {
+      probe: async () => ({ engineFile: true, npuFile: true, cpuSupported: true, supportsSuspend: true, soc: "SM8850", coreKhz: [3000000] }),
+      start: async () => ({ port: 9123, key: "k", startMs: 10 }),
+      measureWindow: async () => ({ code: 0, record: null }),
+      stop: async () => ({ wasRunning: true, gone: true, forced: false, tookMs: 5 }),
+      status: async () => ({ running: true, exit: null, log: [], npuLog: ["prefill-device HTP0 confirmation: ok"] }),
+      markLoaded: async () => {},
+      setBusy: async () => {},
+      delay: async () => {},
+      serverIdentity: async () => ({ serverSha256: SERVER_SHA, dspLibSha256: DSP_SHA }),
+      hashFile: async (p) => {
+        emitHash({ path: p, bytesDone: 250, bytesTotal: 1000 });
+        emitHash({ path: p, bytesDone: 600, bytesTotal: 1000 });
+        return MODEL_SHA;
+      },
+    };
+    const backend = new BigMoeBackend({
+      native: () => native,
+      fetch: async (url) => {
+        if (url.endsWith("/api/npu-memory")) return jsonRes(200, { total_bytes: 16e9, budget_bytes: 12e9, available_bytes: 10e9 });
+        if (url.endsWith("/api/session/load")) return jsonRes(200, { ok: true });
+        if (url.endsWith("/api/info")) return jsonRes(200, { state: "ready", model: { n_ctx: 4096, arch: "qwen3" } });
+        if (url.endsWith("/v1/chat/completions/input_tokens")) return jsonRes(200, { input_tokens: 100 });
+        if (url.endsWith("/v1/chat/completions")) {
+          return sseRes([
+            { choices: [{ delta: { content: "Hi" } }] },
+            { choices: [{ delta: {}, finish_reason: "stop" }], usage: { prompt_tokens: 100, completion_tokens: 20, total_tokens: 120 } },
+          ]);
+        }
+        if (url.endsWith("/api/session/capabilities")) {
+          return jsonRes(200, { loaded: true, capabilities: ["token_replay", "bckp_v1_file"], cached_tokens: 120, state_dirty: false });
+        }
+        if (url.endsWith("/api/session/suspend")) {
+          return jsonRes(200, { ok: true, n_tokens: 120 });
+        }
+        return jsonRes(404, { error: "not found" });
+      },
+      subscribeHashProgress: (listener) => {
+        emitHash = listener;
+        return () => { unsubscribed = true; };
+      },
+      savedCompute: async () => ({ compute: "npu_reads", automatic: false }),
+      npuCheck: { load: async () => null, save: async () => {} },
+      savedShape: async () => null,
+      npuWaitSeconds: async () => 120,
+      keepApps: async () => false,
+      offers: () => [{ compute: "npu_reads", label: "NPU", reason: null }],
+      ask: () => {},
+      releaseOthers: async () => {},
+      freeBytes: async () => 10e9,
+      modelBytes: async () => 2e9,
+      totalBytes: async () => 16e9,
+      chatBytes: async () => 1e8,
+      marked: async (_m, _c, fn) => fn(),
+      askOther: () => {},
+      worked: { start: async () => {}, speed: async () => {}, weights: async () => {} },
+      sayLittle: () => {},
+      sayCareful: () => {},
+      prepareContext: async () => {},
+      contextSize: async () => 4096,
+      contextExtra: async () => 0,
+    });
+
+    await backend.load(MODEL);
+    await backend.generate([{ role: "user", content: "Hello" }], { purpose: "foreground" });
+    const out = await backend.suspendForMusic("music-c2.bckp", {
+      onHashProgress: (p) => progressEvents.push(p),
+    });
+    expect(out.mode).toBe("suspended");
+    expect(progressEvents.some((p) => p.bytesDone === 250 && p.bytesTotal === 1000 && p.partIndex === 1 && p.partCount === 1)).toBe(true);
+    expect(progressEvents.some((p) => p.bytesDone === 600 && p.bytesTotal === 1000)).toBe(true);
+    expect(unsubscribed).toBe(true);
+  });
 });

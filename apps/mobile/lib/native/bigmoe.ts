@@ -1,7 +1,7 @@
 // Bridge to LodnarbBigMoeModule.kt: the BigMoE engine's process. Present only in a build made
 // with LODNARB_ENABLE_BIGMOE (plugins/with-bigmoe-engine.js).
 
-import { NativeModules, Platform } from "react-native";
+import { NativeEventEmitter, NativeModules, Platform } from "react-native";
 import type { EngineTuning } from "../bigmoe/tuning";
 
 export interface BigMoeProbe {
@@ -75,6 +75,31 @@ export interface BigMoeNative {
 }
 
 export const BIGMOE_HASH_PROGRESS_EVENT = "LodnarbBigMoeHashProgress";
+
+export interface BigMoeHashProgressEvent {
+  path: string;
+  bytesDone: number;
+  bytesTotal: number;
+}
+
+/** Subscribes to native single-file hash progress events from `LodnarbBigMoeModule`. */
+export function subscribeBigMoeHashProgress(
+  listener: (event: BigMoeHashProgressEvent) => void,
+): () => void {
+  const mod = bigMoeNative();
+  if (!mod) return () => {};
+  const emitter = new NativeEventEmitter(mod as unknown as ConstructorParameters<typeof NativeEventEmitter>[0]);
+  const sub = emitter.addListener(BIGMOE_HASH_PROGRESS_EVENT, (payload: unknown) => {
+    const ev = payload as Partial<BigMoeHashProgressEvent> | null;
+    if (!ev || typeof ev.bytesDone !== "number" || typeof ev.bytesTotal !== "number") return;
+    listener({
+      path: typeof ev.path === "string" ? ev.path : "",
+      bytesDone: ev.bytesDone,
+      bytesTotal: ev.bytesTotal,
+    });
+  });
+  return () => sub.remove();
+}
 
 /** Null in a build without the engine. */
 export function bigMoeNative(): BigMoeNative | null {
