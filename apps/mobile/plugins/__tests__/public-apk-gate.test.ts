@@ -17,6 +17,9 @@ jest.mock("../bigmoe-engine-licenses.json", () => {
 const JSZip = require("jszip");
 const gate = require("../public-apk-gate");
 
+const { readDexClasses } = require("../dex-methods");
+const { dex } = require("./dex-fixture");
+
 type Files = Record<string, Buffer | string>;
 
 const HEXAGON = 164;
@@ -96,6 +99,43 @@ describe("public APK gate", () => {
         gate.parseEngineManifest([valid[0], valid[1], { ...valid[2], sha256: "0".repeat(64) }, valid[3]]),
       ).toThrow(/does not match YuE2's required/);
       expect(() => gate.parseEngineManifest(valid.slice(0, 2))).toThrow(/required with YuE2/);
+    });
+
+    describe("the method its native code calls by name", () => {
+      const [LISTENER, METHOD] = gate.MUSIC_CALLBACK as [string, string];
+      const USER = "La/b;";
+      const music = new Map([[engFile, {}], [probeFile, {}]]);
+      const callback = async (code: Files, engines = music) => {
+        const result = await gate.inspectApk(await zip({ ...goodFiles(), ...code }), engines);
+        return result.findings.filter((f: { rule: string }) => f.rule === "CALLBACK").map((f: { detail: string }) => f.detail.replace(/^.*?: /, ""));
+      };
+      const good = { [LISTENER]: { methods: [METHOD] }, [USER]: { interfaces: [LISTENER], methods: ["other()V", METHOD] } };
+
+      it("is read from the DEX file with its class and interfaces", () => {
+        const classes = readDexClasses(dex(good));
+        expect([...classes.keys()].sort()).toEqual([USER, LISTENER].sort());
+        expect(classes.get(USER)).toEqual({ interfaces: [LISTENER], methods: new Set(["other()V", METHOD]) });
+      });
+
+      it("is accepted when the interface and every class behind it have it, also in different DEX files", async () => {
+        expect(await callback({ "classes.dex": dex(good) })).toEqual([]);
+        expect(await callback({ "classes.dex": dex({ [LISTENER]: good[LISTENER] }), "classes2.dex": dex({ [USER]: good[USER] }) })).toEqual([]);
+      });
+
+      it.each([
+        ["removed from the interface, as in 0.4.1.18841", { ...good, [LISTENER]: {} }, `${LISTENER} has no ${METHOD}`],
+        ["renamed in the class behind it", { ...good, [USER]: { interfaces: [LISTENER], methods: ["a([B)V"] } }, `${USER} has no ${METHOD}`],
+        ["there with other parameters only", { ...good, [LISTENER]: { methods: ["onLine(I)V"] } }, `${LISTENER} has no ${METHOD}`],
+        ["there, but nothing implements it", { [LISTENER]: good[LISTENER] }, `no class implements ${LISTENER}`],
+        ["gone with its interface", { [USER]: { methods: [METHOD] } }, `${LISTENER} is not in the app`],
+      ])("refuses an app in which it is %s", async (_name, code, detail) => {
+        expect(await callback({ "classes.dex": dex(code) })).toEqual([detail]);
+      });
+
+      it("refuses code it cannot read, and asks nothing of an app without music", async () => {
+        expect(await callback({ "classes.dex": "content" })).toHaveLength(1);
+        expect(await callback({ "classes.dex": dex({ [LISTENER]: {} }) }, new Map())).toEqual([]);
+      });
     });
   });
 

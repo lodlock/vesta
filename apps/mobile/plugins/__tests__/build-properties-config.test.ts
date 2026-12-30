@@ -49,6 +49,8 @@ describe("expo-build-properties in app.json", () => {
       "-keep class com.postcog.lodnarb.LodnarbNpuModule { public <init>(com.facebook.react.bridge.ReactApplicationContext); }",
       "-keep class com.postcog.lodnarb.LodnarbRouterModule { public <init>(com.facebook.react.bridge.ReactApplicationContext); }",
       "-keepnames class * extends java.lang.Throwable",
+      "-keep class com.postcog.yue2.runtime.engine.NativeEngine$LineListener { void onLine(byte[]); }",
+      "-keepclassmembers class * implements com.postcog.yue2.runtime.engine.NativeEngine$LineListener { void onLine(byte[]); }",
     ])("keeps %s", (rule) => {
       expect(rules.split("\n")).toContain(rule);
     });

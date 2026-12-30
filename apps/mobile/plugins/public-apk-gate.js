@@ -44,6 +44,8 @@
 //
 // YuE2 (music) needs the pair as well: it brings no NPU library of its own. With it in the manifest, its
 // licence texts must be in the app, and the APK may hold one Hexagon library, the chat engine's.
+// Its library also calls one Java method by name. CALLBACK: R8 removed or renamed that method, and
+// the engine would end at the start of every song (docs/BUGS.md #175).
 //
 // Exit 0: passed. 1: refused, one line per finding. 2: wrong usage.
 
@@ -65,6 +67,9 @@ const MUSIC_PINS = Object.freeze(require("./music-engine-hashes.json"));
 const MUSIC_LICENSE_DIR = "assets/licenses/music/";
 const ENGINE_LICENSE_DIR = "assets/licenses/bigmoe/";
 const { LICENSE_HASHES: ENGINE_LICENSES, licenseAsset } = require("./bigmoe-engine-package");
+const { readDexClasses, callbackProblem } = require("./dex-methods");
+/** yue2_engine_jni.cpp, run_job: GetMethodID(cls, "onLine", "([B)V"). */
+const MUSIC_CALLBACK = ["Lcom/postcog/yue2/runtime/engine/NativeEngine$LineListener;", "onLine([B)V"];
 const MUSIC_ENGINE_PAIR = {
   "libyue2engine.so": {
     machine: 183,
@@ -274,6 +279,7 @@ async function inspectZip(bytes, prefix, engines, seen, depth) {
     const file = prefix + entry.name;
     const content = await entry.async("nodebuffer");
     seen.set(file, content.length);
+    if (/^classes\d*\.dex$/.test(file)) seen.dex.push(content);
     if (file.startsWith("assets/licenses/")) seen.licences.set(file, crypto.createHash("sha256").update(content).digest("hex"));
     findings.push(...inspectFile(file, content, engines));
     if (file === GPU_LIBRARY && !content.includes("libOpenCL.so")) {
@@ -293,7 +299,7 @@ async function inspectZip(bytes, prefix, engines, seen, depth) {
  * @returns {Promise<{ok: boolean, files: number, findings: {rule: string, file: string, detail: string}[]}>}
  */
 async function inspectApk(bytes, engines = new Map()) {
-  const seen = Object.assign(new Map(), { licences: new Map() });
+  const seen = Object.assign(new Map(), { licences: new Map(), dex: [] });
   const findings = await inspectZip(bytes, "", engines, seen, 0);
   for (const file of REQUIRED) {
     if (!seen.get(file)) findings.push({ rule: "MISSING", file, detail: "not in the APK, or empty" });
@@ -301,6 +307,15 @@ async function inspectApk(bytes, engines = new Map()) {
   for (const [file, sha256] of licenseFiles(engines)) {
     if (!seen.has(file)) findings.push({ rule: "MISSING", file, detail: "licence text of an engine in this app" });
     else if (seen.licences.get(file) !== sha256) findings.push({ rule: "ENGINE", file, detail: "is not the pinned licence text" });
+  }
+  if (hasMusicPair(engines)) {
+    let problem;
+    try {
+      problem = callbackProblem(new Map(seen.dex.flatMap((d) => [...readDexClasses(d)])), ...MUSIC_CALLBACK);
+    } catch (e) {
+      problem = e.message; // code that cannot be read has not passed
+    }
+    if (problem) findings.push({ rule: "CALLBACK", file: "classes.dex", detail: `the music engine cannot report back: ${problem}` });
   }
   for (const file of engines.keys()) {
     if (!seen.has(file)) findings.push({ rule: "MISSING", file, detail: "named in the engine manifest, not in the APK" });
@@ -332,7 +347,7 @@ async function main(argv, out = console) {
   return 0;
 }
 
-module.exports = { inspectFile, inspectApk, parseEngineManifest, main, REQUIRED, GPU_LIBRARY, EXCUSED, ENGINE_PAIR, MUSIC_ENGINE_PAIR, MUSIC_PINS, MUSIC_LICENSE_DIR, licenseFiles, VULKAN_ENGINE };
+module.exports = { inspectFile, inspectApk, parseEngineManifest, main, REQUIRED, GPU_LIBRARY, EXCUSED, ENGINE_PAIR, MUSIC_ENGINE_PAIR, MUSIC_PINS, MUSIC_LICENSE_DIR, MUSIC_CALLBACK, licenseFiles, VULKAN_ENGINE };
 
 if (require.main === module) {
   main(process.argv.slice(2)).then(
