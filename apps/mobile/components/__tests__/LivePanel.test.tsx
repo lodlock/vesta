@@ -221,7 +221,13 @@ describe("edge tab (brief 069)", () => {
     expect(signal.aborted).toBe(true);
     const tab = find("live-tab");
     expect(StyleSheet.flatten(tab.props.style)).toMatchObject({ left: 0, width: TAB_TOUCH_SIZE, height: TAB_TOUCH_SIZE });
-    expect(StyleSheet.flatten(find("live-tab-bar").props.style)).toMatchObject({ width: TAB_VISUAL_WIDTH });
+    expect(StyleSheet.flatten(find("live-tab-bar").props.style)).toMatchObject({
+      width: TAB_VISUAL_WIDTH,
+      backgroundColor: "#017279",
+      borderColor: "#FFFFFF",
+      borderWidth: 1,
+    });
+    expect(find("live-tab-arrow").props.children).toBe("›");
     expect(tab.props).toMatchObject({ accessible: true, accessibilityRole: "button", accessibilityLabel: "Show live figures" });
     expect(find("live-tab-recording")).toBeUndefined();
     expect(find("live-temperature")).toBeUndefined();
@@ -290,6 +296,7 @@ describe("edge tab (brief 069)", () => {
       p.onResponderRelease(at(10 + 750 + PARK_OVERHANG + 20, 130));
     });
     expect(useLiveStore.getState().settings).toMatchObject({ parked: true, edge: "right" });
+    expect(find("live-tab-arrow").props.children).toBe("‹");
   });
 
   it("drags the tab vertically, ignores sideways swipes, and clamps inside screen bounds", async () => {

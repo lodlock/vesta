@@ -33,7 +33,7 @@ const TAP = 6;
 /** How far past a side edge the panel must be dragged to tuck into the edge tab. */
 export const PARK_OVERHANG = 24;
 /** Visual width of the slim edge tab; touch area stays at least 48 dp. */
-export const TAB_VISUAL_WIDTH = 14;
+export const TAB_VISUAL_WIDTH = 18;
 export const TAB_TOUCH_SIZE = 48;
 /** Hold duration for opening the panel action menu. */
 export const LONG_PRESS_MS = 500;
@@ -191,8 +191,11 @@ function EdgeTab({ settings }: { settings: LiveSettings }) {
         testID="live-tab-bar"
       >
         {settings.record && (
-          <Text style={styles.recordMark} testID="live-tab-recording">●</Text>
+          <View style={styles.recordBadge}>
+            <Text style={styles.recordMark} testID="live-tab-recording">●</Text>
+          </View>
         )}
+        <Text style={styles.tabArrow} testID="live-tab-arrow">{isLeft ? "›" : "‹"}</Text>
       </View>
     </View>
   );
@@ -360,12 +363,12 @@ const styles = StyleSheet.create({
   tabVisual: {
     width: TAB_VISUAL_WIDTH,
     height: TAB_TOUCH_SIZE,
-    backgroundColor: colors.surface,
-    opacity: 0.92,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border,
+    backgroundColor: colors.accent,
+    borderWidth: 1,
+    borderColor: colors.onAccent,
     alignItems: "center",
     justifyContent: "center",
+    gap: 2,
   },
   tabVisualLeft: {
     borderLeftWidth: 0,
@@ -380,8 +383,23 @@ const styles = StyleSheet.create({
   tabVisualRecording: {
     borderColor: colors.error,
   },
+  tabArrow: {
+    fontSize: 16,
+    lineHeight: 16,
+    fontWeight: "700",
+    color: colors.onAccent,
+  },
+  recordBadge: {
+    width: 10,
+    height: 10,
+    borderRadius: radii.full,
+    backgroundColor: colors.onAccent,
+    alignItems: "center",
+    justifyContent: "center",
+  },
   recordMark: {
     fontSize: 8,
+    lineHeight: 9,
     color: colors.error,
   },
 });
