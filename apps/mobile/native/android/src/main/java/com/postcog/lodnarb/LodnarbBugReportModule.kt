@@ -3,12 +3,17 @@ package com.postcog.lodnarb
 import android.app.Activity
 import android.app.ActivityManager
 import android.app.ApplicationExitInfo
+import android.app.KeyguardManager
 import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
 import android.net.Uri
 import android.os.BatteryManager
 import android.os.Build
@@ -18,22 +23,32 @@ import android.os.PersistableBundle
 import android.os.PowerManager
 import android.os.Process
 import android.os.StatFs
+import android.os.SystemClock
 import com.facebook.react.bridge.ActivityEventListener
 import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.BaseActivityEventListener
+import com.facebook.react.bridge.LifecycleEventListener
 import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReactContextBaseJavaModule
 import com.facebook.react.bridge.ReactMethod
 import com.facebook.react.bridge.WritableMap
+import com.facebook.react.modules.core.DeviceEventManagerModule
 import java.io.File
 
 /** What a bug report needs from Android (lib/native/bug-reports.ts). It has no network code. */
-class LodnarbBugReportModule(private val context: ReactApplicationContext) : ReactContextBaseJavaModule(context) {
+class LodnarbBugReportModule(private val context: ReactApplicationContext) :
+    ReactContextBaseJavaModule(context),
+    LifecycleEventListener,
+    SensorEventListener {
     private class Save(val text: String, val promise: Promise)
 
     private var saving: Save? = null
     private val clock = Handler(Looper.getMainLooper())
+    private val shakeCore = ShakeReportCore()
+    private var sensorManager: SensorManager? = null
+    private var accelerometer: Sensor? = null
+    private var shakeRegistered = false
 
     private val picked: ActivityEventListener = object : BaseActivityEventListener() {
         override fun onActivityResult(activity: Activity, requestCode: Int, resultCode: Int, data: Intent?) {
@@ -48,13 +63,100 @@ class LodnarbBugReportModule(private val context: ReactApplicationContext) : Rea
 
     init {
         context.addActivityEventListener(picked)
+        context.addLifecycleEventListener(this)
     }
 
     override fun invalidate() {
+        stopShakeSensor()
+        context.removeLifecycleEventListener(this)
         context.removeActivityEventListener(picked)
         clock.removeCallbacksAndMessages(null)
         super.invalidate()
     }
+
+    override fun onHostResume() {
+        shakeCore.updateState(foreground = true, locked = isKeyguardLocked())
+        syncShakeSensor()
+    }
+
+    override fun onHostPause() {
+        shakeCore.updateState(foreground = false)
+        syncShakeSensor()
+    }
+
+    override fun onHostDestroy() {
+        shakeCore.updateState(foreground = false)
+        syncShakeSensor()
+    }
+
+    private fun isKeyguardLocked(): Boolean =
+        (context.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager)?.isKeyguardLocked == true
+
+    private fun syncShakeSensor() {
+        if (shakeCore.shouldListen) startShakeSensor() else stopShakeSensor()
+    }
+
+    private fun startShakeSensor() {
+        if (shakeRegistered) return
+        val mgr = sensorManager ?: (context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager)
+            ?.also { sensorManager = it } ?: return
+        val sensor = accelerometer ?: mgr.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+            ?.also { accelerometer = it } ?: return
+        shakeRegistered = mgr.registerListener(this, sensor, SensorManager.SENSOR_DELAY_GAME)
+    }
+
+    private fun stopShakeSensor() {
+        if (!shakeRegistered) return
+        runCatching { sensorManager?.unregisterListener(this) }
+        shakeRegistered = false
+    }
+
+    override fun onSensorChanged(event: SensorEvent) {
+        if (event.sensor.type != Sensor.TYPE_ACCELEROMETER) return
+        val locked = isKeyguardLocked()
+        if (locked != shakeCore.locked) {
+            shakeCore.updateState(locked = locked)
+            if (locked) {
+                syncShakeSensor()
+                return
+            }
+        }
+        val tsMs = event.timestamp / 1_000_000L
+        if (shakeCore.onSample(event.values[0], event.values[1], event.values[2], tsMs)) {
+            if (!isKeyguardLocked() && context.hasActiveReactInstance()) {
+                context
+                    .getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
+                    .emit(EVENT_SHAKE_REPORT, null)
+            }
+        }
+    }
+
+    override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
+
+    @ReactMethod
+    fun setShakeReport(enabled: Boolean, sensitivity: String) {
+        clock.post {
+            shakeCore.updateState(
+                enabled = enabled,
+                locked = isKeyguardLocked(),
+                sensitivity = ShakeReportCore.Sensitivity.fromId(sensitivity),
+            )
+            syncShakeSensor()
+        }
+    }
+
+    @ReactMethod
+    fun setShakePromptOpen(open: Boolean) {
+        clock.post {
+            shakeCore.setPromptOpen(open, SystemClock.elapsedRealtimeNanos() / 1_000_000L)
+        }
+    }
+
+    @ReactMethod
+    fun addListener(eventName: String) = Unit
+
+    @ReactMethod
+    fun removeListeners(count: Int) = Unit
 
     override fun getName() = "LodnarbBugReport"
 
@@ -212,6 +314,7 @@ class LodnarbBugReportModule(private val context: ReactApplicationContext) : Rea
 
     companion object {
         private const val REQUEST_SAVE = 0x4C42
+        private const val EVENT_SHAKE_REPORT = "lodnarbShakeReport"
         private const val MB = 1024.0 * 1024.0
         /** ClipDescription.EXTRA_IS_SENSITIVE, named only from Android 13 on. */
         private const val SENSITIVE = "android.content.extra.IS_SENSITIVE"

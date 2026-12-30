@@ -306,6 +306,30 @@ describe("the compact line", () => {
     expect(shortComputeLabel(generationMetadataFromRun(npuRun()))).toBe("NPU");
   });
 
+  it("labels BigMoE answers from the mode that ran, not the presence of CPU weights", () => {
+    const bigmoe = (computeLabel: string, extra: Record<string, unknown> = {}) =>
+      shortComputeLabel({
+        v: 1,
+        generatedAt: 1,
+        backend: "bigmoe",
+        backendLabel: "BigMoE",
+        computeLabel,
+        ...extra,
+      } as never);
+    // New runs record computeMode: NPU only stays "NPU" even with non-layer CPU weights.
+    expect(bigmoe("NPU only (NPU 2.4 GB, CPU 0.3 GB)", { computeMode: "npu_only" })).toBe("NPU");
+    expect(bigmoe("NPU 2.4 GB, CPU 0.3 GB", { computeMode: "npu_only" })).toBe("NPU");
+    expect(bigmoe("16 layers on NPU (NPU 2.6 GB, CPU 4.1 GB)", { computeMode: "npu_layers" })).toBe("NPU+CPU");
+    expect(bigmoe("NPU read, CPU wrote", { computeMode: "npu_reads" })).toBe("NPU+CPU");
+    expect(bigmoe("CPU (too few new words for the NPU)", { computeMode: "npu_reads" })).toBe("CPU");
+    expect(bigmoe("CPU", { computeMode: "cpu_only" })).toBe("CPU");
+    // Already saved answers without computeMode: explicit labels still resolve cleanly.
+    expect(bigmoe("NPU only (NPU 2.4 GB, CPU 0.3 GB)")).toBe("NPU");
+    expect(bigmoe("NPU 2.4 GB")).toBe("NPU");
+    expect(bigmoe("NPU read, CPU wrote")).toBe("NPU+CPU");
+    expect(bigmoe("CPU (the NPU did not read this prompt)")).toBe("CPU");
+  });
+
   it("keeps the GenieX lane distinguishable, and never calls hybrid an NPU", () => {
     // This lane's compute unit is chosen per load and genuinely varies, and
     // hybrid is HTP *and* CPU by design — so it keeps the runtime's name and

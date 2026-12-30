@@ -3,7 +3,8 @@
 
 import { getConfig, setConfig } from "../storage/database";
 import { checkScope } from "../compute/device";
-import { parseChecks, scopeKey, type CheckResult } from "../compute/check";
+import { parseChecks, type CheckResult } from "../compute/check";
+import engineHashes from "../../plugins/bigmoe-engine-hashes.json";
 import { fitsWhole, isCompute, layersOnNpu, needsSplit, sharedCompute, type BigMoeCompute, type DenseShape } from "./compute";
 import { replacesGenieX } from "./variant";
 import type { BigMoeProbe } from "../native/bigmoe";
@@ -39,16 +40,27 @@ const checkKey = (modelId: string, compute: BigMoeCompute) =>
   `bigmoe_npu_check:${modelId}:${layersOnNpu(compute) === null ? compute : "npu_layers"}`;
 
 /**
+ * Scope that ties a BigMoE NPU-vs-CPU comparison to what can change its result:
+ * phone chipset/model, Android system build, and the pinned engine file hashes in this build.
+ * Old scopes stored with the app version have a different JSON shape and count as missing.
+ */
+export async function bigmoeCheckScope(hashes: Readonly<Record<string, string>> = engineHashes): Promise<string> {
+  const { phone, system } = await checkScope(null);
+  const sorted = Object.keys(hashes).sort().map((k) => [k, hashes[k]]);
+  return JSON.stringify({ v: 2, phone, system, bigmoe: sorted });
+}
+
+/**
  * The comparison of this mode with the CPU (../compute/check), or null when there is none for this
- * phone, Android build and app version. The entry stands for its file.
+ * phone, Android build and pinned engine files. The entry stands for its file.
  */
 export async function loadNpuCheck(modelId: string, compute: BigMoeCompute): Promise<CheckResult | null> {
   const { result } = parseChecks(await getConfig(checkKey(modelId, compute))) as { result?: CheckResult };
-  return result?.scope && result.scope === scopeKey(await checkScope(null)) ? result : null;
+  return result?.scope && result.scope === (await bigmoeCheckScope()) ? result : null;
 }
 
 export async function saveNpuCheck(modelId: string, compute: BigMoeCompute, result: Omit<CheckResult, "scope" | "at">): Promise<void> {
-  const scope = scopeKey(await checkScope(null));
+  const scope = await bigmoeCheckScope();
   await setConfig(checkKey(modelId, compute), JSON.stringify({ result: { ...result, scope, at: Date.now() } }));
 }
 

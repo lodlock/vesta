@@ -124,6 +124,8 @@ export interface EnginePhase {
   loadSeconds?: number;
   /** The engine waits until Android has closed other apps. */
   makingRoom?: boolean;
+  /** Plain explanation of the current step (comparison, retry, fallback). */
+  detail?: string;
   /** While reading: how much of the prompt is done. */
   promptTokens?: { done: number; total: number };
 }
@@ -295,11 +297,18 @@ export class BigMoeEngine {
     keepApps: boolean;
     /** Saved chat filename to preserve in `--state-dir` on startup. Null/omitted deletes all saved chats. */
     stateKeep?: string | null;
+    /** Optional start time of a multi-attempt load so `loadSeconds` never resets between starts. */
+    beganAt?: number;
+    /** Optional plain explanation of why this start is happening (comparison, retry, fallback). */
+    detail?: string;
   }): Promise<LoadedEngine> {
     const { native } = this.ports;
-    const { npuBytes, keepApps, ...start } = options;
+    const { npuBytes, keepApps, beganAt, detail, ...start } = options;
     const usesNpu = options.compute !== "cpu_only";
-    this.phase({ phase: "starting" });
+    const clockStart = beganAt ?? this.now();
+    this.phase(beganAt !== undefined
+      ? { phase: "loading", loadSeconds: Math.max(0, Math.round((this.now() - clockStart) / 1000)), ...(detail ? { detail } : {}) }
+      : { phase: "starting", ...(detail ? { detail } : {}) });
     let started: { port: number; key: string; startMs: number };
     try {
       started = await native.start(start);
@@ -328,7 +337,7 @@ export class BigMoeEngine {
       if (before?.fits === "after_closing_apps" && keepApps) {
         throw refused({ reason: "not_freed_in_time", limits: before }, t("bigmoe.refused.keepApps", { now: gigabytes(before.now) }));
       }
-      const model = await this.openModel(options.modelPaths[0], began);
+      const model = await this.openModel(options.modelPaths[0], clockStart, detail);
       const lines = (await native.status()).npuLog;
       const placement = placementIn(lines);
       const npu = options.compute === "npu_reads" ? npuEvidence(lines) : null;
@@ -371,13 +380,18 @@ export class BigMoeEngine {
     }
   }
 
-  private async openModel(path: string, began: number): Promise<Json> {
+  private async openModel(path: string, began: number, detail?: string): Promise<Json> {
     const { native } = this.ports;
     let asked = false;
     for (;;) {
       const status = await native.status();
       if (!status.running) throw new BigMoeError("engine-ended", describeExit(status.exit, [...status.npuLog, ...status.log]));
-      this.phase({ phase: "loading", loadSeconds: Math.round((this.now() - began) / 1000), ...(makingRoom(status.log) ? { makingRoom: true } : {}) });
+      this.phase({
+        phase: "loading",
+        loadSeconds: Math.max(0, Math.round((this.now() - began) / 1000)),
+        ...(makingRoom(status.log) ? { makingRoom: true } : {}),
+        ...(detail ? { detail } : {}),
+      });
       try {
         if (!asked) {
           await this.api("POST", "/api/session/load", { model: path });

@@ -1,7 +1,7 @@
 // Every way in which the installed GGUF models can run here, for the planner: a chat's own model and
 // the list of fallbacks name a model together with its engine and processor.
 
-import { computeOffers, untested, type BigMoeCompute } from "../bigmoe/compute";
+import { computeOffers, denseCheckedOnPhone, untested, type BigMoeCompute } from "../bigmoe/compute";
 import { bigMoeNative, isBigMoeBuild } from "../native/bigmoe";
 import type { GgufWay, GgufWays, PlanComputeUnit } from "../models/execution-planner";
 import type { InstalledModel } from "../models/types";
@@ -68,10 +68,15 @@ async function waysOf(model: InstalledModel): Promise<GgufWays> {
   const warningIn = (offers: readonly ModeOffer[], mode: ComputeMode) => offers.find((o) => o.mode === mode)?.warning ?? null;
   const ways: GgufWay[] = [];
   if (npu) {
-    const check = await loadNpuCheck(model.id, "npu_only");
+    const [check, layersCheck] = await Promise.all([
+      loadNpuCheck(model.id, "npu_only"),
+      loadNpuCheck(model.id, "npu_layers:1"),
+    ]);
+    const npuPassed = denseCheckedOnPhone(check);
+    const layersPassed = denseCheckedOnPhone(layersCheck);
     ways.push(
-      { backend: "bigmoe", computeUnit: "npu", reason: reasonIn(npu, "npu"), warning: checkWarning(check) ?? warningIn(npu, "npu"), confirmed: check?.verdict === "passed", untested: isUntested },
-      { backend: "bigmoe", computeUnit: "hybrid", reason: reasonIn(npu, "npu_cpu"), warning: warningIn(npu, "npu_cpu"), untested: isUntested },
+      { backend: "bigmoe", computeUnit: "npu", reason: reasonIn(npu, "npu"), warning: checkWarning(check) ?? warningIn(npu, "npu"), confirmed: npuPassed, untested: isUntested && !npuPassed },
+      { backend: "bigmoe", computeUnit: "hybrid", reason: reasonIn(npu, "npu_cpu"), warning: warningIn(npu, "npu_cpu"), untested: isUntested && !layersPassed },
     );
   }
   // An entry "(BigMoE)" beside its original stays on its engine; the original has the other ways.

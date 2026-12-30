@@ -6,7 +6,7 @@ import { Alert, Modal, StyleSheet, Switch, Text, TouchableOpacity, View } from "
 import type { InstalledModel } from "../lib/models/types";
 import { bigMoeNative, isBigMoeBuild, type BigMoeProbe } from "../lib/native/bigmoe";
 import { bigMoeBackend } from "../lib/llm/backends/bigmoe-instance";
-import { computeHint, computeLabel, computeOffers, defaultCompute, layersOnNpu, layersThatFit, mostLayers, sharedCompute, untested,
+import { computeHint, computeLabel, computeOffers, defaultCompute, denseCheckedOnPhone, layersOnNpu, layersThatFit, mostLayers, placesLayers, sharedCompute, untested,
   type BigMoeCompute, type ComputeOffer, type DenseShape } from "../lib/bigmoe/compute";
 import { allowDenseModels, denseModelsAllowed, loadCompute, loadDenseShape, loadNpuCheck, loadNpuWaitSeconds, settleNpuCheck, parseNpuWaitSeconds, saveCompute, wholeOnNpu,
   saveNpuWaitSeconds } from "../lib/bigmoe/settings";
@@ -24,7 +24,7 @@ import { llamaCompute } from "../lib/compute/llama-compute";
 import { loadedSession, noteLlamaCompute } from "../lib/llm/llm-engine";
 import { bigMoeCompute, bigMoeMode, bigMoeOffers, ggufOffers, isLayerSplit, llamaOffers, resolveMode, withFreeMemory, type ComputeMode, type FileFacts, type ModeOffer } from "../lib/compute/modes";
 import { loadDefaultMode } from "../lib/compute/store";
-import { askRisk, withCheck, type RiskAnswer } from "../lib/compute/risk";
+import { askRisk, checkWarning, withCheck, type RiskAnswer } from "../lib/compute/risk";
 import { acceptLlamaCheck, forgetLlamaCheck, loadChecks } from "../lib/compute/store";
 import type { CheckResult } from "../lib/compute/check";
 import { automaticNote, ModeList } from "./ComputeModes";
@@ -99,8 +99,20 @@ export function BigMoeAction({ model }: { model: InstalledModel }) {
     // Once per entry: it finishes what a killed app left.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [takeover, model.id]);
-  if (!takeover) return null;
   const choice = picked ?? (offers ? defaultCompute(offers, plan?.dense ?? null) : null);
+  const [takeoverCheck, setTakeoverCheck] = useState<{ modelId: string; choice: BigMoeCompute; check: CheckResult | null } | null>(null);
+  useEffect(() => {
+    let alive = true;
+    if (!plan || !choice || !placesLayers(choice)) return;
+    loadNpuCheck(model.id, choice)
+      .then((check) => { if (alive) setTakeoverCheck({ modelId: model.id, choice, check }); })
+      .catch(() => { if (alive) setTakeoverCheck({ modelId: model.id, choice, check: null }); });
+    return () => { alive = false; };
+  }, [plan, choice, model.id]);
+  const activeTakeoverCheck = takeoverCheck && takeoverCheck.modelId === model.id && takeoverCheck.choice === choice
+    ? takeoverCheck.check
+    : null;
+  if (!takeover) return null;
   const close = () => { setPlan(null); setPicked(null); };
   const refuse = (reason: string) => Alert.alert(t("bigmoe.takeover.refused"), reason);
   const run = async (work: () => Promise<void>) => {
@@ -151,7 +163,9 @@ export function BigMoeAction({ model }: { model: InstalledModel }) {
             )}
             <Text style={styles.hint}>{t("bigmoe.takeover.file")}</Text>
             {plan && plan.facts.fileType === null && <Text style={styles.hint}>{t("bigmoe.takeover.quant")}</Text>}
-            {plan && untested(plan.dense) && <Text style={styles.hint}>{t("bigmoe.dense.untested")}</Text>}
+            {plan && (denseCheckedOnPhone(activeTakeoverCheck)
+              ? <Text style={styles.hint}>{t("bigmoe.dense.checked")}</Text>
+              : untested(plan.dense) && <Text style={styles.hint}>{t("bigmoe.dense.untested")}</Text>)}
             {offers && !choice && <Text style={styles.hint}>{t("bigmoe.compute.pickCpu")}</Text>}
             {offers && plan && <Choices offers={offers} dense={plan.dense} selected={choice} onChoose={setPicked} />}
             <View style={styles.row}>
@@ -178,17 +192,20 @@ function expertLine({ facts }: RegistrationPlan): string {
 }
 
 export function phaseText(phase: EnginePhase): string | null {
+  let base: string | null;
   switch (phase.phase) {
     case "idle": return null;
-    case "loading": return t(phase.makingRoom ? "bigmoe.phase.makingRoom" : "bigmoe.phase.loading", { seconds: phase.loadSeconds ?? 0 });
+    case "loading": base = t(phase.makingRoom ? "bigmoe.phase.makingRoom" : "bigmoe.phase.loading", { seconds: phase.loadSeconds ?? 0 }); break;
     case "reading": {
       const p = phase.promptTokens;
-      return p && p.total > 0
+      base = p && p.total > 0
         ? t("bigmoe.phase.readingPart", { percent: Math.min(100, Math.floor((p.done / p.total) * 100)) })
         : t("bigmoe.phase.reading");
+      break;
     }
-    default: return t(`bigmoe.phase.${phase.phase}`);
+    default: base = t(`bigmoe.phase.${phase.phase}`);
   }
+  return phase.detail ? `${base} ${phase.detail}` : base;
 }
 
 /** On a model that belongs to the engine: how it runs, and what it is doing. */
@@ -199,6 +216,7 @@ export function BigMoeCard({ model }: { model: InstalledModel }) {
 function Card({ model }: { model: InstalledModel }) {
   const probed = useProbe(true);
   const [check, setCheck] = useState<CheckResult | null>(null);
+  const [layersCheck, setLayersCheck] = useState<CheckResult | null>(null);
   const [shape, setShape] = useState<{ dense: DenseShape | null; whole: boolean; memory: NpuMemory | null } | null>(null);
   const [preset, setPreset] = useState<ComputeMode | null>(null);
   const [llama, setLlama] = useState<{ offers: ModeOffer[]; facts: FileFacts | null } | null>(null);
@@ -241,10 +259,10 @@ function Card({ model }: { model: InstalledModel }) {
   }, [free, model.id, model.filePath, activating]);
   useEffect(() => {
     let alive = true;
-    Promise.all([loadCompute(model.id), loadDenseShape(model.id), loadDefaultMode(), wholeOnNpu(model.id), loadNpuCheck(model.id, "npu_only")])
-      .then(async ([c, dense, forAll, whole, compared]) => {
+    Promise.all([loadCompute(model.id), loadDenseShape(model.id), loadDefaultMode(), wholeOnNpu(model.id), loadNpuCheck(model.id, "npu_only"), loadNpuCheck(model.id, "npu_layers:1")])
+      .then(async ([c, dense, forAll, whole, compared, comparedLayers]) => {
         const memory = await npuMemoryOf({ id: model.id, filePath: model.filePath }, dense);
-        if (alive) { setCheck(compared); setSaved(c); setShape({ dense, whole, memory }); setPreset(forAll); }
+        if (alive) { setCheck(compared); setLayersCheck(comparedLayers); setSaved(c); setShape({ dense, whole, memory }); setPreset(forAll); }
       })
       .catch((err) => { if (alive) setError(String(err)); });
     return () => { alive = false; };
@@ -269,7 +287,9 @@ function Card({ model }: { model: InstalledModel }) {
   const choose = (compute: BigMoeCompute | null, answer: RiskAnswer = null) => {
     setError(null);
     settleNpuCheck(model.id, compute, answer).then(() => saveCompute(model.id, compute)).then(async () => {
-      setCheck(await loadNpuCheck(model.id, "npu_only"));
+      const [c, lc] = await Promise.all([loadNpuCheck(model.id, "npu_only"), loadNpuCheck(model.id, "npu_layers:1")]);
+      setCheck(c);
+      setLayersCheck(lc);
       bigMoeBackend.setCompute(model.id, compute ?? automatic);
       setSaved(compute);
     }).catch(fail);
@@ -317,7 +337,13 @@ function Card({ model }: { model: InstalledModel }) {
           helper={t("bigmoe.layers.hint", { max: most, fits: layersThatFit(shape.dense, shape.memory?.contextBytes) })}
           onChangeText={typeLayers} keyboardType="number-pad" maxLength={2} testID={`bigmoe-layers-${model.id}`} />
       )}
-      {shape && untested(shape.dense) && <Text style={styles.hint}>{t("bigmoe.dense.untested")}</Text>}
+      {(() => {
+        const modeCheck = ran === "npu_only" ? check : ran && layersOnNpu(ran) !== null ? layersCheck : null;
+        if (denseCheckedOnPhone(modeCheck)) return <Text style={styles.hint}>{t("bigmoe.dense.checked")}</Text>;
+        const warn = modeCheck ? checkWarning(modeCheck) : null;
+        if (warn) return <Text style={styles.hint}>{warn}</Text>;
+        return shape && untested(shape.dense) ? <Text style={styles.hint}>{t("bigmoe.dense.untested")}</Text> : null;
+      })()}
       {fewer && <Text style={styles.hint}>{t("bigmoe.fewer", { got: fewer.got, asked: fewer.asked, reason: fewer.reason })}</Text>}
       {ran && <Text style={styles.hint} testID={`bigmoe-speed-${model.id}`}>{speedLine(ran, fits.ways[ran])}</Text>}
       {(fits.start || Object.keys(fits.ways).length > 0) && (

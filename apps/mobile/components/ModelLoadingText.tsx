@@ -15,5 +15,8 @@ export function ModelLoadingText({ style, idle, suffix = "" }: { style?: StylePr
     const timer = setInterval(tick, 1000);
     return () => clearInterval(timer);
   }, [loading]);
-  return <Text style={style}>{!loading && idle !== undefined ? idle : (activity.makingRoom ? t("bigmoe.phase.makingRoom", { seconds: activity.loadSeconds ?? 0 }) : modelLoadText(progress, now)) + suffix}</Text>;
+  const base = !loading && idle !== undefined
+    ? idle
+    : (activity.makingRoom ? t("bigmoe.phase.makingRoom", { seconds: activity.loadSeconds ?? 0 }) : modelLoadText(progress, now)) + suffix;
+  return <Text style={style}>{loading && activity.detail ? `${base} ${activity.detail}` : base}</Text>;
 }

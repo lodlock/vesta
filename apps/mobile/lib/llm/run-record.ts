@@ -63,6 +63,11 @@ export interface RunRecord {
   backendLabel: string;
   /** What executed it: "CPU", "Hexagon HTP / NPU". */
   computeLabel: string;
+  /** Coarse mode that really ran (BigMoE: "npu_only" | "npu_layers" | "npu_reads" | "cpu_only"). */
+  computeMode?: "npu_only" | "npu_layers" | "npu_reads" | "cpu_only";
+  /** When the mode that ran differed from the chosen mode, what was chosen and why it changed. */
+  wantedCompute?: string;
+  computeChangeReason?: string;
   modelName: string;
   /**
    * The registry row's id, when the run came from one.

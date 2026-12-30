@@ -1,4 +1,4 @@
-import { router, Stack } from "expo-router";
+import { router, Stack, usePathname } from "expo-router";
 import { loadLimits } from "../lib/limits";
 import { StatusBar } from "expo-status-bar";
 import { useState, useEffect, useRef } from "react";
@@ -17,6 +17,7 @@ import { useChatStore } from "../lib/store/chat-store";
 import { useAssistStore } from "../lib/store/assist-store";
 import { AssistOverlay } from "../components/AssistOverlay";
 import { LivePanel } from "../components/LivePanel";
+import { ShakeReportPrompt } from "../components/ShakeReportPrompt";
 import { StartupSplash } from "../components/StartupSplash";
 import { StartGate } from "../components/shell/StartGate";
 import {
@@ -38,6 +39,11 @@ import { openAssistChat } from "../lib/assist/open-chat";
 import type { SelectConversation } from "../lib/store/assist-store";
 import { resolveAssistLaunch } from "../lib/assist/launch-gate";
 import { checkLastRun, installCrashRecorder, offersAfterCrash } from "../lib/bug-reports/crash";
+import { reportNow } from "../lib/bug-reports/capture";
+import { openReport } from "../lib/bug-reports/open";
+import { routeNameOf, shouldListenForShake } from "../lib/bug-reports/shake";
+import { DEFAULT_SETTINGS, getSettings, setSettings, subscribeBugReportSettings, type BugReportSettings } from "../lib/bug-reports/store";
+import { setShakePromptOpen, setShakeReport, subscribeShakeReport } from "../lib/native/bug-reports";
 import { t } from "../lib/strings";
 import { installDeviceRouterSessionGate } from "../lib/router-lifecycle/session-device";
 import { useMusicAddonStore } from "../lib/music/store";
@@ -94,9 +100,82 @@ export default function RootLayout() {
   const [ready, setReady] = useState(false);
   const assistActive = useAssistStore((s) => s.active);
   const assistLeaving = useAssistStore((s) => s.leaving);
+  const pathname = usePathname();
+  const pathnameRef = useRef(pathname);
+  const [appActive, setAppActive] = useState(AppState.currentState === "active");
+  const [bugSettings, setBugSettings] = useState<BugReportSettings>(() => {
+    try { return getSettings(); } catch { return DEFAULT_SETTINGS; }
+  });
+  const [shakeRoute, setShakeRoute] = useState<string | null>(null);
+  const shakeRouteRef = useRef<string | null>(null);
   // Set once init has restored a conversation, so a continuation opened on resume is not then
   // replaced by init's own restore.
   const initDone = useRef(false);
+
+  useEffect(() => {
+    pathnameRef.current = pathname;
+  }, [pathname]);
+
+  useEffect(() => {
+    shakeRouteRef.current = shakeRoute;
+  }, [shakeRoute]);
+
+  useEffect(() => subscribeBugReportSettings(setBugSettings), []);
+
+  useEffect(() => {
+    const listen = shouldListenForShake({
+      enabled: bugSettings.shakeToReport,
+      appActive,
+      assistActive: assistActive || assistLeaving,
+      route: pathname,
+    });
+    setShakeReport(listen, bugSettings.shakeSensitivity);
+  }, [bugSettings.shakeToReport, bugSettings.shakeSensitivity, appActive, assistActive, assistLeaving, pathname]);
+
+  useEffect(() => {
+    const sub = subscribeShakeReport(() => {
+      if (shakeRouteRef.current !== null) return;
+      const current = pathnameRef.current;
+      const active = AppState.currentState === "active";
+      const assist = useAssistStore.getState();
+      let settings = DEFAULT_SETTINGS;
+      try { settings = getSettings(); } catch { /* ignore */ }
+      if (!shouldListenForShake({
+        enabled: settings.shakeToReport,
+        appActive: active,
+        assistActive: assist.active || assist.leaving,
+        route: current,
+      })) return;
+      setShakePromptOpen(true);
+      setShakeRoute(routeNameOf(current));
+    });
+    return () => {
+      sub();
+      setShakeReport(false, DEFAULT_SETTINGS.shakeSensitivity);
+    };
+  }, []);
+
+  const closeShakePrompt = () => {
+    setShakePromptOpen(false);
+    setShakeRoute(null);
+  };
+
+  const handleShakeReport = () => {
+    const route = shakeRouteRef.current;
+    closeShakePrompt();
+    void openReport(router, () => reportNow({ kind: "manual", route: route ?? "unknown" }));
+  };
+
+  const handleShakeTurnOff = () => {
+    try {
+      const next = { ...getSettings(), shakeToReport: false };
+      setSettings(next);
+      setBugSettings(next);
+    } catch {
+      setBugSettings((prev) => ({ ...prev, shakeToReport: false }));
+    }
+    closeShakePrompt();
+  };
 
   useEffect(() => {
     (async () => {
@@ -205,6 +284,7 @@ export default function RootLayout() {
     // Reclaim the embedding model's RAM when the app is backgrounded; it
     // lazy-reloads on the next document import/query.
     const sub = AppState.addEventListener("change", (state) => {
+      setAppActive(state === "active");
       if (state !== "active") void saveRunningAnswerNow();
       noteAppState(state);
       // Unloaded while nobody looked: back as at a start. After a shortage only a message loads it.
@@ -333,6 +413,12 @@ export default function RootLayout() {
           <LivePanel />
         </View>
       </StartGate>
+      <ShakeReportPrompt
+        visible={shakeRoute !== null}
+        onReport={handleShakeReport}
+        onNotNow={closeShakePrompt}
+        onTurnOff={handleShakeTurnOff}
+      />
     </SafeAreaProvider>
   );
 }

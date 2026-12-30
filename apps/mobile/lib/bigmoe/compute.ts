@@ -6,6 +6,7 @@
 
 import type { BigMoeProbe } from "../native/bigmoe";
 import { t } from "../strings";
+import type { CheckResult } from "../compute/check";
 import { isTestedDense } from "./engine-models";
 import type { LayerSizes } from "./layer-sizes";
 import type { NpuRefusal } from "./npu-refusal";
@@ -34,6 +35,18 @@ export function untested(dense: DenseShape | null): boolean {
   return !!dense?.architecture && !isTestedDense({
     architecture: dense.architecture, layers: dense.layers, width: dense.width ?? null, fileType: dense.fileType ?? null,
   });
+}
+
+/** True only when the phone's own NPU-vs-CPU comparison passed (never for failed/accepted checks). */
+export function denseCheckedOnPhone(check: CheckResult | null | undefined): boolean {
+  return check?.verdict === "passed" && !check.accepted;
+}
+
+/** Coarse mode kind saved on run records / generation metadata so labels follow the mode that ran. */
+export type BigMoeComputeMode = "npu_only" | "npu_layers" | "npu_reads" | "cpu_only";
+
+export function bigMoeComputeMode(compute: BigMoeCompute): BigMoeComputeMode {
+  return layersOnNpu(compute) !== null ? "npu_layers" : compute as BigMoeComputeMode;
 }
 
 export function layersOnNpu(compute: BigMoeCompute): number | null {
