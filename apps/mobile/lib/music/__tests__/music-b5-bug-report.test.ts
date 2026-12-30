@@ -30,6 +30,7 @@ jest.mock("../../diagnostics/event-log", () => {
 import { collectFacts } from "../../bug-reports/capture";
 import { FakeChatEngineSuspender } from "../chat-suspender";
 import type { MusicEngine } from "../engine";
+import { FakeMusicEngine } from "../fake-engine";
 import { InMemoryMusicSongStore } from "../songs";
 import {
   configureMusicDependencies,
@@ -153,5 +154,42 @@ describe("Brief 061 B5: music diagnostics & bug report privacy", () => {
     for (const secret of [SECRET_STYLE, SECRET_LYRICS, SECRET_ABC, SECRET_TITLE, SECRET_PATH, "SECRET_FILE_MARKER"]) {
       expect(dump).not.toContain(secret);
     }
+  });
+
+  const failing = (name: string) => ({
+    async save() { throw new Error(`${name} broke near ${SECRET_STYLE} at ${SECRET_PATH}`); },
+  });
+  it.each([
+    ["music.job_exception", "exception", "engine_failed", "failed"],
+    ["music.song_save_failed", "save_song", "song_save_failed", "completed"],
+    ["music.song_texts_save_failed", "save_texts", "song_texts_save_failed", "completed"],
+  ])("records %s as failed, with a fixed stage and code and no free text", async (event, stage, code, kind) => {
+    const songStore = new InMemoryMusicSongStore();
+    if (event === "music.song_save_failed") Object.assign(songStore, failing("songs"));
+    configureMusicDependencies({
+      engine: new FakeMusicEngine({
+        installedModels: ["yue2-3b-q5_k_m", "yue2-vae-f32"],
+        autoStepDelayMs: 0,
+        throwOnResult: event === "music.job_exception" ? new Error(`lost at ${SECRET_PATH} ${SECRET_STYLE}`) : undefined,
+      }),
+      suspender: new FakeChatEngineSuspender({ hadLoadedModel: true }),
+      songStore,
+      songTextStore: { load: async () => null, remove: async () => {}, ...failing("texts") } as never,
+    });
+    useMusicAddonStore.setState({ engineAvailable: true });
+    await useMusicAddonStore.getState().setEnabled(true);
+    await useMusicAddonStore.getState().refreshModels();
+    useMusicAddonStore.getState().updateField("style", SECRET_STYLE);
+    useMusicAddonStore.getState().updateField("lyrics", SECRET_LYRICS);
+    expect((await useMusicAddonStore.getState().generate()).kind).toBe(kind);
+
+    const recorded = emittedEvents.filter((e) => e.event === event);
+    expect(recorded).toEqual([
+      { category: "action", event, outcome: "failed", fields: { jobId: expect.any(String), stage, code } },
+    ]);
+    const facts = await collectFacts("report");
+    expect(facts.find((f) => f.id === "engine.musicLastErrorCode")).toMatchObject({ value: code });
+    const dump = JSON.stringify({ emittedEvents, facts });
+    for (const secret of [SECRET_STYLE, SECRET_LYRICS, SECRET_PATH, "broke near"]) expect(dump).not.toContain(secret);
   });
 });

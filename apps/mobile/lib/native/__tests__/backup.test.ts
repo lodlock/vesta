@@ -99,12 +99,19 @@ describe("Android opt-in backup policy and manifest (briefs 046 & 048)", () => {
 
     const rulesXml = read("native/android/src/main/res/xml/lodnarb_backup_rules.xml");
     const extractXml = read("native/android/src/main/res/xml/lodnarb_data_extraction_rules.xml");
-    for (const xml of [rulesXml, extractXml]) {
-      expect(xml).toContain('path="backup-stage/lodnarb.db"');
-      expect(xml).not.toContain('path="SQLite/lodnarb.db"');
-      expect(xml).toContain('<exclude domain="sharedpref" path="." />');
-      expect(xml).toContain('<exclude domain="database" path="." />');
-      expect(xml).toContain('<exclude domain="external" path="." />');
+    // A section with an include backs up that file and nothing else. A section that is missing, or has
+    // none, would back up everything: so each of the three must be there with exactly this one rule.
+    const section = (xml: string, name: string) => {
+      const found = [...xml.replace(/<!--[\s\S]*?-->/g, "").matchAll(new RegExp(`<${name}\\b[^>]*>([\\s\\S]*?)</${name}>`, "g"))];
+      expect(found).toHaveLength(1);
+      return found[0][1].trim();
+    };
+    for (const rules of [
+      section(rulesXml, "full-backup-content"),
+      section(extractXml, "cloud-backup"),
+      section(extractXml, "device-transfer"),
+    ]) {
+      expect(rules).toBe('<include domain="file" path="backup-stage/lodnarb.db" />');
     }
   });
 

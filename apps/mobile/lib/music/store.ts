@@ -104,8 +104,16 @@ function readMusicEngineVersion(): string | null {
   }
 }
 
+/** Failures that come with free text only. What a bug report may say about them is fixed here. */
+const FIXED_FAILURES: Record<string, { stage: string; code: string }> = {
+  "music.job_exception": { stage: "exception", code: "engine_failed" },
+  "music.song_save_failed": { stage: "save_song", code: "song_save_failed" },
+  "music.song_texts_save_failed": { stage: "save_texts", code: "song_texts_save_failed" },
+};
+
 function defaultMusicEventLogger(entry: MusicLogEntry): void {
-  const safe = eventLogSafeMusicFields(entry.fields);
+  const fixed = FIXED_FAILURES[entry.event];
+  const safe: ReturnType<typeof eventLogSafeMusicFields> = { ...eventLogSafeMusicFields(entry.fields), ...fixed };
   if (typeof safe.stage === "string") lastMusicDiag.lastStage = safe.stage;
   if (typeof safe.code === "string") lastMusicDiag.lastErrorCode = safe.code;
   if (typeof safe.deviceUsed === "string") lastMusicDiag.deviceUsed = safe.deviceUsed;
@@ -120,6 +128,7 @@ function defaultMusicEventLogger(entry: MusicLogEntry): void {
   try {
     const { emit } = require("../diagnostics/event-log") as typeof import("../diagnostics/event-log");
     const outcome =
+      fixed ||
       entry.event === "music.job_failed" ||
       entry.event === "music.engine_start_refused" ||
       entry.event === "music.chat_suspend_failed" ||

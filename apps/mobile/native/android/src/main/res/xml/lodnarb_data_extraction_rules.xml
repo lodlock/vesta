@@ -5,18 +5,13 @@
   Only the scrubbed snapshot under files/backup-stage/lodnarb.db is eligible for cloud backup
   or device-to-device transfer — never the raw live database, models, engine files, API keys,
   tokens, secrets, bug reports, song texts, suspended chats, or caches.
+  With an include, Android backs up nothing else. So there is no exclude, and lint refuses one here.
 -->
 <data-extraction-rules>
     <cloud-backup>
         <include domain="file" path="backup-stage/lodnarb.db" />
-        <exclude domain="sharedpref" path="." />
-        <exclude domain="database" path="." />
-        <exclude domain="external" path="." />
     </cloud-backup>
     <device-transfer>
         <include domain="file" path="backup-stage/lodnarb.db" />
-        <exclude domain="sharedpref" path="." />
-        <exclude domain="database" path="." />
-        <exclude domain="external" path="." />
     </device-transfer>
 </data-extraction-rules>
