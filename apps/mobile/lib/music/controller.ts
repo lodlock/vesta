@@ -1,6 +1,7 @@
 // Coordinates a song generation around chat engine suspend/restore (brief 042 §5).
 // Order: validate -> suspend chat -> start engine -> wait for terminal state -> fetch result -> ALWAYS restore chat.
 
+import { AppState } from "react-native";
 import {
   ChatRestoreError,
   HashCancelledError,
@@ -79,6 +80,10 @@ export interface MusicControllerDeps {
   nextJobId?: () => string;
   now?: () => number;
   pollIntervalMs?: number;
+  /** Slow safety poll interval (ms) used even when `engine.subscribe` exists. Default: 2000. */
+  fallbackPollIntervalMs?: number;
+  /** Consecutive `engine.state()` rejections tolerated before aborting. Default: 5. */
+  maxConsecutivePollFailures?: number;
   /** Optional persistence hook so an OS kill during a song can restore the chat on next launch. */
   onSongStart?: (
     jobId: string,
@@ -99,29 +104,41 @@ const TERMINAL: ReadonlySet<MusicEngineState["status"]> = new Set([
   "failed",
 ]);
 
+const DEFAULT_FALLBACK_POLL_INTERVAL_MS = 2000;
+const DEFAULT_MAX_CONSECUTIVE_POLL_FAILURES = 5;
+
 function waitForTerminalState(
   engine: MusicEngine,
   jobId: string,
   pollIntervalMs: number,
+  fallbackPollIntervalMs: number,
+  maxConsecutiveFailures: number,
 ): Promise<MusicEngineState> {
   return new Promise((resolve, reject) => {
     let settled = false;
+    let inFlight = false;
+    let consecutiveFailures = 0;
     let unsub: (() => void) | undefined;
+    let appStateSub: { remove?: () => void } | undefined;
     let timer: ReturnType<typeof setInterval> | undefined;
+
+    const cleanup = () => {
+      unsub?.();
+      appStateSub?.remove?.();
+      if (timer) clearInterval(timer);
+    };
 
     const finish = (state: MusicEngineState) => {
       if (settled) return;
       settled = true;
-      unsub?.();
-      if (timer) clearInterval(timer);
+      cleanup();
       resolve(state);
     };
 
     const fail = (err: unknown) => {
       if (settled) return;
       settled = true;
-      unsub?.();
-      if (timer) clearInterval(timer);
+      cleanup();
       reject(err);
     };
 
@@ -136,11 +153,38 @@ function waitForTerminalState(
     }
 
     const poll = () => {
-      engine.state(jobId).then(inspect).catch(fail);
+      if (settled || inFlight) return;
+      inFlight = true;
+      engine
+        .state(jobId)
+        .then((st) => {
+          inFlight = false;
+          consecutiveFailures = 0;
+          inspect(st);
+        })
+        .catch((err) => {
+          inFlight = false;
+          consecutiveFailures += 1;
+          if (consecutiveFailures >= maxConsecutiveFailures) {
+            fail(err);
+          }
+        });
     };
+
+    if (typeof AppState?.addEventListener === "function") {
+      try {
+        appStateSub = AppState.addEventListener("change", (next) => {
+          if (next === "active") poll();
+        });
+      } catch {
+        // Ignore in headless environments without AppState support.
+      }
+    }
+
     poll();
-    if (!settled && !engine.subscribe) {
-      timer = setInterval(poll, pollIntervalMs);
+    if (!settled) {
+      const interval = engine.subscribe ? fallbackPollIntervalMs : pollIntervalMs;
+      timer = setInterval(poll, Math.max(10, interval));
     }
   });
 }
@@ -154,6 +198,8 @@ export class MusicController {
   private readonly nextJobId: () => string;
   private readonly now: () => number;
   private readonly pollIntervalMs: number;
+  private readonly fallbackPollIntervalMs: number;
+  private readonly maxConsecutivePollFailures: number;
   private readonly onSongStart?: MusicControllerDeps["onSongStart"];
   private readonly onSongFinished?: MusicControllerDeps["onSongFinished"];
   private readonly onSongSettled?: MusicControllerDeps["onSongSettled"];
@@ -172,6 +218,8 @@ export class MusicController {
     this.nextJobId = deps.nextJobId ?? (() => `song-${Date.now()}-${this.seq++}`);
     this.now = deps.now ?? (() => Date.now());
     this.pollIntervalMs = deps.pollIntervalMs ?? 50;
+    this.fallbackPollIntervalMs = deps.fallbackPollIntervalMs ?? DEFAULT_FALLBACK_POLL_INTERVAL_MS;
+    this.maxConsecutivePollFailures = deps.maxConsecutivePollFailures ?? DEFAULT_MAX_CONSECUTIVE_POLL_FAILURES;
     this.onSongStart = deps.onSongStart;
     this.onSongFinished = deps.onSongFinished;
     this.onSongSettled = deps.onSongSettled;
@@ -342,7 +390,13 @@ export class MusicController {
         await this.engine.cancel(jobId).catch(() => undefined);
       }
 
-      const finalState = await waitForTerminalState(this.engine, jobId, this.pollIntervalMs);
+      const finalState = await waitForTerminalState(
+        this.engine,
+        jobId,
+        this.pollIntervalMs,
+        this.fallbackPollIntervalMs,
+        this.maxConsecutivePollFailures,
+      );
       engineConfirmedStopped = true;
 
       if (finalState.status === "cancelled") {
