@@ -164,8 +164,13 @@ export default function DocumentsScreen() {
         text: t.remove,
         style: "destructive",
         onPress: async () => {
-          await removeDocument(doc.id);
-          await refresh();
+          try {
+            await removeDocument(doc.id);
+            await refresh();
+          } catch (err) {
+            const reason = err instanceof Error ? err.message : String(err);
+            Alert.alert(t.removeTitle, tr("documents.removeFailed", { reason }));
+          }
         },
       },
     ]);

@@ -130,7 +130,11 @@ export const useChatGptPlanStore = create<ChatGptPlanState>((set, get) => {
     },
 
     async cancelSignIn() {
-      await chatGptPlanServices().signIn.cancel();
+      try {
+        await chatGptPlanServices().signIn.cancel();
+      } catch (err) {
+        set({ error: message(err) });
+      }
     },
 
     signOut(profileId) {

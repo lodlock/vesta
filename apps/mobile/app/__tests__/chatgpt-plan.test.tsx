@@ -4,7 +4,7 @@
 
 import React from "react";
 import renderer, { act, type ReactTestRenderer } from "react-test-renderer";
-import { Linking, Text, TouchableOpacity } from "react-native";
+import { Alert, Linking, Text, TouchableOpacity } from "react-native";
 import { expoSqliteOver, tempSqliteFile } from "../../lib/storage/__tests__/real-sqlite";
 import { getDatabase } from "../../lib/storage/database";
 import ChatGptPlanScreen from "../chatgpt-plan";
@@ -174,4 +174,31 @@ it("a healthy account says Connected and offers an optional Reauthorize on the s
   expect(mockSignIn).toHaveBeenCalledWith({ kind: "reauth", profileId: "a" });
   expect(mockSignIn).not.toHaveBeenCalledWith({ kind: "new" });
   expect((await profiles.listProfiles()).map((p) => p.id)).toEqual(["a"]);
+});
+
+it("reports cancelSignIn and openURL failures instead of dropping them silently", async () => {
+  let finish!: (r: unknown) => void;
+  mockSignIn.mockImplementation(() => new Promise((r) => { finish = r; }));
+  mockCancel.mockRejectedValueOnce(new Error("cancel failed"));
+  const tree = await mount();
+  await act(async () => { void button(tree, "chatgpt-continue")!.props.onPress(); });
+  await press(tree, "chatgpt-cancel");
+  expect(texts(tree)).toContain("cancel failed");
+  await act(async () => { finish({ kind: "cancelled" }); });
+
+  await profile("a", "oaiapp_a", "granted");
+  await profiles.setActiveProfileId("a");
+  const tree2 = await mount();
+  const linkSpy = jest.spyOn(Linking, "openURL").mockRejectedValueOnce(new Error("no browser"));
+  const alertSpy = jest.spyOn(Alert, "alert").mockImplementation(() => {});
+  try {
+    await press(tree2, "chatgpt-manage-usage");
+    expect(alertSpy).toHaveBeenCalledWith(
+      "Could not open link",
+      "No browser opened this page. no browser",
+    );
+  } finally {
+    linkSpy.mockRestore();
+    alertSpy.mockRestore();
+  }
 });

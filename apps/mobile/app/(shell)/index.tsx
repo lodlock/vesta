@@ -8,6 +8,7 @@ import {
   TouchableOpacity,
   KeyboardAvoidingView,
   Platform,
+  Alert,
   Linking,
   type NativeScrollEvent,
   type NativeSyntheticEvent,
@@ -496,7 +497,10 @@ export default function ChatScreen() {
               onPlanAction={(action, message) => {
                 switch (action) {
                   case "manage_usage":
-                    Linking.openURL(MANAGE_USAGE_URL).catch(() => undefined);
+                    Linking.openURL(MANAGE_USAGE_URL).catch((err: unknown) => {
+                      const reason = err instanceof Error ? err.message : String(err);
+                      Alert.alert(t("common.openLinkFailed.title"), t("common.openLinkFailed.body", { reason }));
+                    });
                     return;
                   case "try_again":
                     void retryPlanTurn(message.id, { clearUsageLimit: true });

@@ -109,4 +109,22 @@ describe("DocumentsScreen", () => {
     await act(async () => { alertSpy.mock.calls[0][2]![1].onPress!(); });
     expect(mockRemoveDocument).toHaveBeenCalledWith("d1");
   });
+
+  it("alerts instead of rejecting when removing a document fails", async () => {
+    mockListDocuments.mockResolvedValueOnce([
+      { id: "d1", filename: "doc.txt", chunkCount: 1, sizeBytes: 100 },
+    ]);
+    mockRemoveDocument.mockRejectedValueOnce(new Error("delete failed"));
+
+    await act(async () => { tree = renderer.create(<DocumentsScreen />); });
+    const removeBtn = tree.root.findAll((n) => n.props.onPress && allText({ toJSON: () => n.children } as ReactTestRenderer).includes("Remove"))[0];
+    await act(async () => { removeBtn.props.onPress(); });
+    const onConfirm = alertSpy.mock.calls[0][2]![1].onPress!;
+    alertSpy.mockClear();
+    await act(async () => { await onConfirm(); });
+    expect(alertSpy).toHaveBeenCalledWith(
+      "Remove document",
+      "Could not remove document: delete failed",
+    );
+  });
 });

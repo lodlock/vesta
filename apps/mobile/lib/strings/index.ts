@@ -1371,6 +1371,9 @@ export const EN = {
   "diagnostics.probeFailed": "Hub diagnostics failed: {reason}",
   "diagnostics.shareFailed": "Share failed: {reason}",
   "diagnostics.importFailed": "Import failed: {reason}",
+  "documents.removeFailed": "Could not remove document: {reason}",
+  "common.openLinkFailed.title": "Could not open link",
+  "common.openLinkFailed.body": "No browser opened this page. {reason}",
 } as const;
 
 export type StringId = keyof typeof EN;
