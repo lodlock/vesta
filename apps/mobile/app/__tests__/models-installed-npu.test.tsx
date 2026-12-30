@@ -151,6 +151,7 @@ it("shows Canceling… on an installed row download when cancel is in flight", a
       status: "downloading",
       bytesWritten: 50,
       bytesTotal: 100,
+      bytesPerSec: 5,
       etaSeconds: 10,
     },
   };

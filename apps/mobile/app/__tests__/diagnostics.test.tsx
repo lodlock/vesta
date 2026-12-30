@@ -3,10 +3,10 @@ import renderer, { act, type ReactTestRenderer } from "react-test-renderer";
 import { Alert } from "react-native";
 import { press, expectDisabled } from "./helpers/press";
 
-const mockGather = jest.fn();
-const mockReportSections = jest.fn(() => []);
-const mockCopySummary = jest.fn(() => ({ copied: true, bytes: 1024, truncated: false }));
-const mockShareFullReport = jest.fn();
+const mockGather = jest.fn<Promise<unknown>, unknown[]>();
+const mockReportSections = jest.fn<unknown[], unknown[]>(() => []);
+const mockCopySummary = jest.fn<unknown, unknown[]>(() => ({ copied: true, bytes: 1024, truncated: false }));
+const mockShareFullReport = jest.fn<Promise<unknown>, unknown[]>();
 const mockSaveGenieXComputeUnit = jest.fn();
 const mockSetComputeUnit = jest.fn();
 const mockExternalImportDir = jest.fn();
