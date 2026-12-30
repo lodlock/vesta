@@ -1352,6 +1352,12 @@ export const EN = {
   "backup.restoreDefault": "Restore default (off)",
   "backup.unavailable": "Android backup settings are only available in the Android app.",
   "backup.saveFailed": "Could not save the backup setting.",
+  "mcp.server.startFailed": "Could not start the MCP server: {reason}",
+  "mcp.server.readFailed": "Could not read the MCP server state: {reason}",
+  "mcp.clients.loadFailed": "Could not load clients: {reason}",
+  "mcp.clients.retry": "Retry",
+  "mcp.pair.serverOff": "Client added. Enable the MCP server first to get a working pairing command.",
+  "mcp.pair.noLanIp": "Client added, but this phone has no Wi-Fi address right now. Connect to Wi-Fi or turn off Wi-Fi access to pair over USB.",
 } as const;
 
 export type StringId = keyof typeof EN;
