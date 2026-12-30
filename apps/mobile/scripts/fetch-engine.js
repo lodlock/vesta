@@ -16,7 +16,7 @@ const crypto = require("crypto");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
-const { checkPackage } = require("../plugins/with-bigmoe-engine");
+const { checkPackage } = require("../plugins/bigmoe-engine-package");
 const { readPin, readRelease } = require("./engine-pin");
 
 const TRIES = 3;

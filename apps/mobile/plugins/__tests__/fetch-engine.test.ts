@@ -44,6 +44,22 @@ const get = async (over = {}, options = {}) => {
   return { out, run };
 };
 
+it("runs in the engine job of GitHub, which has these two folders and no npm packages", () => {
+  const mobile = path.join(__dirname, "..", "..");
+  for (const d of ["plugins", "scripts"]) {
+    fs.cpSync(path.join(mobile, d), path.join(root, "job", d), { recursive: true, filter: (f) => !f.includes("__tests__") });
+  }
+  const run = (...args: string[]) => {
+    try {
+      return execFileSync(process.execPath, args, { cwd: path.join(root, "job"), encoding: "utf8", stdio: "pipe" });
+    } catch (e) {
+      return String((e as { stderr: string }).stderr);
+    }
+  };
+  expect(run("scripts/fetch-engine.js", "--check", "nothing")).toContain("libbestagon-bigmoe-server.so is missing");
+  expect(run("-e", 'require("./scripts/engine-pin.js"); console.log("loads")')).toContain("loads");
+});
+
 it("unpacks the pinned archive after its files were checked", async () => {
   const seen: string[] = [];
   const { out, run } = await get({}, { check: (dir: string) => seen.push(...fs.readdirSync(dir).sort()) });

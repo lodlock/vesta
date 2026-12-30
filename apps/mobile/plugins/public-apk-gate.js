@@ -64,7 +64,7 @@ const ENGINE_PAIR = {
 const MUSIC_PINS = Object.freeze(require("./music-engine-hashes.json"));
 const MUSIC_LICENSE_DIR = "assets/licenses/music/";
 const ENGINE_LICENSE_DIR = "assets/licenses/bigmoe/";
-const ENGINE_LICENSES = Object.freeze(require("./bigmoe-engine-licenses.json"));
+const { LICENSE_HASHES: ENGINE_LICENSES, licenseAsset } = require("./bigmoe-engine-package");
 const MUSIC_ENGINE_PAIR = {
   "libyue2engine.so": {
     machine: 183,
@@ -88,9 +88,9 @@ const ENGINES = {
   [VULKAN_ENGINE]: { machine: 183, contains: ["ggml_vulkan", "libvulkan.so"] },
 };
 const hasPair = (engines) => [...engines.keys()].some((file) => Object.hasOwn(ENGINE_PAIR, path.posix.basename(file)));
-/** The app's file -> the SHA-256 of the text (with-bigmoe-engine.js gives every file the ending .txt). */
+/** The app's file -> the SHA-256 of the text. */
 const licenseFiles = (engines) => new Map([
-  ...(hasPair(engines) ? Object.entries(ENGINE_LICENSES).map(([n, h]) => [ENGINE_LICENSE_DIR + (n.endsWith(".txt") ? n : `${n}.txt`), h]) : []),
+  ...(hasPair(engines) ? Object.entries(ENGINE_LICENSES).map(([n, h]) => [ENGINE_LICENSE_DIR + licenseAsset(n), h]) : []),
   ...(hasMusicPair(engines) ? Object.entries(MUSIC_PINS.licenses).map(([n, h]) => [MUSIC_LICENSE_DIR + n, h]) : []),
 ]);
 const hasMusicPair = (engines) =>

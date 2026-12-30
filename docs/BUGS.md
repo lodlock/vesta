@@ -5102,6 +5102,9 @@ row; it now asks the engine.
   Now that value is required with music, and stays an error without it.
 - The tests of the same push failed in a suite that was not at fault: the timer of the startup watch
   (`lib/dev/startup-trace.ts`) outlived the test that started it. The watch can now be ended, and the tests do so.
+- The next run stopped within seconds: `fetch-engine.js` loaded the app's plugin, which needs npm packages that the
+  engine job does not have. The check is now in `plugins/bigmoe-engine-package.js`, and a test runs the script
+  without packages.
 
 ## Existing parked issues
 
