@@ -353,6 +353,19 @@ export const MUSIC_UI_TEMPLATE: PostCogUiDefinition = {
                     actionId: "music.cancel",
                   },
                 },
+                {
+                  id: "music.compose.openModelsBtn",
+                  type: "button",
+                  visibility: { kind: "truthy", stateKey: "modelsMissing" },
+                  props: {
+                    label: t("music.action.openModels"),
+                    labelKey: "music.action.openModels",
+                    variant: "secondary",
+                  },
+                  action: {
+                    actionId: "music.models.open",
+                  },
+                },
               ],
             },
           ],

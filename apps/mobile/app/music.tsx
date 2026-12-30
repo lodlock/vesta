@@ -28,6 +28,7 @@ import {
   type MusicHostActionDispatcher,
 } from "../components/music/MusicComponents";
 import { formatBytes } from "../lib/models/format";
+import { isRequiredModelSetInstalled } from "../lib/music/fake-engine";
 import { useMusicAddonStore } from "../lib/music/store";
 import {
   MUSIC_ACTION_PREFIX,
@@ -79,6 +80,7 @@ export default function MusicScreen() {
   const settings = useMusicAddonStore((s) => s.config.settings);
   const draft = useMusicAddonStore((s) => s.draft);
   const fieldErrors = useMusicAddonStore((s) => s.fieldErrors);
+  const models = useMusicAddonStore((s) => s.models.models);
   const freeBytes = useMusicAddonStore((s) => s.models.freeBytes);
   const statusText = useMusicAddonStore((s) => s.statusText);
   const statusTone = useMusicAddonStore((s) => s.statusTone);
@@ -115,6 +117,9 @@ export default function MusicScreen() {
       "music.cancel": () => useMusicAddonStore.getState().cancel(),
       "music.settings.restore": () => useMusicAddonStore.getState().restoreDefaults(),
       "music.models.import": () => useMusicAddonStore.getState().importModel(),
+      "music.models.open": () => {
+        setActiveScreenId(MUSIC_SCREEN_MODELS);
+      },
       "music.models.cancelTransfer": () => useMusicAddonStore.getState().cancelModelTransfer(),
       "music.models.download": ({ staticParams }) => {
         const modelId = staticParams?.modelId;
@@ -288,6 +293,11 @@ export default function MusicScreen() {
     [settings, draft],
   );
 
+  const modelsMissing = useMemo(
+    () => !isRunning && engineAvailable && !isRequiredModelSetInstalled(models, settings.model),
+    [isRunning, engineAvailable, models, settings.model],
+  );
+
   const hostState = useMemo<AppStateMap>(
     () => ({
       statusText,
@@ -296,6 +306,7 @@ export default function MusicScreen() {
       isFakeEngine,
       engineAvailable,
       isRunning,
+      modelsMissing,
       freeSpaceText:
         freeBytes !== null
           ? t("music.models.freeSpace", { free: formatBytes(freeBytes) })
@@ -303,7 +314,7 @@ export default function MusicScreen() {
       modelsStatusText,
       songsStatusText,
     }),
-    [statusText, statusTone, progressText, isFakeEngine, engineAvailable, isRunning, freeBytes, modelsStatusText, songsStatusText],
+    [statusText, statusTone, progressText, isFakeEngine, engineAvailable, isRunning, modelsMissing, freeBytes, modelsStatusText, songsStatusText],
   );
 
   const handleRenameSave = async () => {

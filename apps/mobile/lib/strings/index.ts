@@ -1234,6 +1234,8 @@ export const EN = {
   "music.songs.renameInvalid": "Enter a song title.",
   "music.status.idle": "Ready.",
   "music.status.modelsMissing": "Install a backbone model and the VAE decoder in Models first.",
+  "music.status.modelsMissingFiles": "Install {files} in Models first.",
+  "music.action.openModels": "Open Models",
   "music.status.suspending": "Pausing chat model...",
   "music.status.starting": "Starting music engine...",
   "music.status.running": "{stage}",

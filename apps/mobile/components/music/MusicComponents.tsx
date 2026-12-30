@@ -137,44 +137,44 @@ export function createMusicModelsComponent(
                   />
                 ) : null}
                 {item.filePath ? (
-                  <>
-                    <ActionButton
-                      label={t("music.action.verifyModel")}
-                      bg={c.surfaceMuted}
-                      fg={c.textPrimary}
-                      borderColor={c.border}
-                      testID={`music-model-verify-${item.asset.id}`}
-                      onPress={() => {
-                        void dispatchHostAction({
-                          actionId: "music.models.verify",
-                          staticParams: { modelId: item.asset.id },
-                          guardKey: `music.model.${item.asset.id}.verify`,
-                        });
-                      }}
-                    />
-                    <ActionButton
-                      label={t("music.action.deleteModel")}
-                      bg={c.surface}
-                      fg={c.danger}
-                      borderColor={c.danger}
-                      testID={`music-model-delete-${item.asset.id}`}
-                      onPress={() => {
-                        void dispatchHostAction({
-                          actionId: "music.models.delete",
-                          staticParams: { modelId: item.asset.id },
-                          guardKey: `music.model.${item.asset.id}.delete`,
-                          confirmationRequired: {
-                            title: t("music.action.deleteModelTitle"),
-                            titleKey: "music.action.deleteModelTitle",
-                            message: t("music.action.deleteModelMessage"),
-                            messageKey: "music.action.deleteModelMessage",
-                            confirmLabel: t("music.action.deleteModel"),
-                            cancelLabel: t("music.action.cancelLabel"),
-                          },
-                        });
-                      }}
-                    />
-                  </>
+                  <ActionButton
+                    label={t("music.action.verifyModel")}
+                    bg={c.surfaceMuted}
+                    fg={c.textPrimary}
+                    borderColor={c.border}
+                    testID={`music-model-verify-${item.asset.id}`}
+                    onPress={() => {
+                      void dispatchHostAction({
+                        actionId: "music.models.verify",
+                        staticParams: { modelId: item.asset.id },
+                        guardKey: `music.model.${item.asset.id}.verify`,
+                      });
+                    }}
+                  />
+                ) : null}
+                {item.filePath || (item.status === "paused" && item.resumable) ? (
+                  <ActionButton
+                    label={t("music.action.deleteModel")}
+                    bg={c.surface}
+                    fg={c.danger}
+                    borderColor={c.danger}
+                    testID={`music-model-delete-${item.asset.id}`}
+                    onPress={() => {
+                      void dispatchHostAction({
+                        actionId: "music.models.delete",
+                        staticParams: { modelId: item.asset.id },
+                        guardKey: `music.model.${item.asset.id}.delete`,
+                        confirmationRequired: {
+                          title: t("music.action.deleteModelTitle"),
+                          titleKey: "music.action.deleteModelTitle",
+                          message: t("music.action.deleteModelMessage"),
+                          messageKey: "music.action.deleteModelMessage",
+                          confirmLabel: t("music.action.deleteModel"),
+                          cancelLabel: t("music.action.cancelLabel"),
+                        },
+                      });
+                    }}
+                  />
                 ) : null}
               </View>
             </View>

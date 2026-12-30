@@ -26,7 +26,7 @@ import {
 } from "./chat-suspender";
 import { MusicController, type MusicRunOutcome } from "./controller";
 import type { MusicEngine, MusicEngineError, MusicEngineState, MusicModelsSnapshot } from "./engine";
-import { FakeMusicEngine, isRequiredModelSetInstalled } from "./fake-engine";
+import { FakeMusicEngine, isRequiredModelSetInstalled, missingRequiredModels } from "./fake-engine";
 import { createDefaultMusicEngine } from "./native-engine";
 import {
   allowMusicRecoveryRetry,
@@ -378,6 +378,17 @@ export function formatMusicDevice(device: "npu" | "cpu" | null): string {
   return t("music.songs.deviceUnknown");
 }
 
+export function formatMissingModelsStatus(
+  models: MusicModelsSnapshot["models"],
+  selectedBackbone: MusicSettings["model"],
+): string {
+  const missing = missingRequiredModels(models, selectedBackbone);
+  if (missing.length === 0) return t("music.status.modelsMissing");
+  return t("music.status.modelsMissingFiles", {
+    files: missing.map((m) => m.fileName).join(" and "),
+  });
+}
+
 export function formatMusicModelStatus(model: MusicModelsSnapshot["models"][number]): string {
   switch (model.status) {
     case "not_installed":
@@ -656,7 +667,7 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
         ? t("music.addons.engineMissing")
         : ready
           ? t("music.status.idle")
-          : t("music.status.modelsMissing");
+          : formatMissingModelsStatus(models, config.settings.model);
       let statusTone: MusicStatusTone = !available ? "warning" : ready ? "idle" : "warning";
 
       // Unified boot recovery: shares the single recovery flag/promise with loadSelectedModel().
@@ -804,7 +815,7 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
 
     if (!isRequiredModelSetInstalled(models.models, config.settings.model)) {
       set({
-        statusText: t("music.status.modelsMissing"),
+        statusText: formatMissingModelsStatus(models.models, config.settings.model),
         statusTone: "warning",
       });
       return {
@@ -906,7 +917,18 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
       deps.engine.models.list(),
       deps.engine.models.freeBytes(),
     ]);
-    set((s) => ({ models: { ...s.models, models, freeBytes } }));
+    set((s) => {
+      const wasMissing =
+        s.statusText === t("music.status.modelsMissing") ||
+        s.statusText === formatMissingModelsStatus(s.models.models, s.config.settings.model);
+      const nowReady = s.engineAvailable && isRequiredModelSetInstalled(models, s.config.settings.model);
+      return {
+        models: { ...s.models, models, freeBytes },
+        ...(!s.isRunning && wasMissing && nowReady
+          ? { statusText: t("music.status.idle"), statusTone: "idle" as const }
+          : {}),
+      };
+    });
   },
 
   downloadModel: async (modelId) => {

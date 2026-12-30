@@ -383,7 +383,9 @@ describe("RealChatEngineSuspender and MusicController order (brief 044 §C)", ()
     expect(outNoModels.kind).toBe("failed");
     if (outNoModels.kind === "failed") expect(outNoModels.error.code).toBe("model_missing");
     expect(suspendCalls).toBe(0);
-    expect(useMusicAddonStore.getState().statusText).toBe(t("music.status.modelsMissing"));
+    expect(useMusicAddonStore.getState().statusText).toBe(
+      t("music.status.modelsMissingFiles", { files: "YuE2-3B-Q5_K_M.gguf and YuE2-Vae-F32.gguf" }),
+    );
   });
 
   it("B1: sets modelResting=memory, unloads embeddings, blocks ensureModelLoaded during song, and restores status", async () => {
