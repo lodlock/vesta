@@ -47,6 +47,9 @@ it("saves each choice and keeps a wrong number out", async () => {
   expect(JSON.stringify(tree.toJSON())).toContain("at least 0.2");
   await call("live-limits-restore", "onPress");
   expect(saved().limits.batteryHot).toBe(45);
+  await act(async () => { await useLiveStore.getState().change({ parked: true, edge: "left", edgeY: 320, folded: true, x: 200, y: 300 }); });
+  await call("live-position-restore", "onPress");
+  expect(saved()).toMatchObject({ parked: false, edge: "right", edgeY: 120, folded: false, x: 8, y: 100 });
 });
 
 it("saves the record as a file", async () => {

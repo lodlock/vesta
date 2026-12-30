@@ -7,12 +7,22 @@ import { LINES, type LiveLimits, type LineId, type LiveSample } from "./figures"
 const KEY = "live_figures";
 export const SIZES = ["small", "medium", "large"] as const;
 export type PanelSize = (typeof SIZES)[number];
+export const EDGES = ["left", "right"] as const;
+export type PanelEdge = (typeof EDGES)[number];
 /** Faster than this the looks would overlap on a slow phone. */
 export const LEAST_SECONDS = 0.2;
 
 export interface LiveSettings {
   shown: boolean;
   folded: boolean;
+  /** Put away as a slim tab at the screen edge. `folded` keeps the form to restore. */
+  parked: boolean;
+  /** Which side edge the tab sits at. */
+  edge: PanelEdge;
+  /** Vertical position of the tab. */
+  edgeY: number;
+  /** True after the one-time notice about where to turn a hidden panel back on. */
+  hideHintShown: boolean;
   size: PanelSize;
   lines: LineId[];
   seconds: number;
@@ -30,7 +40,8 @@ export const SUGGESTED_LIMITS: LiveLimits = {
 };
 
 export const DEFAULTS: LiveSettings = {
-  shown: false, folded: false, size: "medium", lines: ["temperature", "heat", "phase", "speed", "context", "memory"],
+  shown: false, folded: false, parked: false, edge: "right", edgeY: 120, hideHintShown: false,
+  size: "medium", lines: ["temperature", "heat", "phase", "speed", "context", "memory"],
   seconds: 1, limits: SUGGESTED_LIMITS, record: false, x: 8, y: 100,
 };
 
@@ -48,6 +59,10 @@ export function parseSettings(text: string | null): LiveSettings {
   return {
     shown: flag(saved.shown, DEFAULTS.shown),
     folded: flag(saved.folded, DEFAULTS.folded),
+    parked: flag(saved.parked, DEFAULTS.parked),
+    edge: EDGES.find((e) => e === saved.edge) ?? DEFAULTS.edge,
+    edgeY: number(saved.edgeY, DEFAULTS.edgeY),
+    hideHintShown: flag(saved.hideHintShown, DEFAULTS.hideHintShown),
     record: flag(saved.record, DEFAULTS.record),
     size: SIZES.find((s) => s === saved.size) ?? DEFAULTS.size,
     lines: Array.isArray(saved.lines) ? LINES.filter((l) => (saved.lines as unknown[]).includes(l)) : DEFAULTS.lines,
@@ -73,8 +88,11 @@ export const useLiveStore = create<LiveStore>((set, get) => ({
   sample: null,
   lookMs: null,
   change: async (part) => {
-    const settings = { ...(get().settings ?? DEFAULTS), ...part };
-    set({ settings });
+    const prev = get().settings ?? DEFAULTS;
+    const settings = { ...prev, ...part };
+    // Re-opening from the edge tab (or unhiding) must never flash an old sample before the fresh look lands.
+    const reopening = (part.parked === false && prev.parked) || (part.shown === true && !prev.shown);
+    set(reopening ? { settings, sample: null } : { settings });
     await setConfig(KEY, JSON.stringify(settings));
   },
 }));

@@ -98,6 +98,18 @@ export default function LiveFiguresScreen() {
           bad={t("live.seconds.bad", { min: LEAST_SECONDS })} onSet={(seconds) => change({ seconds })} />
         {s.seconds < 1 && <Text style={bug.hint}>{t("live.seconds.fast")}</Text>}
         {lookMs !== null && <Text style={bug.hint}>{t("live.cost", { ms: lookMs.toFixed(1) })}</Text>}
+        <BugButton
+          label={t("live.position.restore")}
+          onPress={() => change({
+            folded: DEFAULTS.folded,
+            parked: DEFAULTS.parked,
+            edge: DEFAULTS.edge,
+            edgeY: DEFAULTS.edgeY,
+            x: DEFAULTS.x,
+            y: DEFAULTS.y,
+          })}
+          testID="live-position-restore"
+        />
       </View>
 
       <View style={bug.card}>
