@@ -37,7 +37,8 @@ changes it. Details belong in the document of the subsystem, faults in [BUGS.md]
 **Finished, but not in it:**
 
 - Vulkan engine for other graphics chips: merged, switched off, never run on GitHub.
-- GenieX, QNN and the specialised router: only in private builds, because of their files.
+- GenieX and QNN: only in private builds, because of their files. The specialised router (Needle, LiteRT-LM) is in
+  the public build.
 - Trial workers from 12 December, outside the app, each on a branch that is only on the PC: ACE-Step music, Klein
   images, LiteRT-LM chat, a workspace for small sites. They have no screens and are not connected to LODNARB.
 
