@@ -20,7 +20,7 @@ import {
   type ConfirmationRequest,
   type PteDiagnostic,
 } from "@postcog/core";
-import { HostedPage } from "../components/music/HostedPage";
+import { HostedPage, type HostedPageProblemContext } from "../components/music/HostedPage";
 import {
   createMusicModelsComponent,
   createMusicPlayerComponent,
@@ -232,8 +232,36 @@ export default function MusicScreen() {
     return registry;
   }, [dispatchHostAction, onRequestRename]);
 
-  const onProblem = useCallback((_problems: PteDiagnostic[]) => {
-    // Structural PTE diagnostics only; user lyrics, style, and ABC are never logged here.
+  const onProblem = useCallback((problems: PteDiagnostic[], context?: HostedPageProblemContext) => {
+    // Structural PTE diagnostics only: never state values, messages, style, lyrics, or ABC.
+    if (problems.length === 0) return;
+    const notice = t("music.error.actionRefused");
+    const screen = activeScreenIdRef.current;
+    if (screen === MUSIC_SCREEN_MODELS) {
+      useMusicAddonStore.setState({ modelsStatusText: notice });
+    } else if (screen === MUSIC_SCREEN_SONGS) {
+      useMusicAddonStore.setState({ songsStatusText: notice });
+    } else {
+      useMusicAddonStore.setState({ statusText: notice, statusTone: "warning" });
+    }
+    try {
+      const { emit } = require("../lib/diagnostics/event-log") as typeof import("../lib/diagnostics/event-log");
+      for (const problem of problems) {
+        emit({
+          category: "action",
+          event: "music.pte_refused",
+          outcome: "refused",
+          actionId: context?.actionId ?? null,
+          fields: {
+            code: String(problem.code),
+            ...(context?.actionId ? { actionId: context.actionId } : {}),
+            ...(context?.sourceNodeId ? { sourceId: context.sourceNodeId } : {}),
+          },
+        });
+      }
+    } catch {
+      // Diagnostic logging must never break music flows.
+    }
   }, []);
 
   const controlledState = useMemo<AppStateMap>(

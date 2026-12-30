@@ -1281,6 +1281,7 @@ export const EN = {
   "music.error.chatLoading": "A chat model is still loading. Wait for it to finish before making a song.",
   "music.error.suspendFailed": "Could not unload the chat model before making a song.",
   "music.error.modelSwitchBusy": "A song is being made. Wait for it to finish or cancel it before changing the model.",
+  "music.error.actionRefused": "That action could not be run.",
   "music.status.restoreNoRoom": "{status} Not enough NPU memory to restore the chat right now. Your saved chat state was kept and will be retried on the next load (your messages are safe in history).",
   "music.status.restoreRefused": "{status} The saved chat could not be restored. It will reload from your chat history next time.",
   "music.status.appEndedRestored": "Android ended the app while a song was being made. Your chat was restored.",

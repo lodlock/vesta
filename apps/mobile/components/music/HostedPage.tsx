@@ -19,6 +19,11 @@ import {
 import type { ComponentRegistry } from "@postcog/components-react-native";
 import { PteRenderer, type PteRendererProps } from "@postcog/renderer-react-native";
 
+export interface HostedPageProblemContext {
+  actionId?: string;
+  sourceNodeId?: string;
+}
+
 export interface HostedPageProps {
   /** The module's postcog.ui.json definition. Keep the same object between renders. */
   definition: unknown;
@@ -43,7 +48,7 @@ export interface HostedPageProps {
   localization?: LocalizationOptions;
   scrollMode?: "renderer" | "host";
   confirm: (request: ConfirmationRequest) => Promise<boolean>;
-  onProblem: (problems: PteDiagnostic[]) => void;
+  onProblem: (problems: PteDiagnostic[], context?: HostedPageProblemContext) => void;
   contentInsets?: PteRendererProps["contentInsets"];
 }
 
@@ -140,7 +145,9 @@ export const HostedPage: React.FC<HostedPageProps> = (props) => {
     const errors = outcome.validationErrors ?? [];
     setFieldErrors(Object.fromEntries(errors.map((e) => [e.stateKey, e.message])));
     setRevealNodeIds(errors[0]?.recovery?.revealNodeIds);
-    if (!outcome.dispatched) onProblem(outcome.diagnostics);
+    if (!outcome.dispatched) {
+      onProblem(outcome.diagnostics, { actionId: binding.actionId, sourceNodeId });
+    }
   };
 
   return (
