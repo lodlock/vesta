@@ -106,6 +106,7 @@ function strings(lang: Language) {
       : `Above ${MEMORY_CONTENT_MAX} characters a memory can take the place of the others, and small models follow it less well.`,
     anyway: it ? "Usa comunque" : "Use anyway",
     saveFailTitle: it ? "Salvataggio non riuscito" : "Couldn't save",
+    deleteFailTitle: it ? "Eliminazione non riuscita" : "Couldn't delete",
     placeholder: it ? "Cosa dovrebbe ricordare LODNARB?" : "What should LODNARB remember?",
     // Provenance, in three honest shapes — see sourceLine().
     fromTitled: (title: string, when: string) =>
@@ -374,6 +375,7 @@ export default function MemoriesScreen() {
             await refresh();
           } catch (err) {
             console.warn("[Memories] Failed to delete memory:", err);
+            Alert.alert(t.deleteFailTitle, err instanceof Error ? err.message : String(err));
           } finally {
             setBusy(false);
           }

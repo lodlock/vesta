@@ -285,7 +285,11 @@ class LodnarbBugReportModule(private val context: ReactApplicationContext) :
     fun saveText(fileName: String, mimeType: String, text: String, promise: Promise) {
         val activity = context.currentActivity
             ?: return promise.reject("BUG_REPORT_SAVE", "LODNARB is not in the foreground.")
-        if (saving != null) return promise.reject("BUG_REPORT_SAVE", "Another file is being saved.")
+        // If Android dropped the result of an earlier picker, end it as "not saved" so a new save works.
+        saving?.let { previous ->
+            saving = null
+            previous.promise.resolve(false)
+        }
         saving = Save(text, promise)
         try {
             activity.startActivityForResult(
@@ -298,6 +302,9 @@ class LodnarbBugReportModule(private val context: ReactApplicationContext) :
         } catch (e: ActivityNotFoundException) {
             saving = null
             promise.reject("BUG_REPORT_SAVE", "This phone has no file picker.")
+        } catch (e: Exception) {
+            saving = null
+            promise.reject("BUG_REPORT_SAVE", e.message ?: "Could not open the file picker.", e)
         }
     }
 

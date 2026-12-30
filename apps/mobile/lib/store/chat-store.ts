@@ -228,6 +228,8 @@ interface ChatState {
   modelLoading: boolean;
   /** Why the selected model can never load in this app: its engine is not part of it. */
   modelBlocked: string | null;
+  /** Why the selected model failed to load (shown on the chat banner). */
+  modelLoadError: string | null;
   /** LODNARB unloaded the selected model to free memory. Null once a model is loaded. */
   modelResting: RestReason | null;
   modelPath: string | null;
@@ -528,7 +530,7 @@ export const useChatStore = create<ChatState>((set, get) => {
         if (fileInfo.exists) {
           // Re-check directly before the native load: a system owner (e.g. music) may have taken over during awaits.
           if (currentEngineOwner()?.surface === "system") return;
-          set({ modelLoading: true });
+          set({ modelLoading: true, modelLoadError: null });
           beginModelLoad();
           const perf = perfToLlmOptions(await getPerfSettings());
           const chosen = active;
@@ -569,6 +571,7 @@ export const useChatStore = create<ChatState>((set, get) => {
           await warmSessionCache();
         } else {
           await setModelState(active.id, "error");
+          set({ modelLoadError: modelLoadFailureNotice(get().language, active.displayName) });
         }
       }
     } catch (err) {
@@ -577,7 +580,9 @@ export const useChatStore = create<ChatState>((set, get) => {
       // session cache, etc). Say so — otherwise the chat shows the "no model —
       // tap to download" banner and misrepresents a model that's actually there.
       if (active) {
-        set({ notice: modelLoadFailureNotice(get().language, active.displayName) });
+        const notice = modelLoadFailureNotice(get().language, active.displayName);
+        const detail = err instanceof Error ? err.message : String(err);
+        set({ notice, modelLoadError: detail ? `${notice} (${detail})` : notice });
       }
     }
 
@@ -585,7 +590,7 @@ export const useChatStore = create<ChatState>((set, get) => {
     set({
       modelLoaded: info.loaded,
       modelPath: info.path ?? null,
-      ...(info.loaded ? { modelResting: null } : {}),
+      ...(info.loaded ? { modelResting: null, modelLoadError: null } : {}),
     });
 
     // A queue left over from a previous run means the process died between a
@@ -1092,6 +1097,7 @@ export const useChatStore = create<ChatState>((set, get) => {
   // composer must work meanwhile, and "no model" would be a claim (#152).
   modelLoading: true,
   modelBlocked: null,
+  modelLoadError: null,
   modelResting: null,
   modelPath: null,
   metadataVisibility: DEFAULT_METADATA_VISIBILITY,

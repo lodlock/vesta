@@ -7,6 +7,15 @@ import { memoryDatabase } from "../../lib/bug-reports/__tests__/fixtures";
 const mockDb = memoryDatabase();
 const mockConfig: Record<string, string> = {};
 const mockSave = jest.fn(async (_name: string, _mime: string, _text: string) => true);
+let mockOnFocus: (() => void) | null = null;
+jest.mock("expo-router", () => ({
+  useFocusEffect: (cb: () => void) => {
+    mockOnFocus = cb;
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const { useEffect } = require("react") as typeof import("react");
+    useEffect(() => cb(), [cb]);
+  },
+}));
 jest.mock("uuid", () => ({ v4: () => "id" }));
 jest.mock("expo-sqlite", () => ({ openDatabaseSync: (...a: [string, unknown, string]) => mockDb.open(...a) }));
 jest.mock("../../lib/native/bug-reports", () => ({
@@ -23,7 +32,13 @@ import { useLiveStore } from "../../lib/live/store";
 
 let tree: ReactTestRenderer;
 const call = (testID: string, prop: string, ...args: unknown[]) =>
-  act(async () => { await tree.root.findAll((n) => n.props.testID === testID && !!n.props[prop])[0].props[prop](...args); });
+  act(async () => {
+    const node = tree.root.findAll((n) => n.props.testID === testID && !!n.props[prop])[0];
+    if (prop === "onPress" && node.props.disabled) {
+      throw new Error(`Pressed disabled control ${testID}`);
+    }
+    await node.props[prop](...args);
+  });
 const saved = () => JSON.parse(mockConfig.live_figures);
 
 beforeEach(async () => {
@@ -52,8 +67,24 @@ it("saves each choice and keeps a wrong number out", async () => {
   expect(saved()).toMatchObject({ parked: false, edge: "right", edgeY: 120, folded: false, x: 8, y: 100 });
 });
 
-it("saves the record as a file", async () => {
+it("saves the record as a file and recounts on focus and when recording is toggled", async () => {
+  const button = (id: string) => tree.root.findAll((n) => n.props.testID === id && typeof n.props.onPress === "function")[0];
+  expect(button("live-export").props.disabled).toBe(true);
+  expect(button("live-delete").props.disabled).toBe(true);
+
+  // Switching recording on enables Export/Delete.
+  await call("live-record", "onValueChange", true);
+  expect(button("live-export").props.disabled).toBe(false);
+  expect(button("live-delete").props.disabled).toBe(false);
+  await call("live-record", "onValueChange", false);
+  expect(button("live-export").props.disabled).toBe(true);
+
+  // New samples recorded before returning to the screen are picked up on focus.
   addFigures([{ at: 1, batteryC: 41 } as never]);
+  await act(async () => { mockOnFocus?.(); });
+  expect(button("live-export").props.disabled).toBe(false);
+  expect(button("live-delete").props.disabled).toBe(false);
+
   await call("live-export", "onPress");
   const [name, mime, text] = mockSave.mock.calls[0];
   expect(name).toMatch(/^lodnarb-live-figures-.*\.csv$/);

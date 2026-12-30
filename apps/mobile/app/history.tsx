@@ -71,13 +71,17 @@ export default function HistoryScreen() {
   }, [navigation, clearConversation]);
 
   const refresh = useCallback(async () => {
-    const all = await getAllConversationsWithPreview();
-    setConversations(all);
+    try {
+      const all = await getAllConversationsWithPreview();
+      setConversations(all);
+    } catch (err) {
+      Alert.alert("Could not load conversations", err instanceof Error ? err.message : String(err));
+    }
   }, []);
 
   useFocusEffect(
     useCallback(() => {
-      refresh();
+      void refresh();
     }, [refresh]),
   );
 
@@ -87,8 +91,12 @@ export default function HistoryScreen() {
       showChat(router);
       return;
     }
-    await loadConversation(conv.id, conv.title);
-    showChat(router);
+    try {
+      await loadConversation(conv.id, conv.title);
+      showChat(router);
+    } catch (err) {
+      Alert.alert("Could not open conversation", err instanceof Error ? err.message : String(err));
+    }
   };
 
   const handleDelete = (conv: ConversationWithPreview) => {
@@ -99,8 +107,12 @@ export default function HistoryScreen() {
         text: "Delete",
         style: "destructive",
         onPress: async () => {
-          await deleteAndSwitch(conv.id);
-          await refresh();
+          try {
+            await deleteAndSwitch(conv.id);
+            await refresh();
+          } catch (err) {
+            Alert.alert("Could not delete conversation", err instanceof Error ? err.message : String(err));
+          }
         },
       },
     ]);

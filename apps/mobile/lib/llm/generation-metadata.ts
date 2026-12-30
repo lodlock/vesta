@@ -715,11 +715,26 @@ export function uncheckedNotice(meta: GenerationMetadata): string | null {
   return meta.computeLabel.endsWith(t("compute.notChecked")) ? t("compute.unchecked.answer") : null;
 }
 
+function displayComputeName(mode: string): string {
+  const layers = /^npu_layers:([1-9]\d?)$/.exec(mode);
+  if (layers) return t("bigmoe.compute.npuLayers", { layers: Number(layers[1]) });
+  switch (mode) {
+    case "npu_only": return t("bigmoe.compute.npuOnly");
+    case "npu_layers": return t("compute.mode.npuCpu");
+    case "npu_reads": return t("bigmoe.compute.npuReads");
+    case "cpu_only": return t("bigmoe.compute.cpuOnly");
+    default: return mode;
+  }
+}
+
 /** Shown when the mode that ran is not the one chosen, with the reason. */
 export function computeChangeNotice(meta: GenerationMetadata): string | null {
   if (!meta.wantedCompute) return null;
-  const reason = meta.computeChangeReason ? `: ${meta.computeChangeReason}` : "";
-  return `Chosen ${meta.wantedCompute}, ran ${shortComputeLabel(meta)}${reason}`;
+  const wanted = displayComputeName(meta.wantedCompute);
+  const ran = meta.computeMode ? displayComputeName(meta.computeMode) : shortComputeLabel(meta);
+  return meta.computeChangeReason
+    ? t("metadata.computeChangedReason", { wanted, ran, reason: meta.computeChangeReason })
+    : t("metadata.computeChanged", { wanted, ran });
 }
 
 /** The CPU is the last step and the slow one, so a fallback to it is always named. */
@@ -761,8 +776,8 @@ export function generationMetadataRows(meta: GenerationMetadata): MetadataRow[] 
   push("Backend", meta.backendLabel);
   push("Compute", meta.computeLabel);
   if (meta.wantedCompute) {
-    push("Chosen mode", meta.wantedCompute);
-    push("Mode change reason", meta.computeChangeReason);
+    push(t("metadata.row.wantedCompute"), displayComputeName(meta.wantedCompute));
+    push(t("metadata.row.computeChangeReason"), meta.computeChangeReason);
   }
   push("Artifact", meta.artifactLabel);
   push("SoC", meta.soc);

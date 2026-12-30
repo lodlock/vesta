@@ -1,7 +1,8 @@
 // What the panel with live figures shows, how often it looks, and its record.
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Alert, Switch, Text, View } from "react-native";
+import { useFocusEffect } from "expo-router";
 import { BugButton, bug, reasonOf } from "../components/BugReportParts";
 import { FormField, KeyboardAwareScrollView } from "../components/KeyboardAwareForm";
 import { LiveSwitch } from "../components/LiveSwitch";
@@ -53,11 +54,12 @@ export default function LiveFiguresScreen() {
   const [count, setCount] = useState(() => {
     try { return countFigures(); } catch { return null; }
   });
-  const fail = (err: unknown) => setNote(t("live.failed", { reason: reasonOf(err) }));
-  const recount = () => {
+  const fail = useCallback((err: unknown) => setNote(t("live.failed", { reason: reasonOf(err) })), []);
+  const recount = useCallback(() => {
     try { setCount(countFigures()); } catch (err) { fail(err); }
-  };
-  useEffect(() => { loadLiveSettings().catch(fail); }, []);
+  }, [fail]);
+  useEffect(() => { loadLiveSettings().catch(fail); }, [fail]);
+  useFocusEffect(useCallback(() => { recount(); }, [recount]));
   const s = saved ?? DEFAULTS;
   const change = (part: Partial<LiveSettings>) => { useLiveStore.getState().change(part).catch(fail); };
 
@@ -139,7 +141,7 @@ export default function LiveFiguresScreen() {
       <View style={bug.card}>
         <View style={bug.switchRow}>
           <Text style={[bug.text, bug.grow]}>{t("live.record")}</Text>
-          <Switch value={s.record} accessibilityLabel={t("live.record")} onValueChange={(record) => change({ record })} testID="live-record" />
+          <Switch value={s.record} accessibilityLabel={t("live.record")} onValueChange={(record) => { change({ record }); recount(); }} testID="live-record" />
         </View>
         <Text style={bug.hint}>{t("live.recordHint", { max: limit("liveFigures").toLocaleString("en-US") })}</Text>
         {s.record && !diagnosticRecordingEnabled() && <Text style={bug.error}>{t("live.recordOff")}</Text>}

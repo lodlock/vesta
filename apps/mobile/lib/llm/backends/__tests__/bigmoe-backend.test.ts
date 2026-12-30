@@ -649,6 +649,40 @@ describe("model layers on the NPU are compared with the CPU once", () => {
     expect(ran()).toEqual(["npu_only"]);
     expect(mockEmitted.filter((e) => e.event === "bigmoe_engine_start").map((e) => e.fields?.purpose)).toEqual(["normal"]);
   });
+
+  it("returns to idle without stale comparison detail after unload or engine end, and keeps steady loading text during comparison", async () => {
+    const phases: { phase: string; loadSeconds?: number; detail?: string }[] = [];
+    const unsub = subscribeBigMoeActivity(() => phases.push(bigMoeActivity()));
+    await load();
+    // During the 80 nextWord comparison calls, activity must never flash ready between words.
+    const firstCompare = phases.findIndex((p) => p.detail?.includes("Checking the NPU"));
+    expect(firstCompare).toBeGreaterThanOrEqual(0);
+    const duringCompare = phases.slice(firstCompare, phases.length - 1);
+    expect(duringCompare.some((p) => p.phase === "ready")).toBe(false);
+
+    // After unload, activity must be idle with NO stale detail (never turned back into loading).
+    await backend.unload();
+    expect(bigMoeActivity()).toMatchObject({ phase: "idle" });
+    expect(bigMoeActivity().detail).toBeUndefined();
+    unsub();
+  });
+
+  it("uses plain human words, never raw error codes, in fallback phase detail", async () => {
+    automatic = true;
+    const phases: { phase: string; detail?: string }[] = [];
+    const unsub = subscribeBigMoeActivity(() => phases.push(bigMoeActivity()));
+    engine.nextWord = (_, compute) => compute;
+    const start = engine.start.bind(engine);
+    engine.start = async (o) => {
+      if (o.compute === "npu_reads") engine.npuLog = ["prefill-device HTP0 confirmation: 64 tokens, same result as the CPU"];
+      return start(o);
+    };
+    await load();
+    unsub();
+    const fallbackDetail = phases.find((p) => p.detail?.includes("Falling back"))?.detail;
+    expect(fallbackDetail).toBeDefined();
+    expect(fallbackDetail).not.toMatch(/npu-unavailable|engine-ended|load-failed/);
+  });
 });
 
 describe("generate", () => {
