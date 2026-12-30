@@ -189,6 +189,19 @@ export default function MusicScreen() {
     [selectScreen],
   );
 
+  const showTabNotice = useCallback(
+    (notice: string) => {
+      if (activeScreenId === MUSIC_SCREEN_MODELS) {
+        useMusicAddonStore.setState({ modelsStatusText: notice });
+      } else if (activeScreenId === MUSIC_SCREEN_SONGS) {
+        useMusicAddonStore.setState({ songsStatusText: notice });
+      } else {
+        useMusicAddonStore.setState({ statusText: notice, statusTone: "warning" });
+      }
+    },
+    [activeScreenId],
+  );
+
   const hostGuard = useMemo(() => createDispatchGuard(), []);
 
   // Host components call the same shared handler map directly with double-press guarding
@@ -223,11 +236,29 @@ export default function MusicScreen() {
           staticParams: req.staticParams ?? {},
           state: {},
         });
+      } catch {
+        // Never surface or log thrown error text here; it could contain user song texts.
+        showTabNotice(t("music.error.actionRefused"));
+        try {
+          const { emit } = require("../lib/diagnostics/event-log") as typeof import("../lib/diagnostics/event-log");
+          emit({
+            category: "action",
+            event: "music.host_action_failed",
+            outcome: "failed",
+            actionId: req.actionId,
+            fields: {
+              code: "HANDLER_FAILED",
+              actionId: req.actionId,
+            },
+          });
+        } catch {
+          // Diagnostic logging must never break music flows.
+        }
       } finally {
         hostGuard.release(req.guardKey);
       }
     },
-    [activeScreenId, handlers, hostGuard],
+    [activeScreenId, handlers, hostGuard, showTabNotice],
   );
 
   const componentRegistry = useMemo(() => {
@@ -241,14 +272,7 @@ export default function MusicScreen() {
   const onProblem = useCallback((problems: PteDiagnostic[], context?: HostedPageProblemContext) => {
     // Structural PTE diagnostics only: never state values, messages, style, lyrics, or ABC.
     if (problems.length === 0) return;
-    const notice = t("music.error.actionRefused");
-    if (activeScreenId === MUSIC_SCREEN_MODELS) {
-      useMusicAddonStore.setState({ modelsStatusText: notice });
-    } else if (activeScreenId === MUSIC_SCREEN_SONGS) {
-      useMusicAddonStore.setState({ songsStatusText: notice });
-    } else {
-      useMusicAddonStore.setState({ statusText: notice, statusTone: "warning" });
-    }
+    showTabNotice(t("music.error.actionRefused"));
     try {
       const { emit } = require("../lib/diagnostics/event-log") as typeof import("../lib/diagnostics/event-log");
       for (const problem of problems) {
@@ -267,7 +291,7 @@ export default function MusicScreen() {
     } catch {
       // Diagnostic logging must never break music flows.
     }
-  }, [activeScreenId]);
+  }, [showTabNotice]);
 
   const controlledState = useMemo<AppStateMap>(
     () => ({
