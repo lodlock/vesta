@@ -314,6 +314,24 @@ describe("Brief 066: real-PTE music page tests", () => {
     await flush();
     expect(importSpy).toHaveBeenCalledTimes(1);
 
+    // Cancel on downloading first (other Download/Resume buttons are disabled while one runs)
+    await act(async () => {
+      tree!.root.findByProps({ testID: "music-model-cancel-yue2-vae-f32" }).props.onPress();
+    });
+    await flush();
+    expect(cancelTransferSpy).toHaveBeenCalledTimes(1);
+
+    modelRows = modelRows.map((r) =>
+      r.asset.id === "yue2-vae-f32"
+        ? { ...r, status: "paused", resumable: true }
+        : r,
+    );
+    act(() => {
+      useMusicAddonStore.setState({
+        models: { models: modelRows, freeBytes: 20_000_000_000, activeTransferId: null },
+      });
+    });
+
     // Download on not_installed
     await act(async () => {
       tree!.root.findByProps({ testID: "music-model-download-yue2-3b-q6_k" }).props.onPress();
@@ -327,13 +345,6 @@ describe("Brief 066: real-PTE music page tests", () => {
     });
     await flush();
     expect(resumeSpy).toHaveBeenCalledWith("yue2-3b-q8_0");
-
-    // Cancel on downloading
-    await act(async () => {
-      tree!.root.findByProps({ testID: "music-model-cancel-yue2-vae-f32" }).props.onPress();
-    });
-    await flush();
-    expect(cancelTransferSpy).toHaveBeenCalledTimes(1);
 
     // Verify & Delete (with Alert confirm) on installed
     await act(async () => {
