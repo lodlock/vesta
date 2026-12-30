@@ -14,11 +14,11 @@ import { bigMoeCompute, bigMoeMode, bigMoeOffers, type ModeOffer } from "../comp
 import { loadDefaultMode, loadLlamaCompute, saveLlamaCompute } from "../compute/store";
 import { getConfig, setConfig } from "../storage/database";
 import { t } from "../strings";
-import { computeLabel, computeOffers, defaultCompute, fitsWhole, untested, type BigMoeCompute, type DenseShape } from "./compute";
+import { computeLabel, computeOffers, defaultCompute, denseCheckedOnPhone, fitsWhole, placesLayers, untested, type BigMoeCompute, type DenseShape } from "./compute";
 import { previewRegistration } from "./registration";
 import { npuMemoryOf } from "./npu-memory-device";
 import type { NpuMemory } from "./npu-memory";
-import { saveCompute, saveDenseShape } from "./settings";
+import { loadNpuCheck, saveCompute, saveDenseShape } from "./settings";
 
 const registry = () => require("../models/model-registry") as typeof import("../models/model-registry");
 
@@ -52,7 +52,8 @@ export async function npuPlan(model: Row): Promise<NpuPlan | null> {
   const { dense } = verdict;
   const memory = await npuMemoryOf({ id: model.id, filePath: verdict.parts[0] }, dense);
   const best = defaultCompute(computeOffers(probe, dense, memory), dense);
-  const tested = !dense || (fitsWhole(dense) && !untested(dense));
+  const check = best && placesLayers(best) ? await loadNpuCheck(model.id, best) : null;
+  const tested = !dense || (fitsWhole(dense) && (!untested(dense) || denseCheckedOnPhone(check)));
   return {
     offers: bigMoeOffers(probe, dense, memory), dense, memory,
     move: tested ? best : null,

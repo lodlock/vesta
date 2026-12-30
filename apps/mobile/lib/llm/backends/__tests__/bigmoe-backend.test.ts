@@ -14,6 +14,13 @@ import { classifyAttemptFailure } from "../../attempt-failure";
 import type { BackendModelRef } from "../types";
 import { FakeEngine, nodeFetch, type Turn } from "../../../bigmoe/__tests__/fixtures/fake-engine";
 
+const mockEmitted: { category: string; event: string; outcome?: string; durationMs?: number; fields?: Record<string, unknown> }[] = [];
+jest.mock("../../../diagnostics/event-log", () => ({
+  emit: (e: { category: string; event: string; outcome?: string; durationMs?: number; fields?: Record<string, unknown> }) => {
+    mockEmitted.push(e);
+  },
+}));
+
 const model: BackendModelRef = {
   id: "m1",
   displayName: "Expert 26B",
@@ -510,7 +517,7 @@ describe("ordinary models with layers on the NPU", () => {
     await load();
     expect(engine.starts[0]).toMatchObject({ compute: "npu_layers:16", tuning: { fast: false, microBatch: 512 } });
     expect(backend.loadedSession()?.computeUnit).toBe("hybrid");
-    expect((await backend.generate(hello, options)).run?.computeLabel).toBe("NPU 2.8 GB, CPU 4.1 GB");
+    expect((await backend.generate(hello, options)).run?.computeLabel).toBe("16 layers on NPU (NPU 2.8 GB, CPU 4.1 GB)");
     expect(ask).not.toHaveBeenCalled();
   });
 
@@ -598,6 +605,83 @@ describe("model layers on the NPU are compared with the CPU once", () => {
     expect(ran()).toEqual(["cpu_only", "npu_only", "npu_reads"]);
     expect(backend.loadedCompute()).toBe("npu_reads");
     expect(ask).not.toHaveBeenCalled();
+  });
+
+  it("traces each engine start and whole load without texts or paths, keeps one continuous loading phase, and labels npu_only accurately", async () => {
+    mockEmitted.length = 0;
+    const phases: { phase: string; loadSeconds?: number; detail?: string }[] = [];
+    const unsub = subscribeBigMoeActivity(() => phases.push(bigMoeActivity()));
+    engine.npuLog = [
+      "load_tensors:         HTP0 model buffer size =  2289.00 MiB",
+      "load_tensors:   CPU_Mapped model buffer size =   286.00 MiB",
+    ];
+    await load();
+    unsub();
+
+    // Comparison emits 2 engine starts + 1 whole-load summary.
+    const starts = mockEmitted.filter((e) => e.event === "bigmoe_engine_start");
+    const loads = mockEmitted.filter((e) => e.event === "bigmoe_load");
+    expect(starts.map((e) => [e.fields?.purpose, e.fields?.modeUsed, e.outcome])).toEqual([
+      ["comparison", "cpu_only", "ok"],
+      ["comparison", "npu_only", "ok"],
+    ]);
+    expect(loads).toHaveLength(1);
+    expect(loads[0].fields).toMatchObject({ modelId: "m1", wantedMode: "npu_only", modeUsed: "npu_only", attempts: 2, resultCode: "ok" });
+    // No paths or prompt texts leak into event fields.
+    expect(JSON.stringify(mockEmitted)).not.toContain("expert%20one.gguf");
+    expect(JSON.stringify(mockEmitted)).not.toContain("file://");
+
+    // Continuous loading display: includes comparison line and never restarts at "starting" mid-load.
+    expect(phases.some((p) => p.detail?.includes("Checking the NPU against the CPU"))).toBe(true);
+    const afterFirstLoading = phases.slice(Math.max(0, phases.findIndex((p) => p.phase === "loading")));
+    expect(afterFirstLoading.some((p) => p.phase === "starting")).toBe(false);
+
+    // Second load after check passed: 1 start ("normal"), and run record labels npu_only as "NPU".
+    const answer = await backend.generate(hello, options);
+    expect(answer.run?.computeMode).toBe("npu_only");
+    expect(answer.run?.computeLabel).toBe("NPU only (NPU 2.4 GB, CPU 0.3 GB)");
+    expect(generationMetadataFromRun(answer.run!)).toMatchObject({ computeMode: "npu_only" });
+
+    mockEmitted.length = 0;
+    engine.starts = [];
+    await backend.unload();
+    await load();
+    expect(ran()).toEqual(["npu_only"]);
+    expect(mockEmitted.filter((e) => e.event === "bigmoe_engine_start").map((e) => e.fields?.purpose)).toEqual(["normal"]);
+  });
+
+  it("returns to idle without stale comparison detail after unload or engine end, and keeps steady loading text during comparison", async () => {
+    const phases: { phase: string; loadSeconds?: number; detail?: string }[] = [];
+    const unsub = subscribeBigMoeActivity(() => phases.push(bigMoeActivity()));
+    await load();
+    // During the 80 nextWord comparison calls, activity must never flash ready between words.
+    const firstCompare = phases.findIndex((p) => p.detail?.includes("Checking the NPU"));
+    expect(firstCompare).toBeGreaterThanOrEqual(0);
+    const duringCompare = phases.slice(firstCompare, phases.length - 1);
+    expect(duringCompare.some((p) => p.phase === "ready")).toBe(false);
+
+    // After unload, activity must be idle with NO stale detail (never turned back into loading).
+    await backend.unload();
+    expect(bigMoeActivity()).toMatchObject({ phase: "idle" });
+    expect(bigMoeActivity().detail).toBeUndefined();
+    unsub();
+  });
+
+  it("uses plain human words, never raw error codes, in fallback phase detail", async () => {
+    automatic = true;
+    const phases: { phase: string; detail?: string }[] = [];
+    const unsub = subscribeBigMoeActivity(() => phases.push(bigMoeActivity()));
+    engine.nextWord = (_, compute) => compute;
+    const start = engine.start.bind(engine);
+    engine.start = async (o) => {
+      if (o.compute === "npu_reads") engine.npuLog = ["prefill-device HTP0 confirmation: 64 tokens, same result as the CPU"];
+      return start(o);
+    };
+    await load();
+    unsub();
+    const fallbackDetail = phases.find((p) => p.detail?.includes("Falling back"))?.detail;
+    expect(fallbackDetail).toBeDefined();
+    expect(fallbackDetail).not.toMatch(/npu-unavailable|engine-ended|load-failed/);
   });
 });
 

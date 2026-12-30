@@ -24,6 +24,7 @@ import {
 import { ComputeDefault } from "../ComputeModes";
 import { BackgroundMemories } from "./BackgroundMemories";
 import { CloudBackupSetting } from "./CloudBackupSetting";
+import { ShakeReportSettings } from "./ShakeReportSettings";
 import { isRouterAvailable } from "../../lib/native/router-spike";
 import {
   ROUTER_BACKENDS,
@@ -886,6 +887,7 @@ export default function SettingsScreen() {
         >
           <Text style={styles.btnPrimaryText}>{t("bug.open")}</Text>
         </TouchableOpacity>
+        <ShakeReportSettings showReset />
       </View>
 
       {/* Tool routing — developer only, and gated for one honest reason.

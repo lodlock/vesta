@@ -1,6 +1,5 @@
 // What this phone and a model file offer, read from the phone.
 
-import { LODNARB_APP_VERSION } from "../build/app-version";
 import type { FileFacts, GpuState } from "./modes";
 import type { CheckScope } from "./check";
 import { vulkanState } from "../vulkan/device";
@@ -47,6 +46,6 @@ export async function checkScope(filePath: string | null): Promise<CheckScope> {
   const { BuildInfo } = require("llama.rn") as typeof import("llama.rn");
   const { getInfoAsync } = require("expo-file-system/legacy") as typeof import("expo-file-system/legacy");
   const [info, file] = await Promise.all([getDeviceInfo(), filePath === null ? null : getInfoAsync(filePath)]);
-  return { phone: info?.soc ?? info?.model ?? null, system: info?.systemBuild ?? null, app: `${LODNARB_APP_VERSION}/${BuildInfo.number}`,
+  return { phone: info?.soc ?? info?.model ?? null, system: info?.systemBuild ?? null, app: `llama.rn/${BuildInfo.number}/${BuildInfo.commit}`,
     file: file ? `${filePath!.split("/").pop()}/${file.exists ? file.size : 0}` : "" };
 }

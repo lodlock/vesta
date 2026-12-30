@@ -125,6 +125,7 @@ export default function ChatScreen() {
   const stopRequested = useChatStore((s) => s.stopRequested);
   const modelLoaded = useChatStore((s) => s.modelLoaded);
   const modelBlocked = useChatStore((s) => s.modelBlocked);
+  const modelLoadError = useChatStore((s) => s.modelLoadError);
   const modelLoading = useChatStore((s) => s.modelLoading);
   const modelResting = useChatStore((s) => s.modelResting);
   // Also a load inside an answer: this chat's own model, or a step of the list of fallbacks.
@@ -426,7 +427,9 @@ export default function ChatScreen() {
           testID="model-banner"
         >
           <Text style={styles.bannerText}>
-            {modelResting ? t(modelResting === "cancelled" ? "chat.model.cancelled" : "chat.model.resting") : modelBlocked ?? "No model yet — tap to download one"}
+            {modelResting
+              ? t(modelResting === "cancelled" ? "chat.model.cancelled" : "chat.model.resting")
+              : modelBlocked ?? modelLoadError ?? "No model yet — tap to download one"}
           </Text>
         </TouchableOpacity>
       )}

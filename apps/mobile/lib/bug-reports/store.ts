@@ -8,7 +8,6 @@
 
 import { limit } from "../limits";
 import * as SQLite from "expo-sqlite";
-import { v4 as uuid } from "uuid";
 import { noBackupDirectory } from "../native/bug-reports";
 import { removeCredentials } from "./sanitize";
 import {
@@ -130,6 +129,9 @@ function clean(incident: Incident): Incident {
 }
 
 export function createReport(incident: Incident, status: "captured" | "draft", title: string, now = Date.now()): BugReport {
+  // Loaded only when creating a report, so reading settings never pulls in the ESM uuid package.
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const { v4: uuid } = require("uuid") as typeof import("uuid");
   const report: BugReport = {
     id: uuid(),
     source: { app: "LODNARB", component: "app", module: null },
@@ -230,6 +232,9 @@ export function noteHandedOut(ids: readonly string[], how: "copied" | "exported"
   for (const id of ids) open().runSync(`UPDATE reports SET ${column} = ? WHERE id = ?`, now, id);
 }
 
+export type ShakeSensitivity = "light" | "normal" | "strong";
+export const SHAKE_SENSITIVITIES: readonly ShakeSensitivity[] = ["light", "normal", "strong"];
+
 export interface BugReportSettings {
   /** Record failed answers and crashes as reports on this phone. */
   autoCapture: boolean;
@@ -238,18 +243,42 @@ export interface BugReportSettings {
   /** Add the diagnostic report to every report the user asks for. */
   diagnostics: boolean;
   format: OutputFormat;
+  /** Ask to start a report when the phone is shaken while LODNARB is in front. */
+  shakeToReport: boolean;
+  /** Acceleration strength needed to trigger the shake question. */
+  shakeSensitivity: ShakeSensitivity;
 }
 
-export const DEFAULT_SETTINGS: BugReportSettings = { autoCapture: true, offerAfterCrash: true, diagnostics: false, format: "markdown" };
+export const DEFAULT_SETTINGS: BugReportSettings = {
+  autoCapture: true,
+  offerAfterCrash: true,
+  diagnostics: false,
+  format: "markdown",
+  shakeToReport: true,
+  shakeSensitivity: "normal",
+};
+
+const settingsListeners = new Set<(settings: BugReportSettings) => void>();
+
+export function subscribeBugReportSettings(listener: (settings: BugReportSettings) => void): () => void {
+  settingsListeners.add(listener);
+  return () => settingsListeners.delete(listener);
+}
 
 export function getSettings(): BugReportSettings {
   const saved = getMeta<Partial<BugReportSettings>>("settings") ?? {};
   const settings = { ...DEFAULT_SETTINGS, ...saved };
-  return OUTPUT_FORMATS.includes(settings.format) ? settings : { ...settings, format: DEFAULT_SETTINGS.format };
+  const format = OUTPUT_FORMATS.includes(settings.format) ? settings.format : DEFAULT_SETTINGS.format;
+  const shakeToReport = typeof settings.shakeToReport === "boolean" ? settings.shakeToReport : DEFAULT_SETTINGS.shakeToReport;
+  const shakeSensitivity = SHAKE_SENSITIVITIES.includes(settings.shakeSensitivity)
+    ? settings.shakeSensitivity
+    : DEFAULT_SETTINGS.shakeSensitivity;
+  return { ...settings, format, shakeToReport, shakeSensitivity };
 }
 
 export function setSettings(settings: BugReportSettings): void {
   setMeta("settings", settings);
+  settingsListeners.forEach((l) => l(settings));
 }
 
 /** At the user's limit the oldest make room. */

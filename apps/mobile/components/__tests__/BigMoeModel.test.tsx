@@ -173,6 +173,25 @@ it("the card saves the choice", async () => {
   expect(await loadCompute("moe")).toBeNull();
 });
 
+it("replaces the untested note when the NPU comparison passed on this phone", async () => {
+  await saveDenseShape("moe", { layers: 36, sizeBytes: 2.4e9, architecture: "qwen3", width: 2560, fileType: 2 });
+  await mount(<BigMoeCard model={row} />);
+  expect(texts()).toContain("This model has not been tested on the NPU of a phone yet. You can use it; look at its first answers.");
+  await act(async () => tree.unmount());
+
+  await saveNpuCheck("moe", "npu_only", { verdict: "passed", agreed: 39, places: 40 });
+  await mount(<BigMoeCard model={row} />);
+  expect(texts()).not.toContain("This model has not been tested on the NPU of a phone yet. You can use it; look at its first answers.");
+  expect(texts()).toContain("Checked on this phone: the NPU agreed with the CPU.");
+  await act(async () => tree.unmount());
+
+  // A failed or accepted check must never claim it passed and keeps its own warning.
+  await saveNpuCheck("moe", "npu_only", { verdict: "failed", agreed: 10, places: 40 });
+  await mount(<BigMoeCard model={row} />);
+  expect(texts()).not.toContain("Checked on this phone: the NPU agreed with the CPU.");
+  expect(texts().join(" ")).toContain("10 of 40");
+});
+
 it("Automatic puts an ordinary model wholly on the NPU where it fits, unless the comparison failed", async () => {
   const probe = { engineFile: true, npuFile: true, cpuSupported: true, soc: "SM8850" };
   await saveDenseShape("moe", { layers: 36, sizeBytes: 2.5e9 });

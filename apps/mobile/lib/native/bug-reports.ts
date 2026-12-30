@@ -1,7 +1,7 @@
 // Bridge to LodnarbBugReportModule.kt: what a bug report needs from Android. Nothing here sends
 // anything.
 
-import { NativeModules } from "react-native";
+import { NativeEventEmitter, NativeModules } from "react-native";
 import * as FileSystem from "expo-file-system/legacy";
 
 export interface PhoneState {
@@ -63,6 +63,8 @@ interface Native {
   copySensitive(label: string, text: string): Promise<void>;
   /** Opens Android's file picker. False: closed without choosing a place. */
   saveText(fileName: string, mimeType: string, text: string): Promise<boolean>;
+  setShakeReport?(enabled: boolean, sensitivity: string): void;
+  setShakePromptOpen?(open: boolean): void;
 }
 
 const native = (): Native | undefined => NativeModules.LodnarbBugReport as Native | undefined;
@@ -92,3 +94,16 @@ export const memoryState = async (delayMs: number): Promise<MemoryState | null> 
 export const appExits = async (max: number) => (await native()?.appExits(max)) ?? null;
 export const copySensitive = (label: string, text: string) => required().copySensitive(label, text);
 export const saveText = (name: string, mime: string, text: string) => required().saveText(name, mime, text);
+export const setShakeReport = (enabled: boolean, sensitivity: string): void => {
+  native()?.setShakeReport?.(enabled, sensitivity);
+};
+export const setShakePromptOpen = (open: boolean): void => {
+  native()?.setShakePromptOpen?.(open);
+};
+export function subscribeShakeReport(listener: () => void): () => void {
+  const mod = native();
+  if (!mod?.setShakeReport) return () => {};
+  const emitter = new NativeEventEmitter(mod as never);
+  const sub = emitter.addListener("lodnarbShakeReport", listener);
+  return () => sub.remove();
+}

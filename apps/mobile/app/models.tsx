@@ -232,25 +232,49 @@ export default function ModelsScreen() {
   };
 
   const handleImport = async () => {
-    const result = await DocumentPicker.getDocumentAsync({
-      type: "*/*",
-      copyToCacheDirectory: false,
-    });
-    if (result.canceled || !result.assets?.[0]) return;
-    const asset = result.assets[0];
-    const name = asset.name ?? "";
-    if (!name.endsWith(".gguf")) {
-      Alert.alert("Invalid file", "Please select a .gguf model file.");
-      return;
+    try {
+      const result = await DocumentPicker.getDocumentAsync({
+        type: "*/*",
+        copyToCacheDirectory: false,
+      });
+      if (result.canceled || !result.assets?.[0]) return;
+      const asset = result.assets[0];
+      const name = asset.name ?? "";
+      if (!name.toLowerCase().endsWith(".gguf")) {
+        Alert.alert("Invalid file", "Please select a .gguf model file.");
+        return;
+      }
+      await importLocalModel(asset.uri, name, importChecksum.trim() || null, (original) => {
+        Alert.alert(t("models.import.originalTitle"),
+          t("models.import.originalBody", { file: original.name, size: formatBytes(original.sizeBytes) }), [
+            { text: t("models.import.originalKeep"), style: "cancel" },
+            {
+              text: t("models.import.originalDelete"),
+              style: "destructive",
+              onPress: () => {
+                void deleteOriginal(original)
+                  .then(() => {
+                    const err = useModelStore.getState().error;
+                    if (err) Alert.alert(t("models.import.originalTitle"), err);
+                  })
+                  .catch((err) => {
+                    Alert.alert(t("models.import.originalTitle"), err instanceof Error ? err.message : String(err));
+                  });
+              },
+            },
+          ]);
+      });
+      const importErr = useModelStore.getState().error;
+      if (importErr) {
+        Alert.alert("Import failed", importErr);
+      } else {
+        setImportChecksum("");
+      }
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      useModelStore.setState({ error: message });
+      Alert.alert("Import failed", message);
     }
-    await importLocalModel(asset.uri, name, importChecksum.trim() || null, (original) => {
-      Alert.alert(t("models.import.originalTitle"),
-        t("models.import.originalBody", { file: original.name, size: formatBytes(original.sizeBytes) }), [
-          { text: t("models.import.originalKeep"), style: "cancel" },
-          { text: t("models.import.originalDelete"), style: "destructive", onPress: () => void deleteOriginal(original) },
-        ]);
-    });
-    setImportChecksum("");
   };
 
   // Where LODNARB's preferred model stands against the last hub answer. One
@@ -293,27 +317,38 @@ export default function ModelsScreen() {
   // name with no hub org in it and the target the archive itself declares.
   const importLocalBundle = useCallback(async () => {
     setBundleNotice(null);
-    const result = await DocumentPicker.getDocumentAsync({
-      type: ["application/zip", "application/octet-stream", "*/*"],
-      copyToCacheDirectory: false,
-    });
-    if (result.canceled) return;
-    const asset = result.assets?.[0];
-    if (!asset) return;
-    const derived = importedBundleSpec(
-      asset.name ?? asset.uri,
-      bundleChipset.trim() || null,
-    );
-    if (!derived.ok) {
-      setBundleNotice(derived.message);
-      // Said twice on purpose: the inline notice lives in the import section,
-      // and this is reachable from the curated card further up the screen.
-      Alert.alert("Can't import that bundle", derived.message);
-      return;
+    try {
+      const result = await DocumentPicker.getDocumentAsync({
+        type: ["application/zip", "application/octet-stream", "*/*"],
+        copyToCacheDirectory: false,
+      });
+      if (result.canceled) return;
+      const asset = result.assets?.[0];
+      if (!asset) return;
+      const derived = importedBundleSpec(
+        asset.name ?? asset.uri,
+        bundleChipset.trim() || null,
+      );
+      if (!derived.ok) {
+        setBundleNotice(derived.message);
+        // Said twice on purpose: the inline notice lives in the import section,
+        // and this is reachable from the curated card further up the screen.
+        Alert.alert("Can't import that bundle", derived.message);
+        return;
+      }
+      await importNpuBundle(derived.spec, asset.uri, {
+        chipsetOverride: bundleTryAnyway,
+      });
+      const bundleErr = useModelStore.getState().error;
+      if (bundleErr) {
+        setBundleNotice(bundleErr);
+        Alert.alert("Can't import that bundle", bundleErr);
+      }
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      setBundleNotice(message);
+      Alert.alert("Can't import that bundle", message);
     }
-    await importNpuBundle(derived.spec, asset.uri, {
-      chipsetOverride: bundleTryAnyway,
-    });
   }, [bundleChipset, bundleTryAnyway, importNpuBundle]);
 
   // Share the exact Hub card list with installed-row deduplication. This is

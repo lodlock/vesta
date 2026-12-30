@@ -17,10 +17,12 @@ import type { PromptEdits } from "../orchestrator/prompt-edits";
 import { t, type StringId } from "../strings";
 import type { Message } from "../orchestrator/types";
 import { countRepeat, createReport, capturedCount, getReport, getSettings, reportForMessage, updateReport } from "./store";
+import { eventMatchesRouteArea, routeNameOf } from "./shake";
 import { categoriesOf, type Attached, type Category, type Fact, type FactSection, type Incident, type IncidentKind } from "./types";
 
 const LOG_LINES = 40;
 const OLDER_LOG_LINES = 160;
+const AREA_LOG_LINES = 10;
 const MAX_TEXT = 8_000;
 
 type Value = string | number | boolean | null | undefined;
@@ -228,14 +230,29 @@ export function phoneAt(at: number): Fact[] {
 }
 
 /** The event log up to `until`. What was said or written is never part of it. */
-export async function collectLog(until: number): Promise<{ log: string[]; olderLog: string[] }> {
-  const lines = await attempt(async () => {
+export async function collectLog(until: number, route?: string | null): Promise<{ log: string[]; olderLog: string[] }> {
+  const events = await attempt(async () => {
     const log = require("../diagnostics/event-log") as typeof import("../diagnostics/event-log");
     await log.flushEventLog();
-    return (await log.readEvents(1_000)).filter((e) => e.at <= until).map((e) => log.formatEvent({ ...e, content: null }));
+    return (await log.readEvents(1_000))
+      .filter((e) => e.at <= until)
+      .map((e) => ({ event: e, line: log.formatEvent({ ...e, content: null }) }));
   });
-  if (!lines) return { log: [t("bug.logUnavailable")], olderLog: [] };
-  return { log: lines.slice(-LOG_LINES), olderLog: lines.slice(-(LOG_LINES + OLDER_LOG_LINES), -LOG_LINES) };
+  if (!events) return { log: [t("bug.logUnavailable")], olderLog: [] };
+  const recent = events.slice(-LOG_LINES);
+  const older = events.slice(-(LOG_LINES + OLDER_LOG_LINES), -LOG_LINES);
+  const recentLines = recent.map((e) => e.line);
+  if (!route) return { log: recentLines, olderLog: older.map((e) => e.line) };
+  // Include up to AREA_LOG_LINES of older events from the screen's own area if they fell out of `recent`.
+  const earlierArea = events
+    .slice(0, Math.max(0, events.length - LOG_LINES))
+    .filter((e) => eventMatchesRouteArea(e.event, route))
+    .slice(-AREA_LOG_LINES)
+    .map((e) => e.line);
+  return {
+    log: earlierArea.length > 0 ? [...earlierArea, ...recentLines] : recentLines,
+    olderLog: older.map((e) => e.line),
+  };
 }
 
 export interface Fault {
@@ -245,20 +262,26 @@ export interface Fault {
   stack?: string | null;
   conversationId?: string | null;
   messageId?: string | null;
+  /** Route name only (closed allowlist), captured at the moment of the shake. Never params/titles/content. */
+  route?: string | null;
   /** The text on the error banner, so that its button finds this report. Not stored. */
   shown?: string;
 }
 
 async function incidentNow(fault: Fault): Promise<Incident> {
   const at = Date.now();
-  const [facts, log] = await Promise.all([collectFacts("incident"), collectLog(at)]);
+  const safeRoute = fault.route !== undefined ? routeNameOf(fault.route) : undefined;
+  const [facts, log] = await Promise.all([collectFacts("incident"), collectLog(at, safeRoute)]);
+  const screenFact: Fact[] = safeRoute !== undefined
+    ? [{ id: "app.screen", label: t("bug.fact.screen"), section: "app", when: "incident", value: safeRoute }]
+    : [];
   return {
     kind: fault.kind,
     at,
     code: limit(fault.code),
     message: limit(fault.message),
     stack: limit(fault.stack),
-    facts,
+    facts: [...screenFact, ...facts],
     ...log,
     conversationId: fault.conversationId ?? null,
     messageId: fault.messageId ?? null,

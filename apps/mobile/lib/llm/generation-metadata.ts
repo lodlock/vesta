@@ -134,6 +134,11 @@ export interface GenerationMetadata {
   backendLabel: string;
   /** "CPU", "Hexagon HTP / NPU", "Hexagon HTP + CPU (hybrid)". */
   computeLabel: string;
+  /** Coarse mode that really ran (BigMoE: "npu_only" | "npu_layers" | "npu_reads" | "cpu_only"). */
+  computeMode?: "npu_only" | "npu_layers" | "npu_reads" | "cpu_only";
+  /** When the mode that ran differed from the chosen mode, what was chosen and why it changed. */
+  wantedCompute?: string;
+  computeChangeReason?: string;
   /** "GGUF Q4_K_M", "w4a16 context bundle". */
   artifactLabel?: string;
   soc?: string;
@@ -295,6 +300,9 @@ export function generationMetadataFromRun(
   // makes "survives a reload unchanged" testable.
   if (run.modelId !== undefined) meta.modelId = run.modelId;
   if (run.modelName) meta.modelName = run.modelName;
+  if (run.computeMode !== undefined) meta.computeMode = run.computeMode;
+  if (run.wantedCompute !== undefined) meta.wantedCompute = run.wantedCompute;
+  if (run.computeChangeReason !== undefined) meta.computeChangeReason = run.computeChangeReason;
   if (run.artifactLabel) meta.artifactLabel = run.artifactLabel;
   if (run.soc !== undefined) meta.soc = run.soc;
   if (run.runtimeVersion !== undefined) meta.runtimeVersion = run.runtimeVersion;
@@ -475,8 +483,14 @@ export function shortComputeLabel(meta: GenerationMetadata): string {
     // HTP" and "QAIRT on the NPU" are different claims worth telling apart.
     case "geniex_llama_cpp":
       return SHORT_GENIEX_COMPUTE[meta.computeLabel] ?? "GenieX";
-    // Read from the answer's own figures: the NPU may have read this prompt or not.
+    // Read from the mode that really ran, not from whether CPU weights appear in the long label.
     case "bigmoe":
+      if (meta.computeMode === "npu_only") return "NPU";
+      if (meta.computeMode === "cpu_only") return "CPU";
+      if (meta.computeMode === "npu_layers") return "NPU+CPU";
+      if (meta.computeMode === "npu_reads") return meta.computeLabel.startsWith("NPU") ? "NPU+CPU" : "CPU";
+      // Already saved answers written before computeMode was stored:
+      if (meta.computeLabel.startsWith("NPU only")) return "NPU";
       if (!meta.computeLabel.startsWith("NPU")) return "CPU";
       return meta.computeLabel.includes("CPU") ? "NPU+CPU" : "NPU";
     case "chatgpt_plan":
@@ -701,6 +715,28 @@ export function uncheckedNotice(meta: GenerationMetadata): string | null {
   return meta.computeLabel.endsWith(t("compute.notChecked")) ? t("compute.unchecked.answer") : null;
 }
 
+function displayComputeName(mode: string): string {
+  const layers = /^npu_layers:([1-9]\d?)$/.exec(mode);
+  if (layers) return t("bigmoe.compute.npuLayers", { layers: Number(layers[1]) });
+  switch (mode) {
+    case "npu_only": return t("bigmoe.compute.npuOnly");
+    case "npu_layers": return t("compute.mode.npuCpu");
+    case "npu_reads": return t("bigmoe.compute.npuReads");
+    case "cpu_only": return t("bigmoe.compute.cpuOnly");
+    default: return mode;
+  }
+}
+
+/** Shown when the mode that ran is not the one chosen, with the reason. */
+export function computeChangeNotice(meta: GenerationMetadata): string | null {
+  if (!meta.wantedCompute) return null;
+  const wanted = displayComputeName(meta.wantedCompute);
+  const ran = meta.computeMode ? displayComputeName(meta.computeMode) : shortComputeLabel(meta);
+  return meta.computeChangeReason
+    ? t("metadata.computeChangedReason", { wanted, ran, reason: meta.computeChangeReason })
+    : t("metadata.computeChanged", { wanted, ran });
+}
+
 /** The CPU is the last step and the slow one, so a fallback to it is always named. */
 function onlyCpu(meta: GenerationMetadata): string {
   return (meta.backend === "llama_cpp" || meta.backend === "geniex_llama_cpp") && shortComputeLabel(meta).endsWith("CPU") &&
@@ -739,6 +775,10 @@ export function generationMetadataRows(meta: GenerationMetadata): MetadataRow[] 
   push("Model id", meta.modelId);
   push("Backend", meta.backendLabel);
   push("Compute", meta.computeLabel);
+  if (meta.wantedCompute) {
+    push(t("metadata.row.wantedCompute"), displayComputeName(meta.wantedCompute));
+    push(t("metadata.row.computeChangeReason"), meta.computeChangeReason);
+  }
   push("Artifact", meta.artifactLabel);
   push("SoC", meta.soc);
   push("Runtime", meta.runtimeVersion);

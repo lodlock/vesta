@@ -5,6 +5,7 @@ import { useCallback, useState } from "react";
 import { Alert, FlatList, Switch, Text, TouchableOpacity, View } from "react-native";
 import { useFocusEffect, useRouter } from "expo-router";
 import { BugButton, bug, reasonOf } from "../components/BugReportParts";
+import { ShakeReportSettings } from "../components/settings/ShakeReportSettings";
 import { reportNow } from "../lib/bug-reports/capture";
 import { collectHardwareReport } from "../lib/compute/hardware-report";
 import { copySensitive } from "../lib/native/bug-reports";
@@ -129,6 +130,7 @@ export default function BugReportsScreen() {
             onPress={() => change({ ...settings, format })} testID={`bug-option-${format}`} />
         ))}
       </View>
+      <ShakeReportSettings />
       <BugButton label={t("bug.options.reset")} onPress={() => change(DEFAULT_SETTINGS)} testID="bug-options-reset" />
     </View>
   );
