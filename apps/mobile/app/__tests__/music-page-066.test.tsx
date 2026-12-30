@@ -27,7 +27,7 @@ jest.mock("../../lib/storage/database", () => ({
   })),
 }));
 
-const emittedEvents: Array<Record<string, unknown>> = [];
+const emittedEvents: Record<string, unknown>[] = [];
 jest.mock("../../lib/diagnostics/event-log", () => {
   const actual = jest.requireActual("../../lib/diagnostics/event-log");
   return {
@@ -38,11 +38,11 @@ jest.mock("../../lib/diagnostics/event-log", () => {
   };
 });
 
-const dispatchedCalls: Array<{
+const dispatchedCalls: {
   actionId: string;
   sourceNodeId: string;
   diagnosticCodes: string[];
-}> = [];
+}[] = [];
 jest.mock("@postcog/core", () => {
   const actual = jest.requireActual("@postcog/core");
   return {
@@ -70,7 +70,7 @@ import {
   FakeMusicSharer,
 } from "../../lib/music/audio-and-share";
 import { FakeChatEngineSuspender } from "../../lib/music/chat-suspender";
-import type { MusicEngine, MusicModelState } from "../../lib/music/engine";
+import type { MusicModelState } from "../../lib/music/engine";
 import { FakeMusicEngine } from "../../lib/music/fake-engine";
 import { InMemoryMusicSongStore } from "../../lib/music/songs";
 import { InMemoryMusicSongTextStore } from "../../lib/music/song-texts";

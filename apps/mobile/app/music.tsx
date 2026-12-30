@@ -1,7 +1,7 @@
 // Official Music add-on page, rendered through PTE with LODNARB's theme.
 // Hidden in navigation until enabled in Settings; shows a disabled notice if opened directly.
 
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Alert,
   Modal,
@@ -108,8 +108,9 @@ export default function MusicScreen() {
     setRenameText(song.title);
   }, []);
 
-  const activeScreenIdRef = useRef(activeScreenId);
-  activeScreenIdRef.current = activeScreenId;
+  const selectScreen = useCallback((id: string) => {
+    setActiveScreenId(id);
+  }, []);
 
   const handlers = useMemo<Record<string, ActionHandler>>(
     () => ({
@@ -118,7 +119,7 @@ export default function MusicScreen() {
       "music.settings.restore": () => useMusicAddonStore.getState().restoreDefaults(),
       "music.models.import": () => useMusicAddonStore.getState().importModel(),
       "music.models.open": () => {
-        setActiveScreenId(MUSIC_SCREEN_MODELS);
+        selectScreen(MUSIC_SCREEN_MODELS);
       },
       "music.models.cancelTransfer": () => useMusicAddonStore.getState().cancelModelTransfer(),
       "music.models.download": ({ staticParams }) => {
@@ -163,7 +164,7 @@ export default function MusicScreen() {
         const song = useMusicAddonStore.getState().songs.find((s) => s.id === songId);
         if (song) {
           return useMusicAddonStore.getState().openSongAgain(song).then(() => {
-            setActiveScreenId(MUSIC_SCREEN_COMPOSE);
+            selectScreen(MUSIC_SCREEN_COMPOSE);
           });
         }
       },
@@ -185,7 +186,7 @@ export default function MusicScreen() {
       },
       "music.texts.deleteAll": () => useMusicAddonStore.getState().deleteAllSongTexts(),
     }),
-    [],
+    [selectScreen],
   );
 
   const hostGuard = useMemo(() => createDispatchGuard(), []);
@@ -202,7 +203,7 @@ export default function MusicScreen() {
           const confirmed = await confirmWithAlert({
             actionId: req.actionId,
             sourceNodeId: req.guardKey,
-            screenId: activeScreenIdRef.current,
+            screenId: activeScreenId,
             title: req.confirmationRequired.title,
             message: req.confirmationRequired.message,
             titleKey: req.confirmationRequired.titleKey,
@@ -216,7 +217,7 @@ export default function MusicScreen() {
           actionId: req.actionId,
           uiId: MUSIC_UI_TEMPLATE.id,
           sourceNodeId: req.guardKey,
-          screenId: activeScreenIdRef.current,
+          screenId: activeScreenId,
           profileId: "default",
           mode: "hosted",
           staticParams: req.staticParams ?? {},
@@ -226,7 +227,7 @@ export default function MusicScreen() {
         hostGuard.release(req.guardKey);
       }
     },
-    [handlers, hostGuard],
+    [activeScreenId, handlers, hostGuard],
   );
 
   const componentRegistry = useMemo(() => {
@@ -241,10 +242,9 @@ export default function MusicScreen() {
     // Structural PTE diagnostics only: never state values, messages, style, lyrics, or ABC.
     if (problems.length === 0) return;
     const notice = t("music.error.actionRefused");
-    const screen = activeScreenIdRef.current;
-    if (screen === MUSIC_SCREEN_MODELS) {
+    if (activeScreenId === MUSIC_SCREEN_MODELS) {
       useMusicAddonStore.setState({ modelsStatusText: notice });
-    } else if (screen === MUSIC_SCREEN_SONGS) {
+    } else if (activeScreenId === MUSIC_SCREEN_SONGS) {
       useMusicAddonStore.setState({ songsStatusText: notice });
     } else {
       useMusicAddonStore.setState({ statusText: notice, statusTone: "warning" });
@@ -267,7 +267,7 @@ export default function MusicScreen() {
     } catch {
       // Diagnostic logging must never break music flows.
     }
-  }, []);
+  }, [activeScreenId]);
 
   const controlledState = useMemo<AppStateMap>(
     () => ({
@@ -360,7 +360,7 @@ export default function MusicScreen() {
           return (
             <Pressable
               key={tab.id}
-              onPress={() => setActiveScreenId(tab.id)}
+              onPress={() => selectScreen(tab.id)}
               accessibilityRole="tab"
               accessibilityState={{ selected }}
               testID={`music-tab-${tab.id}`}
@@ -384,7 +384,7 @@ export default function MusicScreen() {
         hostState={hostState}
         externalFieldErrors={fieldErrors}
         activeScreenId={activeScreenId}
-        onSelectScreen={setActiveScreenId}
+        onSelectScreen={selectScreen}
         componentRegistry={componentRegistry}
         localization={MUSIC_LOCALIZATION}
         confirm={confirmWithAlert}

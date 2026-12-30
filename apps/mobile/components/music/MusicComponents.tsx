@@ -64,7 +64,7 @@ function ActionButton(props: {
 export function createMusicModelsComponent(
   dispatchHostAction: MusicHostActionDispatcher,
 ): React.FC<PteComponentProps> {
-  return ({ theme }) => {
+  const MusicModelsView: React.FC<PteComponentProps> = ({ theme }) => {
     const models = useMusicAddonStore((s) => s.models.models);
     const c = theme.colors;
 
@@ -183,12 +183,13 @@ export function createMusicModelsComponent(
       </View>
     );
   };
+  return MusicModelsView;
 }
 
 export function createMusicPlayerComponent(
   dispatchHostAction: MusicHostActionDispatcher,
 ): React.FC<PteComponentProps> {
-  return ({ theme }) => {
+  const MusicPlayerView: React.FC<PteComponentProps> = ({ theme }) => {
     const playback = useMusicAddonStore((s) => s.playback);
     const songs = useMusicAddonStore((s) => s.songs);
     const isFakePlayer = useMusicAddonStore((s) => s.isFakePlayer);
@@ -284,13 +285,14 @@ export function createMusicPlayerComponent(
       </View>
     );
   };
+  return MusicPlayerView;
 }
 
 export function createMusicSongsComponent(
   dispatchHostAction: MusicHostActionDispatcher,
   onRequestRename: (song: MusicSongRecord) => void,
 ): React.FC<PteComponentProps> {
-  return ({ theme }) => {
+  const MusicSongsView: React.FC<PteComponentProps> = ({ theme }) => {
     const songs = useMusicAddonStore((s) => s.songs);
     const c = theme.colors;
 
@@ -409,6 +411,7 @@ export function createMusicSongsComponent(
       </View>
     );
   };
+  return MusicSongsView;
 }
 
 const styles = StyleSheet.create({
