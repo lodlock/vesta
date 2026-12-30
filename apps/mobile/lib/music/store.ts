@@ -31,11 +31,10 @@ import { createDefaultMusicEngine } from "./native-engine";
 import {
   allowMusicRecoveryRetry,
   clearActiveSongMarker,
-  loadActiveSongMarker,
   maybeRestoreSavedChatBeforeLoad,
   resetMusicRecoveryForTests,
   saveActiveSongMarker,
-  trackMusicRecovery,
+  type MusicRecoveryOutcome,
 } from "./recovery";
 import type { EngineClaim } from "../llm/engine-owner";
 import { noopMusicLogger, sanitizeMusicMessage, type MusicLogger } from "./privacy";
@@ -140,7 +139,6 @@ let unsubEngine: (() => void) | null = null;
 let unsubModels: (() => void) | null = null;
 let unsubPlayer: (() => void) | null = null;
 let hydratePromise: Promise<void> | null = null;
-let recoveryAttempted = false;
 
 interface PendingTransfer {
   kind: "download" | "verify" | "import";
@@ -456,6 +454,7 @@ export function runMusicRecoveryBeforeChatLoad(params: {
   resolveWantedCompute?: (modelId: string) => Promise<string | null>;
   isAlreadyLoaded?: () => boolean;
   claim?: EngineClaim;
+  onOutcome?: (outcome: MusicRecoveryOutcome) => void;
 }): Promise<boolean> {
   const isAlreadyLoaded =
     params.isAlreadyLoaded ??
@@ -471,6 +470,7 @@ export function runMusicRecoveryBeforeChatLoad(params: {
     resolveWantedCompute: params.resolveWantedCompute,
     isAlreadyLoaded,
     claim: params.claim,
+    onOutcome: params.onOutcome,
     restore: (token, claim) => deps.suspender.restore(token, claim ? { claim } : undefined),
     cleanupKilledJob: async (jobId, beforeDirs) => {
       if (!Array.isArray(beforeDirs)) return false;
@@ -502,7 +502,6 @@ export function resetMusicDependenciesForTests(): void {
   unsubModels = null;
   unsubPlayer = null;
   hydratePromise = null;
-  recoveryAttempted = false;
   pendingTransfer = null;
   resetMusicRecoveryForTests();
   useMusicAddonStore.setState({
@@ -568,60 +567,43 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
           : t("music.status.modelsMissing");
       let statusTone: MusicStatusTone = !available ? "warning" : ready ? "idle" : "warning";
 
-      // Recovery: at most once per process, and never while a song job is active in this runtime.
-      if (!recoveryAttempted && !controller.currentJobId && !get().isRunning) {
-        recoveryAttempted = true;
-        const recoveryWork = (async () => {
-          const marker = await loadActiveSongMarker().catch(() => null);
-          if (!marker) return;
-          // Clean up job files/checkpoints/texts ONLY for an interrupted (`running`) song whose
-          // before-start folder list was recorded. NEVER delete for a `finished` marker!
-          if (marker.stage !== "finished" && Array.isArray(marker.outputDirsBeforeStart)) {
-            const savedAudioPaths = songs.map((s) => s.filePath);
-            await deps.engine
-              .cleanupCancelledJob?.(marker.jobId, {
-                beforeDirs: marker.outputDirsBeforeStart,
-                savedAudioPaths,
-              })
-              .catch(() => false);
-          }
-          // If a model is already resident, drop the stale marker without unloading/replacing it.
-          let alreadyLoaded = false;
-          try {
-            alreadyLoaded = (require("../llm/llm-engine") as typeof import("../llm/llm-engine")).isLoaded();
-          } catch {
-            alreadyLoaded = false;
-          }
-          if (alreadyLoaded) {
-            await clearActiveSongMarker().catch(() => undefined);
-            return;
-          }
-          if (marker.suspendToken) {
+      // Unified boot recovery: shares the single recovery flag/promise with loadSelectedModel().
+      if (!controller.currentJobId && !get().isRunning) {
+        let activeModelId: string | null = null;
+        try {
+          const reg = require("../models/model-registry") as typeof import("../models/model-registry");
+          activeModelId = (await reg.getActiveModel().catch(() => null))?.id ?? null;
+        } catch {
+          activeModelId = null;
+        }
+        await runMusicRecoveryBeforeChatLoad({
+          wantedModelId: activeModelId,
+          resolveWantedCompute: async (modelId) => {
             try {
-              await deps.suspender.restore(marker.suspendToken);
-              await clearActiveSongMarker().catch(() => undefined);
+              const { probeBigMoe } = require("../bigmoe/engine") as typeof import("../bigmoe/engine");
+              const { currentCompute } = require("../bigmoe/settings") as typeof import("../bigmoe/settings");
+              const probe = await probeBigMoe().catch(() => null);
+              return (await currentCompute(modelId, probe))?.compute ?? null;
+            } catch {
+              return null;
+            }
+          },
+          onOutcome: (outcome) => {
+            if (outcome === "restored") {
               statusText = t("music.status.appEndedRestored");
               statusTone = "warning";
-            } catch (err) {
-              if (err instanceof ChatRestoreError && err.kind === "no_room") {
-                // Keep the marker so the next load retries with --state-keep.
-                recoveryAttempted = false;
-                allowMusicRecoveryRetry();
-                statusText = t("music.status.appEndedNoRoom");
-              } else {
-                await clearActiveSongMarker().catch(() => undefined);
-                statusText = t("music.status.appEndedFallback");
-              }
+            } else if (outcome === "no_room") {
+              statusText = t("music.status.appEndedNoRoom");
+              statusTone = "warning";
+            } else if (outcome === "fallback") {
+              statusText = t("music.status.appEndedFallback");
+              statusTone = "warning";
+            } else if (outcome === "no_chat") {
+              statusText = t("music.status.appEndedNoChat");
               statusTone = "warning";
             }
-          } else {
-            await clearActiveSongMarker().catch(() => undefined);
-            statusText = t("music.status.appEndedNoChat");
-            statusTone = "warning";
-          }
-        })();
-        trackMusicRecovery(recoveryWork);
-        await recoveryWork;
+          },
+        });
       }
 
       set({
@@ -751,7 +733,6 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
 
     const outcome = await controller.run(config.settings, draft);
     if (outcome.kind !== "suspend_failed" && outcome.kind !== "suspend_cancelled" && outcome.kind !== "busy" && outcome.kind !== "validation_failed" && outcome.restoreErrorKind === "no_room") {
-      recoveryAttempted = false;
       allowMusicRecoveryRetry();
     }
 

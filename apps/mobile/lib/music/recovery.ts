@@ -3,7 +3,7 @@
 
 import { getConfig, setConfig } from "../storage/database";
 import type { EngineClaim } from "../llm/engine-owner";
-import type { ChatSuspendToken } from "./chat-suspender";
+import { ChatRestoreError, type ChatSuspendToken } from "./chat-suspender";
 
 export const MUSIC_ACTIVE_SONG_KEY = "music_active_song";
 
@@ -85,21 +85,24 @@ export async function ensureMusicRecoveryBeforeModelLoad(
     await active.catch(() => undefined);
     return;
   }
-  bootRecoveryChecked = true;
-  let tracked!: Promise<void>;
-  tracked = runRecovery()
-    .catch(() => undefined)
-    .finally(() => {
-      if (bootRecoveryPromise === tracked) bootRecoveryPromise = null;
-    });
-  bootRecoveryPromise = tracked;
-  await tracked;
+  // Let runRecovery() (which calls maybeRestoreSavedChatBeforeLoad) own bootRecoveryChecked
+  // and bootRecoveryPromise so concurrent callers never self-await or double-restore.
+  await runRecovery().catch(() => undefined);
 }
 
 /** Allows the next chat model load to retry restoring a saved chat left on disk after `no_room`. */
 export function allowMusicRecoveryRetry(): void {
   bootRecoveryChecked = false;
 }
+
+export type MusicRecoveryOutcome =
+  | "none"
+  | "already_loaded"
+  | "no_chat"
+  | "mismatch"
+  | "restored"
+  | "no_room"
+  | "fallback";
 
 export interface RestoreBeforeLoadParams {
   /** The model id about to be loaded (null when unknown). */
@@ -114,6 +117,8 @@ export interface RestoreBeforeLoadParams {
   restore: (token: ChatSuspendToken, claim?: EngineClaim) => Promise<void>;
   /** Optional cleanup hook to remove the killed song's job/text files on recovery. */
   cleanupKilledJob?: (jobId: string, beforeDirs: string[] | null) => Promise<unknown>;
+  /** Optional callback receiving the terminal outcome of this recovery attempt. */
+  onOutcome?: (outcome: MusicRecoveryOutcome) => void;
 }
 
 /**
@@ -132,18 +137,21 @@ export async function maybeRestoreSavedChatBeforeLoad(
   const existing = currentBootRecoveryPromise();
   if (existing) {
     await existing.catch(() => undefined);
+    // Do not run a second concurrent recovery after awaiting the in-flight one.
+    return false;
   }
-  if (bootRecoveryChecked && !existing) {
-    // Still check quickly only if a retry might be pending; `allowMusicRecoveryRetry` clears `bootRecoveryChecked`.
+  if (bootRecoveryChecked) {
     return false;
   }
 
   let restored = false;
+  let outcome: MusicRecoveryOutcome = "none";
   let tracked!: Promise<void>;
   const work = (async () => {
     const marker = await loadActiveSongMarker().catch(() => null);
     if (!marker) {
       bootRecoveryChecked = true;
+      outcome = "none";
       return;
     }
 
@@ -157,6 +165,7 @@ export async function maybeRestoreSavedChatBeforeLoad(
     if (params.isAlreadyLoaded()) {
       await clearActiveSongMarker().catch(() => undefined);
       bootRecoveryChecked = true;
+      outcome = "already_loaded";
       return;
     }
 
@@ -165,6 +174,7 @@ export async function maybeRestoreSavedChatBeforeLoad(
     if (!token || !saved) {
       await clearActiveSongMarker().catch(() => undefined);
       bootRecoveryChecked = true;
+      outcome = "no_chat";
       return;
     }
 
@@ -172,6 +182,7 @@ export async function maybeRestoreSavedChatBeforeLoad(
     if (!params.wantedModelId || params.wantedModelId !== saved.model.id) {
       await clearActiveSongMarker().catch(() => undefined);
       bootRecoveryChecked = true;
+      outcome = "mismatch";
       return;
     }
     if (params.resolveWantedCompute) {
@@ -179,20 +190,33 @@ export async function maybeRestoreSavedChatBeforeLoad(
       if (wantedCompute !== null && wantedCompute !== saved.compute) {
         await clearActiveSongMarker().catch(() => undefined);
         bootRecoveryChecked = true;
+        outcome = "mismatch";
         return;
       }
     }
 
-    // Clear after the attempt regardless of outcome: if restore fails for any reason,
-    // the caller proceeds immediately to the normal load (which would overwrite/delete the file anyway).
+    // Keep the marker on `no_room` so the next load retries with `--state-keep`;
+    // clear on every other outcome.
+    let keepMarker = false;
     try {
       await params.restore(token, params.claim);
       restored = true;
-    } catch {
+      outcome = "restored";
+    } catch (err) {
       restored = false;
+      if (err instanceof ChatRestoreError && err.kind === "no_room") {
+        keepMarker = true;
+        outcome = "no_room";
+      } else {
+        outcome = "fallback";
+      }
     } finally {
-      await clearActiveSongMarker().catch(() => undefined);
-      bootRecoveryChecked = true;
+      if (keepMarker) {
+        allowMusicRecoveryRetry();
+      } else {
+        await clearActiveSongMarker().catch(() => undefined);
+        bootRecoveryChecked = true;
+      }
     }
   })();
 
@@ -201,6 +225,7 @@ export async function maybeRestoreSavedChatBeforeLoad(
   });
   bootRecoveryPromise = tracked;
   await tracked;
+  params.onOutcome?.(outcome);
   return restored;
 }
 
