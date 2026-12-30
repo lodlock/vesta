@@ -5110,13 +5110,30 @@ row; it now asks the engine.
   The nine lines are gone, the protection is the same. Lint now runs on a PC first (RELEASING.md, "Lint on a PC").
 
 ### 174. The Music page of 0.4.1.18273 could not be used
-**Status:** Fixed in code and tested on a PC; not tried on a phone.
+**Status:** Fixed; the buttons, fields and downloads worked on a phone in 0.4.1.18841 (2026-12-30).
 
 - No button had an effect: PTE's dispatcher refuses an action from a control that the template does not declare,
   and the page threw the refusal away. The components now call the host's handlers directly, and a refusal is shown.
 - The style, lyrics and score fields were marked sensitive and masked like passwords.
 - The page's tests had used a stand-in for the dispatcher. They now press the real buttons through the real one
   (`app/__tests__/music-page-066.test.tsx`).
+
+### 175. The music engine of 0.4.1.18841 ended at the start of every song
+**Status:** Fixed in code; the shrunk code has the method. No song made on a phone yet.
+
+- The page said that the engine process ended without a result, half a second after "Make song". Android's log:
+  `JNI DETECTED ERROR IN APPLICATION: mid == null in call to CallVoidMethodV`, from `StderrCapture::run`.
+- `yue2_engine_jni.cpp` finds `LineListener.onLine` by its name and does not check the result. No Kotlin code calls the
+  method, so R8 removed it. The AAR's own rule keeps only classes with native methods.
+- Two rules in `app.json` keep the method in the interface and in the classes behind it. `public-apk-gate.js` reads the
+  finished app's code and refuses one without it; it refuses 18841. The engine's own rule and check belong to YuE2-Android.
+
+### 176. Small display faults on the Music page and the live figures
+**Status:** Open, seen in 0.4.1.18841.
+
+- The disabled "Download" buttons are blank: white text on white.
+- The "Open Models" button and the Seed field with its hint reach past the right edge of their cards.
+- The tab of the parked live figures is a blank white strip.
 
 ## Existing parked issues
 

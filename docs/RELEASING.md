@@ -462,7 +462,8 @@ cannot run. Nothing is deleted, and it works again in a `full` build.
 **The gate.** `plugins/public-apk-gate.js` reads the finished APK and refuses it
 if it finds such a file by name, by processor type, by marks inside libraries, or
 by classes in the code, or if the CPU or GPU libraries are missing. It opens
-nested archives. `build-release.ps1 -Profile public` and both workflows run it;
+nested archives. With music it also looks for the one Java method that the music
+engine calls by name (`CALLBACK`): R8 had removed it from 0.4.1.18841 (BUGS #175). `build-release.ps1 -Profile public` and both workflows run it;
 by hand:
 
 ```bash

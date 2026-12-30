@@ -8,16 +8,15 @@ changes it. Details belong in the document of the subsystem, faults in [BUGS.md]
 ## Where things stand
 
 - **Branch:** `trip-build` has everything. `main` is still the state of the original project.
-- **Last app:** 0.4.1.18273, the first one signed on GitHub (prerelease `apk-18273`, 30 December), from commit
-  `3db1ed6`, profile `public`, official key, with music. SHA-256
-  `db39df5f61aa04d3e688af2f9006bd94668d4676c30c06ab970e721305d187a4`. On a phone: installed over 14054, the chats were
-  kept, a small and a large model answered; **music could not be used** (buttons without effect, masked fields), and
-  a 4B model on the NPU went through loading several times.
-  The app before it is 0.4.1.14054, commit `120f7f5`; then 0.4.1.13094, commit `8233287`.
+- **Last app:** 0.4.1.18841, signed on GitHub (prerelease `apk-18841`, 30 December), from commit `cd36eb2`, profile
+  `public`, official key, with music. SHA-256 `b28eb9efc85e58772b14c25f902b26411de55e8a811c24e2f7456c96d8daa04d`.
+  On a phone: the Music page and both downloads work, a 4B model answers on the NPU and is not checked again at the second
+  load; **no song can be made** (BUGS #175). The app before it is 0.4.1.18273, commit `3db1ed6`; then 0.4.1.14054,
+  commit `120f7f5`.
 - **Stored data:** version 26 (adds the `music_songs` table, metadata and byte counts only),
   25 in 14054, 24 in 13094 (`lib/storage/database.ts`). Going back is covered in
   RELEASING.md, "Going back to an older version".
-- **Official Music add-on:** in the app since 0.4.1.18273, usable only from the next one on. Hidden until enabled in Settings or Discover. Drawn with
+- **Official Music add-on:** in the app since 0.4.1.18273, its page usable since 0.4.1.18841. Hidden until enabled in Settings or Discover. Drawn with
   vendored PTE (`d4c894016d9a`, verified in `lib/music/__tests__/pte-vendor.test.ts`) and LODNARB colours.
   The engine is YuE2 (RELEASING.md, "Music engine"); GitHub makes exactly the pinned file. No song has been made inside
   LODNARB on a phone.
@@ -27,15 +26,11 @@ changes it. Details belong in the document of the subsystem, faults in [BUGS.md]
   A test build without the key and with music passed on 30 December (`3db1ed6`, 27 minutes for the app), and the first signed app the same day (29 minutes).
 - **Off on purpose:** the Vulkan engine (variable `VULKAN_ENGINE`), GenieX and QNN (not in a public app).
 
-## What the next app adds to 0.4.1.18273
+## What the next app adds to 0.4.1.18841
 
-- A Music page that works: buttons, readable fields, downloads one at a time, and a message for every refusal.
-  Tested with the real PTE dispatcher on a PC; no song has been made on a phone yet.
-- Shake the phone to start a bug report. It asks first, and can be switched off.
-- The live figures can be put away as a tab at the screen edge.
-- The check of the NPU against the CPU runs once per model and engine, no longer once per app version.
-- The label of an answer says what really ran, and why when that differs from the chosen mode.
-- Errors are shown on the banner in the chat and when a model is imported.
+- The music engine starts: R8 no longer removes a method it needs, and the public gate checks for it.
+- Settings, Models, History, Memories, Documents, the MCP server and other screens say when loading or saving failed.
+  Before, some showed an empty page or a setting that had not been saved.
 
 **Exists, but not in it:**
 
@@ -48,8 +43,8 @@ changes it. Details belong in the document of the subsystem, faults in [BUGS.md]
 
 ## Next steps, in this order
 
-1. The next signed app from *Public APK*, then its Music page on a phone: every button, both downloads, one song,
-   and the chat model's return.
+1. The next signed app from *Public APK*, then on a phone: one song to its end, playing it, the chat model's return,
+   and a cancelled song.
 2. Faults that the owner reports from the phone. They come before everything else.
 3. The phone checks below, by the owner. Write each result into BUGS.md or the subsystem's document.
 4. Then new work: `DEVELOPMENT_INDEX.md`, and the "Open" table in [LIMITS.md](LIMITS.md).

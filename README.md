@@ -43,12 +43,15 @@ copyright are preserved unchanged. See [Upstream and attribution](#upstream-and-
 
 What this fork has built on top, at a high level:
 
-- **Qualcomm GenieX / QAIRT NPU backend** — an opt-in second inference lane that
-  runs AI Hub context bundles on the Hexagon NPU, with its own model download,
-  bundle validation and chipset compatibility guard. Off by default, and a
-  default build contains no Qualcomm code at all.
-- **A third lane, GenieX llama.cpp**, for GGUF models the GenieX model manager
-  owns, alongside the ordinary **llama.cpp CPU** path that works everywhere.
+- **NPU inference without Qualcomm code** — the published app runs GGUF models on
+  the Hexagon NPU with [Bestagon](https://github.com/lodlock/Bestagon), an engine
+  built from public sources, alongside the ordinary **llama.cpp** path that works
+  everywhere.
+- **Songs made on the phone** — an optional Music page with the
+  [YuE2](https://github.com/lodlock/YuE2-Android) engine, hidden until it is switched on.
+- **An optional Qualcomm GenieX / QAIRT adapter** for private builds only: AI Hub
+  context bundles, and GGUF models the GenieX model manager owns. It is off by
+  default, and the published app contains no Qualcomm code at all.
 - **Deterministic spoken scheduling** — timers, alarms, reminders and calendar
   events parsed from what was actually said, without a model in the loop, so a
   scheduling command cannot be hallucinated or mis-rounded.
@@ -113,11 +116,11 @@ Automation is the bonus, not the whole point.
 
 | | |
 |---|---|
-| 🧠 **On-device LLM** | Any GGUF model on llama.cpp, or an AI Hub context bundle on the Qualcomm NPU in a build made for it. No cloud, no API calls. |
+| 🧠 **On-device LLM** | Any GGUF model on llama.cpp, on the processor, on supported Adreno graphics chips, or on the Hexagon NPU with the Bestagon engine. No cloud, no API calls. |
 | ⏱️ **Deterministic scheduling** | Timers, alarms, reminders and events parsed from what you actually said — fillers, stammers and mid-sentence corrections included ("set a uh set a five five minute timer", "alarm for eight… no, eight thirty tomorrow"). No model in the loop, and it asks rather than guessing when a command is ambiguous. |
 | ⏰ **System actions** | Alarms, calendar events and read, reminders, timers, navigation, calls, SMS, and contacts search via native Android intents — with a confirmation step before any destructive action. |
 | 📥 **Model management** | A curated RAM-aware catalog, resumable downloads, any HuggingFace GGUF repo, local `.gguf` import, integrity verification, and explicit load/unload of the runtime. |
-| ⚡ **Qualcomm NPU (opt-in)** | GenieX / QAIRT on Hexagon, with a chipset compatibility guard, on-device hub listing and manual bundle import. See [docs/NPU-BACKEND.md](docs/NPU-BACKEND.md). |
+| ⚡ **NPU** | GGUF models on Hexagon with the Bestagon engine, in the published app. See [docs/BIGMOE-BACKEND.md](docs/BIGMOE-BACKEND.md). Private builds can add Qualcomm's GenieX / QAIRT: [docs/NPU-BACKEND.md](docs/NPU-BACKEND.md). |
 | 💬 **Real conversation** | A genuine chat assistant, not just a command parser. |
 | 📄 **Document RAG** | Import a PDF, Word, text, or Markdown file and ask questions answered from its contents — on-device embeddings, fully offline. |
 | 🪪 **Local memory** | Personal facts are extracted and stored locally, then injected into future prompts for continuity. |
@@ -252,6 +255,10 @@ works with some quants (`Q4_0` is the best choice); on CPU-bound SoCs (e.g. Pixe
 
 ## Android builds
 
+The app that GitHub publishes is a third kind, the profile `public`: Bestagon for the
+NPU, the router, music, and no Qualcomm code ([docs/RELEASING.md](docs/RELEASING.md)).
+This section is about building it yourself without that profile.
+
 There are two kinds of Android build, and **which one you get is decided at
 `expo prebuild` time by environment variables** — not by a Gradle flag, and not
 by anything you can change afterwards. Prebuild is what writes the native
@@ -267,9 +274,9 @@ directory has no Qualcomm bridge in it and no later Gradle command can add one.
 > [!IMPORTANT]
 > **Omitting `LODNARB_ENABLE_NPU` produces a build with no Qualcomm native bridge
 > at all.** That is the default and it is a working build — it reports the NPU
-> unavailable and runs every model on llama.cpp. But it will never run an NPU
-> model, and the Diagnostics screen will say the runtime is not in this build.
-> If you wanted the NPU, you must re-run `expo prebuild --clean` with the
+> unavailable and runs every model on llama.cpp. But it will never run a Qualcomm
+> bundle, and the Diagnostics screen will say the runtime is not in this build.
+> If you wanted Qualcomm's runtime, you must re-run `expo prebuild --clean` with the
 > variable set.
 
 Both variables accept `1` or `true`. Full Qualcomm setup, licensing, the model
@@ -386,7 +393,9 @@ community and development builds all differ); see
 - Deterministic scheduling for timers, alarms, reminders and calendar events.
 - llama.cpp CPU inference for any GGUF, with a KV-cache-friendly prompt layout
   and a persistent prefix cache for cold starts.
-- **Qualcomm GenieX / QAIRT NPU inference** — real, and tested on device. The
+- **NPU inference with Bestagon** — GGUF models in the published app, tested on a phone
+  with Hexagon v81. The engine is built for that version only.
+- **Qualcomm GenieX / QAIRT NPU inference**, in private builds — tested on device. The
   validated target is **SM8850 / Snapdragon 8 Elite Gen 5** (a OnePlus 15).
 - Model management: hub listing, resumable downloads, manual bundle import,
   integrity verification, explicit unload.
@@ -394,8 +403,10 @@ community and development builds all differ); see
 
 **Experimental or incomplete:**
 
-- **NPU model coverage is narrow.** A QAIRT bundle is compiled for one chipset
-  and does not run anywhere else, so NPU support depends on Qualcomm publishing
+- **Music is new.** The page and its downloads work on a phone; no song has been
+  finished on one yet.
+- **The coverage of Qualcomm bundles is narrow.** A QAIRT bundle is compiled for one chipset
+  and does not run anywhere else, so that support depends on Qualcomm publishing
   an asset for your exact SoC. Devices other than the validated target are
   refused rather than degraded.
 - **GPU modes are experimental.** Each model can be set to run on the CPU, GPU, NPU
@@ -432,8 +443,9 @@ React Native App (TypeScript)
           │
           ▼
 Inference backends (first match wins, llama.cpp last)
-  ├─ QualcommNpuBackend   AI Hub context bundle on Hexagon (opt-in build)
-  ├─ GenieXLlamaCppBackend GGUF owned by the GenieX model manager (spike)
+  ├─ BigMoeBackend        GGUF on Hexagon with Bestagon (published app)
+  ├─ QualcommNpuBackend   AI Hub context bundle on Hexagon (private builds)
+  ├─ GenieXLlamaCppBackend GGUF owned by the GenieX model manager (private builds, spike)
   └─ LlamaCppBackend      GGUF via llama.rn, every device
           │
           ▼
@@ -464,7 +476,8 @@ Upstream's design notes, still largely accurate:
 |-----------|-----------|
 | App | React Native 0.88 + Expo SDK 58 (Hermes, New Architecture) |
 | CPU inference | llama.cpp via [llama.rn](https://github.com/mybigday/llama.rn) |
-| NPU inference (opt-in) | Qualcomm GenieX / QAIRT, `com.qualcomm.qti:geniex-android` from Maven Central |
+| NPU inference | [Bestagon](https://github.com/lodlock/Bestagon), built from public sources |
+| NPU inference (private builds) | Qualcomm GenieX / QAIRT, `com.qualcomm.qti:geniex-android` from Maven Central |
 | Native bridge | Kotlin |
 | Orchestrator | TypeScript |
 | Database | SQLite (`expo-sqlite`) |
@@ -581,7 +594,8 @@ Details, including which clause permits what and which questions remain open:
 - [Vesta](https://github.com/RisorseArtificiali/vesta) by Rinaldo Festa — the project this fork is built on
 - [llama.cpp](https://github.com/ggerganov/llama.cpp) — the engine that makes on-device LLM possible
 - [llama.rn](https://github.com/mybigday/llama.rn) — React Native bindings for llama.cpp
-- [Qualcomm GenieX](https://github.com/qualcomm/geniex) — the SDK behind the NPU backend
+- [BigMoeOnEdge](https://github.com/Helldez/BigMoeOnEdge) — what the Bestagon engine is based on
+- [Qualcomm GenieX](https://github.com/qualcomm/geniex) — the SDK behind the optional NPU adapter of private builds
 - [Expo](https://expo.dev) — making React Native development sane
 - [Qwen](https://huggingface.co/Qwen), [Meta Llama](https://huggingface.co/meta-llama), [Nomic](https://huggingface.co/nomic-ai) — open models LODNARB builds on
 - [Zustand](https://github.com/pmndrs/zustand) — state management that gets out of the way
