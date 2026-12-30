@@ -953,6 +953,7 @@ export const EN = {
   "bug.fact.musicLastErrorCode": "music last error code",
   "bug.fact.musicDeviceUsed": "music processor used",
   "bug.fact.musicChatRestored": "chat restored after music",
+  "documents.error.engineBusy": "The engine is busy with another task. Try again when it finishes.",
   "bug.fact.loadMs": "load time (ms)",
   "bug.fact.firstTokenMs": "time to the first token (ms)",
   "bug.fact.promptTokens": "prompt tokens",

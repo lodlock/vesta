@@ -6,6 +6,8 @@
 import { initLlama, LlamaContext } from "llama.rn";
 import { prepareLlamaDevices } from "./llama-devices";
 import { listInstalled } from "../models/model-registry";
+import { currentEngineOwner } from "./engine-owner";
+import { t } from "../strings";
 
 // nomic-embed-text-v1.5 is instruction-tuned: prepend the matching task prefix
 // or retrieval quality drops noticeably. Documents and queries use DIFFERENT
@@ -37,6 +39,19 @@ export class EmbeddingModelMissingError extends Error {
   }
 }
 
+export class EmbeddingEngineBusyError extends Error {
+  constructor() {
+    super(t("documents.error.engineBusy"));
+    this.name = "EmbeddingEngineBusyError";
+  }
+}
+
+function assertEngineNotHeldBySystem(): void {
+  if (currentEngineOwner()?.surface === "system") {
+    throw new EmbeddingEngineBusyError();
+  }
+}
+
 export function isEmbeddingLoaded(): boolean {
   return embedContext !== null;
 }
@@ -54,11 +69,14 @@ async function resolveEmbedModelPath(): Promise<string> {
 // Lazily initialize the embedding context. Idempotent and race-safe: concurrent
 // callers share one in-flight load.
 export async function ensureEmbeddingModel(): Promise<void> {
+  assertEngineNotHeldBySystem();
   if (embedContext) return;
   if (loadPromise) return loadPromise;
   loadPromise = (async () => {
     const modelPath = await resolveEmbedModelPath();
+    assertEngineNotHeldBySystem();
     await prepareLlamaDevices();
+    assertEngineNotHeldBySystem();
     embedContext = await initLlama({
       model: modelPath,
       embedding: true, // put the context in embedding mode
@@ -90,6 +108,7 @@ export function unloadEmbeddingModel(): Promise<void> {
 // EMBED_QUERY_PREFIX as appropriate.
 export async function embed(texts: string[]): Promise<Float32Array[]> {
   return withEmbedLock(async () => {
+    assertEngineNotHeldBySystem();
     // Inside the lock, so that no release comes between the load and its use.
     await ensureEmbeddingModel();
     if (!embedContext) throw new EmbeddingModelMissingError();
