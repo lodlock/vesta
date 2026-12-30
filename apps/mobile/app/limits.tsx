@@ -1,6 +1,6 @@
 // The numbers LODNARB sets, with a field for the user's own.
 
-import { Fragment, useEffect, useState } from "react";
+import { Fragment, useCallback, useEffect, useState } from "react";
 import { StyleSheet, Text, TouchableOpacity, View } from "react-native";
 import { FormField, KeyboardAwareScrollView } from "../components/KeyboardAwareForm";
 import { LIMIT_NAMES, LIMITS, loadLimits, ownLimit, parseLimit, saveLimit, type LimitName } from "../lib/limits";
@@ -64,7 +64,42 @@ function LowMemoryChoice() {
 
 export default function LimitsScreen() {
   const [ready, setReady] = useState(false);
-  useEffect(() => { void Promise.all([loadLimits(), loadLowMemoryAction().catch(() => undefined)]).then(() => setReady(true)); }, []);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const load = useCallback(() => {
+    void Promise.all([loadLimits(), loadLowMemoryAction()]).then(
+      () => { setLoadError(null); setReady(true); },
+      (err: unknown) => {
+        setLoadError(err instanceof Error ? err.message : String(err));
+      },
+    );
+  }, []);
+  useEffect(() => {
+    let alive = true;
+    void Promise.all([loadLimits(), loadLowMemoryAction()]).then(
+      () => { if (alive) { setLoadError(null); setReady(true); } },
+      (err: unknown) => {
+        if (alive) setLoadError(err instanceof Error ? err.message : String(err));
+      },
+    );
+    return () => { alive = false; };
+  }, []);
+  if (loadError !== null) {
+    return (
+      <View style={[styles.screen, styles.content]}>
+        <Text style={styles.warning} testID="limits-error">
+          {t("limits.loadFailed", { reason: loadError })}
+        </Text>
+        <TouchableOpacity
+          style={styles.reset}
+          accessibilityRole="button"
+          onPress={load}
+          testID="limits-retry"
+        >
+          <Text style={styles.link}>{t("common.retry")}</Text>
+        </TouchableOpacity>
+      </View>
+    );
+  }
   if (!ready) return <View style={styles.screen} />;
   return (
     <KeyboardAwareScrollView style={styles.screen} contentContainerStyle={styles.content}>

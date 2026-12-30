@@ -16,6 +16,8 @@ import {
 } from "../lib/diagnostics/collect";
 import { PromptPartsList } from "../components/PromptPartsList";
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { t } from "../lib/strings";
+import { saveOrRevert } from "../lib/ui/save-or-revert";
 import {
   ScrollView,
   View,
@@ -184,6 +186,7 @@ export default function DiagnosticsScreen() {
   // GenieX llama.cpp spike. Local to this screen because the lane has no other
   // entry point and is not meant to acquire one yet.
   const [spikeDir, setSpikeDir] = useState<string | null>(null);
+  const [spikeDirError, setSpikeDirError] = useState<string | null>(null);
   const [spikeBusy, setSpikeBusy] = useState(false);
   const [spikeNote, setSpikeNote] = useState<string | null>(null);
   const [spikeDirState, setSpikeDirState] = useState<ImportDirState | null>(null);
@@ -195,6 +198,8 @@ export default function DiagnosticsScreen() {
   // device's identity, and a probe result with no device attached to it is
   // most of a page about a machine the reader cannot name.
   const [diag, setDiag] = useState<Diag | null>(null);
+  const [diagError, setDiagError] = useState<string | null>(null);
+  const [probeError, setProbeError] = useState<string | null>(null);
 
   // ── Which sections are open ─────────────────────────────────────────
   //
@@ -233,13 +238,16 @@ export default function DiagnosticsScreen() {
     gather()
       .then((next) => {
         setDiag(next);
+        setDiagError(null);
         // After gather, not at mount: gather is what establishes readiness, and
         // readiness is what puts the REMEMBERED compute unit back on the
         // backend. Reading it any earlier shows the class default and makes the
         // selector disagree with what the next load would actually use.
         setSpikeCompute(genieXLlamaCpp().getComputeUnit());
       })
-      .catch(() => setDiag(null));
+      .catch((err: unknown) => {
+        setDiagError(err instanceof Error ? err.message : String(err));
+      });
   }, []);
 
   useEffect(refresh, [refresh]);
@@ -258,10 +266,13 @@ export default function DiagnosticsScreen() {
         const ensured = dir ? await npuEnsureImportDir(GENIEX_SPIKE_DIR) : null;
         if (live) {
           setSpikeDir(dir);
+          setSpikeDirError(null);
           setSpikeDirState(ensured?.state ?? null);
         }
       })
-      .catch(() => {});
+      .catch((err: unknown) => {
+        if (live) setSpikeDirError(err instanceof Error ? err.message : String(err));
+      });
     return () => {
       live = false;
     };
@@ -303,6 +314,9 @@ export default function DiagnosticsScreen() {
       const err = useModelStore.getState().error;
       setSpikeNote(err ?? `Imported ${pick.file}. Activate it from Models.`);
       refresh();
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : String(err);
+      setSpikeNote(t("diagnostics.importFailed", { reason }));
     } finally {
       setSpikeBusy(false);
     }
@@ -328,6 +342,7 @@ export default function DiagnosticsScreen() {
     const entry = NPU_CATALOG[0];
     if (!entry) return;
     setProbing(true);
+    setProbeError(null);
     try {
       const hubName =
         useModelStore
@@ -446,6 +461,9 @@ export default function DiagnosticsScreen() {
       const built = buildReports(reportSections(diag, build, new Date(), gathered));
       npuLogDiagnostic(built.full);
       console.log(`[Diagnostics] ${built.full}`);
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : String(err);
+      setProbeError(t("diagnostics.probeFailed", { reason }));
     } finally {
       setProbing(false);
     }
@@ -486,6 +504,9 @@ export default function DiagnosticsScreen() {
           ? `Shared ${outcome.fileName} · ${kb} KB`
           : `Share failed: ${outcome.error ?? "unknown error"}`,
       );
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : String(err);
+      setSharedNote(t("diagnostics.shareFailed", { reason }));
     } finally {
       setSharing(false);
       setTimeout(() => setSharedNote(null), 6000);
@@ -542,6 +563,23 @@ export default function DiagnosticsScreen() {
           model, the backends and the cache, and all of that is worth sending
           from a device that has no NPU to ask about. Running the hub probe
           adds its sections to the same report. */}
+      {diagError !== null && (
+        <View style={[styles.card, { marginTop: spacing.md }]} testID="diagnostics-error">
+          <Text style={[styles.hint, { color: colors.error, marginTop: 0 }]}>
+            {t("diagnostics.loadFailed", { reason: diagError })}
+          </Text>
+          <TouchableOpacity
+            style={[styles.probeBtn, { alignSelf: "flex-start", marginTop: spacing.sm }]}
+            onPress={refresh}
+            activeOpacity={0.7}
+            accessibilityRole="button"
+            testID="diagnostics-retry"
+          >
+            <Text style={styles.probeBtnText}>{t("common.retry")}</Text>
+          </TouchableOpacity>
+        </View>
+      )}
+
       {reports && (
         <>
           <Text style={styles.sectionTitle}>Report</Text>
@@ -551,6 +589,7 @@ export default function DiagnosticsScreen() {
                 style={styles.probeBtn}
                 onPress={copySummaryAction}
                 activeOpacity={0.7}
+                testID="diag-copy-summary"
               >
                 <Text style={styles.probeBtnText}>{copied ?? "Copy summary"}</Text>
               </TouchableOpacity>
@@ -559,6 +598,7 @@ export default function DiagnosticsScreen() {
                 onPress={shareFullAction}
                 disabled={sharing}
                 activeOpacity={0.7}
+                testID="diag-share-full"
               >
                 <Text style={styles.probeBtnText}>
                   {sharing ? "Preparing…" : (sharedNote ?? "Share full report")}
@@ -943,12 +983,18 @@ export default function DiagnosticsScreen() {
                   the complete text as a file — the clipboard cannot carry it.
                 </Text>
               )}
+              {probeError !== null && (
+                <Text style={[styles.hint, { color: colors.error }]} testID="diag-probe-error">
+                  {probeError}
+                </Text>
+              )}
               <View style={styles.probeActions}>
                 <TouchableOpacity
                   style={styles.probeBtn}
                   onPress={runProbe}
                   disabled={probing}
                   activeOpacity={0.7}
+                  testID="diag-run-probe"
                 >
                   <Text style={styles.probeBtnText}>
                     {probing ? "Probing…" : probe ? "Run again" : "Run hub diagnostics"}
@@ -975,8 +1021,12 @@ export default function DiagnosticsScreen() {
             >
             <View style={styles.card}>
               <Text style={styles.probeKey}>Push a Q4_0 GGUF here:</Text>
-              <Text style={styles.probeVal} selectable>
-                {spikeDir ? `${spikeDir}/${GENIEX_SPIKE_DIR}/` : "…"}
+              <Text style={styles.probeVal} selectable testID="diag-spike-dir">
+                {spikeDir
+                  ? `${spikeDir}/${GENIEX_SPIKE_DIR}/`
+                  : spikeDirError
+                    ? t("diagnostics.importDirFailed", { reason: spikeDirError })
+                    : "…"}
               </Text>
               {spikeDir && spikeDirectoryReadiness(`${spikeDir}/${GENIEX_SPIKE_DIR}`, spikeDirState) && (
                 <Text style={styles.hint}>
@@ -990,12 +1040,18 @@ export default function DiagnosticsScreen() {
                   <TouchableOpacity
                     key={unit}
                     style={styles.probeBtn}
+                    testID={`diag-spike-${unit}`}
                     onPress={() => {
-                      setSpikeCompute(unit);
-                      genieXLlamaCpp().setComputeUnit(unit);
-                      // Remembered, so the next launch restores the session
-                      // with the unit that was chosen rather than the default.
-                      saveGenieXComputeUnit(unit).catch(() => {});
+                      const prev = spikeCompute;
+                      void saveOrRevert({
+                        previous: prev,
+                        next: unit,
+                        apply: (u) => {
+                          setSpikeCompute(u);
+                          genieXLlamaCpp().setComputeUnit(u);
+                        },
+                        persist: saveGenieXComputeUnit,
+                      });
                     }}
                     activeOpacity={0.7}
                   >
@@ -1009,6 +1065,7 @@ export default function DiagnosticsScreen() {
                   onPress={importSpikeGguf}
                   disabled={spikeBusy || !spikeDir}
                   activeOpacity={0.7}
+                  testID="diag-import-gguf"
                 >
                   <Text style={styles.probeBtnText}>
                     {spikeBusy ? "Importing…" : "Import GGUF"}

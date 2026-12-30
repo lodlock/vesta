@@ -6,8 +6,12 @@ import { loadWindowState, runWindowTest } from "../../lib/bigmoe/window-test";
 import { currentEngineOwner } from "../../lib/llm/engine-owner";
 
 const mockConfig: Record<string, string> = {};
+let mockReadBroken = false;
 jest.mock("../../lib/storage/database", () => ({
-  getConfig: async (key: string) => mockConfig[key] ?? null,
+  getConfig: async (key: string) => {
+    if (mockReadBroken) throw new Error("storage unreadable");
+    return mockConfig[key] ?? null;
+  },
   setConfig: async (key: string, value: string) => { mockConfig[key] = value; },
 }));
 let mockSystem = "s1";
@@ -32,6 +36,7 @@ const shown = () => tree.toJSON() !== null;
 
 beforeEach(() => {
   for (const k of Object.keys(mockConfig)) delete mockConfig[k];
+  mockReadBroken = false;
   mockProbe = { engineFile: true, npuFile: true, cpuSupported: true, soc: "SM8850" };
   mockSystem = "s1";
   mockLoaded = false;
@@ -109,4 +114,17 @@ it("closes a loaded model only after a yes, and is not there without a usable NP
   mockProbe = { engineFile: true, npuFile: true, cpuSupported: true, soc: "SM8650" };
   await mount(false);
   expect(shown()).toBe(false);
+});
+
+it("shows an error with retry instead of disappearing when state cannot be read", async () => {
+  mockReadBroken = true;
+  await mount(false);
+  expect(shown()).toBe(true);
+  expect(tree.root.findAll((n) => n.props.testID === "npu-window-error").length).toBeGreaterThan(0);
+  expect(texts()).toContain("storage unreadable");
+
+  mockReadBroken = false;
+  await press("npu-window-retry");
+  expect(tree.root.findAll((n) => n.props.testID === "npu-window-error")).toHaveLength(0);
+  expect(texts()).toContain("Not tested yet");
 });

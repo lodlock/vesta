@@ -5,9 +5,13 @@ import renderer, { act, type ReactTestRenderer } from "react-test-renderer";
 import { ScrollView, Text, TextInput, TouchableOpacity } from "react-native";
 
 const mockStored: Record<string, string> = {};
+let mockReadBroken = false;
 let mockWriteBroken = false;
 jest.mock("../../lib/storage/database", () => ({
-  getConfig: async (key: string) => mockStored[key] ?? null,
+  getConfig: async (key: string) => {
+    if (mockReadBroken) throw new Error("read failed");
+    return mockStored[key] ?? null;
+  },
   setConfig: async (key: string, value: string) => {
     if (mockWriteBroken) throw new Error("disk full");
     mockStored[key] = value;
@@ -107,5 +111,18 @@ it("reverts ModelMemory values and shows not-saved when persisting fails", async
   await act(async () => { find("model-memory-keep-apps").find((n) => n.props.onValueChange)!.props.onValueChange(true); });
   expect(find("model-memory-keep-apps").find((n) => n.props.value !== undefined)!.props.value).toBe(false);
   mockWriteBroken = false;
+  await act(async () => tree.unmount());
+});
+
+it("shows an error with retry instead of defaults when reading limits fails", async () => {
+  mockReadBroken = true;
+  await act(async () => { tree = renderer.create(<LimitsScreen />); });
+  expect(find("limits-error").length).toBeGreaterThan(0);
+  expect(find("limit-memories")).toHaveLength(0);
+
+  mockReadBroken = false;
+  await act(async () => { find("limits-retry").find((n) => n.props.onPress)!.props.onPress(); });
+  expect(find("limits-error")).toHaveLength(0);
+  expect(find("limit-memories").length).toBeGreaterThan(0);
   await act(async () => tree.unmount());
 });

@@ -1361,6 +1361,16 @@ export const EN = {
   "settings.saveFailed.title": "Could not save setting",
   "settings.saveFailed.body": "The previous value was restored. {reason}",
   "settings.removeFailed.body": "Could not remove file: {reason}",
+  "common.retry": "Retry",
+  "documents.loadFailed": "Could not load documents: {reason}",
+  "memories.loadFailed": "Could not load memories: {reason}",
+  "limits.loadFailed": "Could not load saved limits: {reason}",
+  "npuWindow.loadFailed": "Could not read NPU memory test state: {reason}",
+  "diagnostics.loadFailed": "Could not load diagnostics: {reason}",
+  "diagnostics.importDirFailed": "Could not read import directory: {reason}",
+  "diagnostics.probeFailed": "Hub diagnostics failed: {reason}",
+  "diagnostics.shareFailed": "Share failed: {reason}",
+  "diagnostics.importFailed": "Import failed: {reason}",
 } as const;
 
 export type StringId = keyof typeof EN;

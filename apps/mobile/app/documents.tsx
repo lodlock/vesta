@@ -26,6 +26,7 @@ import {
 import { EmbeddingModelMissingError } from "../lib/llm/embed-engine";
 import type { DocumentRecord } from "../lib/storage/database";
 import type { Language } from "../lib/orchestrator/types";
+import { t as tr } from "../lib/strings";
 import { colors, spacing } from "../lib/theme";
 
 function formatFileSize(bytes: number): string {
@@ -84,15 +85,19 @@ export default function DocumentsScreen() {
   const router = useRouter();
   const language = useChatStore((s) => s.language);
   const [documents, setDocuments] = useState<DocumentRecord[]>([]);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState<IndexProgress | null>(null);
   const t = strings(language);
 
   const refresh = useCallback(async () => {
     try {
-      setDocuments(await listDocuments());
+      const next = await listDocuments();
+      setDocuments(next);
+      setLoadError(null);
     } catch (err) {
-      console.warn("Failed to load documents:", err);
+      const reason = err instanceof Error ? err.message : String(err);
+      setLoadError(reason);
     }
   }, []);
 
@@ -199,7 +204,22 @@ export default function DocumentsScreen() {
         </View>
       ))}
 
-      {documents.length === 0 && !busy && (
+      {loadError !== null && (
+        <View style={styles.errorBox} testID="documents-error">
+          <Text style={styles.errorText}>{tr("documents.loadFailed", { reason: loadError })}</Text>
+          <TouchableOpacity
+            style={styles.retryBtn}
+            onPress={() => void refresh()}
+            activeOpacity={0.7}
+            accessibilityRole="button"
+            testID="documents-retry"
+          >
+            <Text style={styles.retryText}>{tr("common.retry")}</Text>
+          </TouchableOpacity>
+        </View>
+      )}
+
+      {documents.length === 0 && !busy && loadError === null && (
         <Text style={styles.empty}>{t.empty}</Text>
       )}
 
@@ -256,6 +276,23 @@ const styles = StyleSheet.create({
     textAlign: "center",
     marginVertical: spacing.xl,
   },
+  errorBox: {
+    backgroundColor: colors.errorBg,
+    borderRadius: 12,
+    padding: spacing.md,
+    marginBottom: spacing.md,
+    gap: spacing.sm,
+  },
+  errorText: { color: colors.error, fontSize: 14 },
+  retryBtn: {
+    alignSelf: "flex-start",
+    paddingVertical: spacing.xs,
+    paddingHorizontal: spacing.md,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: colors.error,
+  },
+  retryText: { color: colors.error, fontSize: 13, fontWeight: "600" },
   progressBox: {
     flexDirection: "row",
     alignItems: "center",
