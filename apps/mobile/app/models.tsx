@@ -1208,6 +1208,7 @@ function InstalledRow({
           total={progress.bytesTotal}
           etaSeconds={progress.etaSeconds}
           retry={progress.retry}
+          rowId={model.id}
         />
       )}
 
@@ -1398,8 +1399,9 @@ function NpuSection({
                 {/* Before any answer exists, checking IS the primary action. */}
                 {!row && availability.status === "unchecked" && (
                   <TouchableOpacity
-                    style={[styles.btn, styles.btnPrimary]}
+                    style={[styles.btn, styles.btnPrimary, hub.checking && styles.btnDisabled]}
                     onPress={onCheckHub}
+                    disabled={hub.checking}
                     activeOpacity={0.7}
                   >
                     <Text style={styles.btnPrimaryText}>Check hub</Text>

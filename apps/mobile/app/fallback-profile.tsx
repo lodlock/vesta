@@ -275,8 +275,11 @@ export default function FallbackProfileScreen() {
             testID={`fallback-${lane}-${option.selection.model.id}`} style={[styles.option,
               current && sameFallbackSelection(current, option.selection) && styles.selected]}
             onPress={() => void confirmNpuTarget(option.selection.model.id, option.selection.computeUnit)
-                .then((ok) => ok && confirmOption(option))
-              .then((ok) => { if (ok) choose(lane, option.selection); })}>
+              .then((ok) => ok && confirmOption(option))
+              .then((ok) => { if (ok) choose(lane, option.selection); })
+              .catch((err: unknown) => {
+                if (mounted.current) setSaveError(err instanceof Error ? err.message : String(err));
+              })}>
             <Text style={styles.body}>{option.selection.model.displayName}{option.recommended ? " — Recommended" : ""}</Text>
             <Text style={styles.details}>{FALLBACK_CAPABILITY_LABELS[option.capability]}</Text>
             <ThinkingBadge
@@ -320,7 +323,10 @@ export default function FallbackProfileScreen() {
               testID={`fallback-then-${lane}-${option.selection.model.id}`} style={[styles.option, checked && styles.selected]}
               onPress={() => void confirmNpuTarget(option.selection.model.id, option.selection.computeUnit)
                 .then((ok) => ok && confirmOption(option))
-                .then((ok) => { if (ok) chooseThen(lane, option.selection); })}>
+                .then((ok) => { if (ok) chooseThen(lane, option.selection); })
+                .catch((err: unknown) => {
+                  if (mounted.current) setSaveError(err instanceof Error ? err.message : String(err));
+                })}>
               <Text style={styles.body}>{option.selection.model.displayName}</Text>
               <Text style={styles.details}>{FALLBACK_CAPABILITY_LABELS[option.capability]}</Text>
             </TouchableOpacity>;

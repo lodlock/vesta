@@ -487,3 +487,14 @@ it("says nothing about thinking for a lane with no saved or recommended model", 
   expect(preview).toContain("None");
   expect(preview).not.toContain("Thinking optional · Thinking off");
 });
+
+it("shows an error instead of an unhandled rejection when confirming a target fails", async () => {
+  const { confirmNpuTarget } = require("../../lib/models/npu-fit-prompt") as {
+    confirmNpuTarget: jest.Mock;
+  };
+  confirmNpuTarget.mockRejectedValueOnce(new Error("confirm crashed"));
+  const tree = await mount();
+  await press(tree, "Custom");
+  await select(tree, "cpu", "cpu");
+  expect(labels(tree).join("|")).toContain("confirm crashed");
+});

@@ -19,6 +19,7 @@ import { loadSampling, useSamplingStore } from "../lib/store/sampling-store";
 import { useWritingModeStore, writingModeFor } from "../lib/store/writing-mode-store";
 import { t } from "../lib/strings";
 import { colors, radii, spacing, typography } from "../lib/theme";
+import { saveOrRevert } from "../lib/ui/save-or-revert";
 
 const NOTHING: ChatSampling = {};
 const ENGINE_NAME = {
@@ -131,10 +132,33 @@ export default function SamplingScreen() {
   const lane = loadedBackendId();
   const values = chatId === null ? user : chat;
   const levels: SamplingLevels = { user, chat, writingTemperature: writing?.temperature, architecture: bigMoeBackend.loadedArchitecture() };
-  const saved = (write: Promise<void>) => void write.then(() => setError(null), () => setError(t("sampling.notSaved")));
   const change = (next: ChatSampling) => {
     const store = useSamplingStore.getState();
-    saved(chatId === null ? store.setUser(next) : store.setChat(chatId, next));
+    const previous = (chatId === null ? store.user : store.byConversation[chatId]) ?? {};
+    void saveOrRevert({
+      previous,
+      next,
+      apply: (v) =>
+        useSamplingStore.setState(
+          chatId === null
+            ? { user: v }
+            : (s) => ({ byConversation: { ...s.byConversation, [chatId]: v } }),
+        ),
+      persist: (v) => (chatId === null ? store.setUser(v) : store.setChat(chatId, v)),
+      onSuccess: () => setError(null),
+      onError: () => setError(t("sampling.notSaved")),
+    });
+  };
+  const savePresets = (next: typeof presets, onSuccess?: () => void) => {
+    const previous = useSamplingStore.getState().presets ?? [];
+    void saveOrRevert({
+      previous,
+      next,
+      apply: (v) => useSamplingStore.setState({ presets: v }),
+      persist: (v) => useSamplingStore.getState().setPresets(v),
+      onSuccess: () => { setError(null); onSuccess?.(); },
+      onError: () => setError(t("sampling.notSaved")),
+    });
   };
   const setOne = (control: ChatControl, value: number | undefined) => {
     const next = { ...values };
@@ -152,15 +176,14 @@ export default function SamplingScreen() {
   const limits = [...new Set<number>([...THINKING_LIMITS, ...(typeof values.thinking === "number" ? [values.thinking] : [])])].sort((a, b) => a - b);
   const savePreset = () => {
     const name = presetName.trim();
-    saved(useSamplingStore.getState().setPresets([...presets.filter((p) => p.name !== name), { name, values }]));
-    setPresetName("");
+    savePresets([...presets.filter((p) => p.name !== name), { name, values }], () => setPresetName(""));
   };
   const removePreset = (name: string) =>
     Alert.alert(t("sampling.preset.deleteTitle", { name }), undefined, [
       { text: t("sampling.cancel"), style: "cancel" },
       {
         text: t("sampling.preset.delete"), style: "destructive",
-        onPress: () => saved(useSamplingStore.getState().setPresets(presets.filter((p) => p.name !== name))),
+        onPress: () => savePresets(presets.filter((p) => p.name !== name)),
       },
     ]);
   const isSet = Object.values(values).some((v) => v !== undefined);

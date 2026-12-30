@@ -1741,13 +1741,25 @@ export const useChatStore = create<ChatState>((set, get) => {
   },
 
   setLanguage: async (lang: Language) => {
+    const previous = get().language;
     set({ language: lang });
-    await setConfig("language", lang);
+    try {
+      await setConfig("language", lang);
+    } catch (err) {
+      set({ language: previous });
+      throw err;
+    }
   },
 
   setMetadataVisibility: async (v: MetadataVisibility) => {
+    const previous = get().metadataVisibility;
     set({ metadataVisibility: v });
-    await setConfig(METADATA_VISIBILITY_KEY, v);
+    try {
+      await setConfig(METADATA_VISIBILITY_KEY, v);
+    } catch (err) {
+      set({ metadataVisibility: previous });
+      throw err;
+    }
   },
 
   updateModelStatus: () => {

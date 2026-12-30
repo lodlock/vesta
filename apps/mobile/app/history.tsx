@@ -63,6 +63,7 @@ export default function HistoryScreen() {
           }}
           style={styles.headerBtn}
           activeOpacity={0.7}
+          testID="history-new"
         >
           <Text style={styles.headerBtnText}>+</Text>
         </TouchableOpacity>
@@ -127,6 +128,7 @@ export default function HistoryScreen() {
         onPress={() => handleTap(item)}
         onLongPress={() => handleDelete(item)}
         activeOpacity={0.7}
+        testID={`history-item-${item.id}`}
       >
         <View style={styles.cardTop}>
           <Text

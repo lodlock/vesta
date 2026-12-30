@@ -1,6 +1,6 @@
 // The test of the NPU's memory: offered once on the Models screen, and always there in Limits.
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Alert, StyleSheet, Text, TouchableOpacity, View } from "react-native";
 import { modelInMemory } from "../lib/bigmoe/exclusive";
 import { gigabytes } from "../lib/bigmoe/memory";
@@ -33,12 +33,42 @@ export function NpuWindowCard({ offer = false }: { offer?: boolean }) {
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [readError, setReadError] = useState<string | null>(null);
   const fail = (err: unknown) => setError(err instanceof Error ? err.message : String(err));
-  useEffect(() => {
+  const reload = useCallback(() => {
     let alive = true;
-    loadWindowState().then((s) => { if (alive) setState(s); }, (err) => console.warn("[npu window] not read:", err));
+    loadWindowState().then(
+      (s) => {
+        if (alive) {
+          setReadError(null);
+          setState(s);
+        }
+      },
+      (err: unknown) => {
+        if (alive) setReadError(err instanceof Error ? err.message : String(err));
+      },
+    );
     return () => { alive = false; };
   }, []);
+  useEffect(() => reload(), [reload]);
+  if (readError !== null && !state) {
+    return (
+      <View style={styles.card} testID="npu-window-error">
+        <Text style={styles.title}>{t("npuWindow.title")}</Text>
+        <Text style={styles.error}>{t("npuWindow.loadFailed", { reason: readError })}</Text>
+        <View style={styles.row}>
+          <TouchableOpacity
+            accessibilityRole="button"
+            onPress={() => { setReadError(null); reload(); }}
+            style={styles.button}
+            testID="npu-window-retry"
+          >
+            <Text style={styles.text}>{t("common.retry")}</Text>
+          </TouchableOpacity>
+        </View>
+      </View>
+    );
+  }
   if (!state?.possible || (offer && !state.offer && !busy && !done)) return null;
   const run = async () => {
     if (busy || !(await mayCloseModel(t("npuWindow.title")))) return;

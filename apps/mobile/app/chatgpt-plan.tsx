@@ -1,5 +1,6 @@
 import { useEffect } from "react";
-import { Linking, ScrollView, StyleSheet, Text, TouchableOpacity, View } from "react-native";
+import { Alert, Linking, ScrollView, StyleSheet, Text, TouchableOpacity, View } from "react-native";
+import { t } from "../lib/strings";
 
 import { MANAGE_USAGE_URL } from "../lib/chatgpt-plan/contract";
 import {
@@ -150,7 +151,12 @@ function ActiveAccount({ view, disabled }: { view: ProfileView; disabled: boolea
       )}
       <View style={styles.row}>
         <Button label="Manage usage" testID="chatgpt-manage-usage"
-          onPress={() => { Linking.openURL(MANAGE_USAGE_URL).catch(() => undefined); }} />
+          onPress={() => {
+            Linking.openURL(MANAGE_USAGE_URL).catch((err: unknown) => {
+              const reason = err instanceof Error ? err.message : String(err);
+              Alert.alert(t("common.openLinkFailed.title"), t("common.openLinkFailed.body", { reason }));
+            });
+          }} />
         <AccountActions view={view} disabled={disabled} />
       </View>
       {(status === "using_plan" || status === "usage_limited") && (

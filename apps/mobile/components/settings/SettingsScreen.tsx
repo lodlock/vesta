@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import { askRisk } from "../../lib/compute/risk";
 import { limit } from "../../lib/limits";
+import { saveOrRevert } from "../../lib/ui/save-or-revert";
 import {
   AppState,
   View,
@@ -201,13 +202,21 @@ export default function SettingsScreen() {
   }, []);
 
   const chooseRouterBackend = (id: RouterBackendId) => {
-    setRouterBackend(id);
-    setPreferredRouterBackend(id).catch(() => {});
+    void saveOrRevert({
+      previous: routerBackend,
+      next: id,
+      apply: setRouterBackend,
+      persist: setPreferredRouterBackend,
+    });
   };
 
   const toggleConfirmActions = (value: boolean) => {
-    setConfirmActions(value);
-    setConfig("confirm_destructive_actions", value ? "true" : "false").catch(() => {});
+    void saveOrRevert({
+      previous: confirmActions,
+      next: value,
+      apply: setConfirmActions,
+      persist: (v) => setConfig("confirm_destructive_actions", v ? "true" : "false"),
+    });
   };
 
   const reloadActive = useModelStore((s) => s.reloadActive);
@@ -257,8 +266,12 @@ export default function SettingsScreen() {
   }, []);
 
   const updateRetry = (next: DownloadRetrySettings) => {
-    setRetry(next);
-    setDownloadRetrySettings(next).catch(() => {});
+    void saveOrRevert({
+      previous: retry,
+      next,
+      apply: setRetry,
+      persist: setDownloadRetrySettings,
+    });
   };
 
   const perfChanged = changedPerfKeys(savedPerf, draftPerf);
@@ -326,9 +339,12 @@ export default function SettingsScreen() {
           {
             text: "Revert settings",
             onPress: () => {
-              setSavedPerf(prev);
-              setDraftPerf(prev);
-              setPerfSettings(prev).catch(() => {});
+              void saveOrRevert({
+                previous: savedPerf,
+                next: prev,
+                apply: (p) => { setSavedPerf(p); setDraftPerf(p); },
+                persist: setPerfSettings,
+              });
             },
           },
         ],
@@ -391,8 +407,13 @@ export default function SettingsScreen() {
           text: "Remove",
           style: "destructive",
           onPress: async () => {
-            await removeKnowledgeFile(file.id);
-            await refreshKnowledgeFiles();
+            try {
+              await removeKnowledgeFile(file.id);
+              await refreshKnowledgeFiles();
+            } catch (err) {
+              const reason = err instanceof Error ? err.message : String(err);
+              Alert.alert(t("settings.saveFailed.title"), t("settings.removeFailed.body", { reason }));
+            }
           },
         },
       ],
@@ -401,7 +422,12 @@ export default function SettingsScreen() {
 
   const toggleLanguage = () => {
     const next: Language = language === "it" ? "en" : "it";
-    setLanguage(next);
+    void saveOrRevert({
+      previous: language,
+      next,
+      apply: () => {},
+      persist: setLanguage,
+    });
   };
 
   const shortPath = modelPath
@@ -825,7 +851,12 @@ export default function SettingsScreen() {
                 metadataVisibility === choice && styles.choiceChipOn,
               ]}
               onPress={() => {
-                setMetadataVisibility(choice).catch(() => {});
+                void saveOrRevert({
+                  previous: metadataVisibility,
+                  next: choice,
+                  apply: () => {},
+                  persist: setMetadataVisibility,
+                });
               }}
               activeOpacity={0.7}
               accessibilityRole="button"
@@ -1051,28 +1082,52 @@ function AssistantCard() {
   useEffect(refresh, [refresh]);
 
   const toggleAutoModel = (on: boolean) => {
-    setAutoModel(on);
-    setConfig("assist_auto_model", on ? "true" : "false").catch(() => {});
+    void saveOrRevert({
+      previous: autoModel,
+      next: on,
+      apply: setAutoModel,
+      persist: (v) => setConfig("assist_auto_model", v ? "true" : "false"),
+    });
   };
   const toggleSpeak = (on: boolean) => {
-    setSpeakAloud(on);
-    setConfig("assist_speak", on ? "true" : "false").catch(() => {});
+    void saveOrRevert({
+      previous: speakAloud,
+      next: on,
+      apply: setSpeakAloud,
+      persist: (v) => setConfig("assist_speak", v ? "true" : "false"),
+    });
   };
   const toggleOpenChatStops = (on: boolean) => {
-    setOpenChatStops(on);
-    saveOpenChatStopsSpeech(on).catch(() => {});
+    void saveOrRevert({
+      previous: openChatStops,
+      next: on,
+      apply: setOpenChatStops,
+      persist: saveOpenChatStopsSpeech,
+    });
   };
   const togglePowerSilences = (on: boolean) => {
-    setPowerSilences(on);
-    savePowerButtonSilences(on).catch(() => {});
+    void saveOrRevert({
+      previous: powerSilences,
+      next: on,
+      apply: setPowerSilences,
+      persist: savePowerButtonSilences,
+    });
   };
   const chooseResultSeconds = (seconds: ResultDismissSeconds) => {
-    setResultSeconds(seconds);
-    saveResultDismissSeconds(seconds).catch(() => {});
+    void saveOrRevert({
+      previous: resultSeconds,
+      next: seconds,
+      apply: setResultSeconds,
+      persist: saveResultDismissSeconds,
+    });
   };
   const chooseLongSeconds = (seconds: LongAnswerDismissSeconds) => {
-    setLongSeconds(seconds);
-    saveLongAnswerDismissSeconds(seconds).catch(() => {});
+    void saveOrRevert({
+      previous: longSeconds,
+      next: seconds,
+      apply: setLongSeconds,
+      persist: saveLongAnswerDismissSeconds,
+    });
   };
   // The advisory comes from THIS device's last measured foreground decode speed — never from a
   // model or device name. Without a measurement there is no recommendation, and nothing to
@@ -1080,8 +1135,12 @@ function AssistantCard() {
   const lastDecode = getLastRun("foreground")?.decodeTokensPerSecond;
   const recommended = advisoryAssistLimit(lastDecode);
   const saveOutputTokens = (tokens: number) => {
-    setOutputTokens(tokens);
-    setConfig(ASSIST_OUTPUT_LIMIT_KEY, String(tokens)).catch(() => {});
+    void saveOrRevert({
+      previous: outputTokens,
+      next: tokens,
+      apply: setOutputTokens,
+      persist: (v) => setConfig(ASSIST_OUTPUT_LIMIT_KEY, String(v)),
+    });
   };
   const chooseOutputTokens = (tokens: number) => {
     if (recommended === null || tokens <= recommended || tokens <= outputTokens) {
@@ -1265,7 +1324,14 @@ function AssistantCard() {
           {MOVE_TO_CHAT_CHOICES.map((s) => (
             <TouchableOpacity key={s} testID={`assist-move-to-chat-${s}`} accessibilityRole="button"
               accessibilityState={{ selected: moveSeconds === s }}
-              onPress={() => { setMoveSeconds(s); saveMoveToChatSeconds(s).catch(() => {}); }}
+              onPress={() => {
+                void saveOrRevert({
+                  previous: moveSeconds,
+                  next: s,
+                  apply: setMoveSeconds,
+                  persist: saveMoveToChatSeconds,
+                });
+              }}
               style={[styles.lockChip, moveSeconds === s && styles.lockChipSelected]} activeOpacity={0.7}>
               <Text style={styles.toggleHint}>{s === 0 ? t("settings.assist.moveToChat.off") : `${s} s`}</Text>
             </TouchableOpacity>
@@ -1355,8 +1421,12 @@ function LockScreenCard() {
   const choose = (capability: LockCapabilityId, policy: LockPolicy) => {
     const next = withLockOverride(overrides, capability,
       policy === LOCK_CAPABILITY_SPECS[capability].default ? null : policy);
-    setOverrides(next);
-    setConfig(LOCK_OVERRIDES_KEY, JSON.stringify(next)).catch(() => {});
+    void saveOrRevert({
+      previous: overrides,
+      next,
+      apply: setOverrides,
+      persist: (v) => setConfig(LOCK_OVERRIDES_KEY, JSON.stringify(v)),
+    });
   };
   return (
     <View style={styles.card}>

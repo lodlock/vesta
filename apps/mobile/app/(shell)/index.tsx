@@ -8,6 +8,7 @@ import {
   TouchableOpacity,
   KeyboardAvoidingView,
   Platform,
+  Alert,
   Linking,
   type NativeScrollEvent,
   type NativeSyntheticEvent,
@@ -255,6 +256,7 @@ export default function ChatScreen() {
             onPress={clearConversation}
             style={styles.headerBtn}
             activeOpacity={0.7}
+            testID="chat-new-header"
           >
             <Text style={styles.headerBtnText}>+</Text>
           </TouchableOpacity>
@@ -262,6 +264,7 @@ export default function ChatScreen() {
             onPress={() => router.navigate("/settings")}
             style={styles.headerBtn}
             activeOpacity={0.7}
+            testID="chat-settings-header"
           >
             <Text style={styles.headerBtnText}>&#9881;</Text>
           </TouchableOpacity>
@@ -496,7 +499,10 @@ export default function ChatScreen() {
               onPlanAction={(action, message) => {
                 switch (action) {
                   case "manage_usage":
-                    Linking.openURL(MANAGE_USAGE_URL).catch(() => undefined);
+                    Linking.openURL(MANAGE_USAGE_URL).catch((err: unknown) => {
+                      const reason = err instanceof Error ? err.message : String(err);
+                      Alert.alert(t("common.openLinkFailed.title"), t("common.openLinkFailed.body", { reason }));
+                    });
                     return;
                   case "try_again":
                     void retryPlanTurn(message.id, { clearUsageLimit: true });

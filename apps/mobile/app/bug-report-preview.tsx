@@ -49,24 +49,35 @@ export default function BugReportPreviewScreen() {
   const copy = async (content: string, done: string) => {
     try {
       await copySensitive(t("bug.title"), content);
-      noteHandedOut(shown, "copied");
-      setNote({ text: done });
     } catch (err) {
       setNote({ text: reasonOf(err), bad: true });
+      return;
     }
+    try {
+      noteHandedOut(shown, "copied");
+    } catch (err) {
+      console.warn("[bug-report-preview] noteHandedOut failed after copy:", err);
+    }
+    setNote({ text: done });
   };
   const save = async () => {
     setSaving(true);
+    let saved = false;
     try {
-      if (await saveText(fileNameFor(shown, format, reports.every((r) => r.incident.kind === "wish")), MIME[format], text)) {
-        noteHandedOut(shown, "exported");
-        setNote({ text: t("bug.saved") });
-      }
+      saved = await saveText(fileNameFor(shown, format, reports.every((r) => r.incident.kind === "wish")), MIME[format], text);
     } catch (err) {
       setNote({ text: reasonOf(err), bad: true });
+      return;
     } finally {
       setSaving(false);
     }
+    if (!saved) return;
+    try {
+      noteHandedOut(shown, "exported");
+    } catch (err) {
+      console.warn("[bug-report-preview] noteHandedOut failed after save:", err);
+    }
+    setNote({ text: t("bug.saved") });
   };
 
   const header = (

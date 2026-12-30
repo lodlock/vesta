@@ -45,6 +45,7 @@ import type { Memory, MemoryWithSource } from "../lib/storage/database";
 import type { Language } from "../lib/orchestrator/types";
 import { useKeyboardHeight, revealOffset } from "../lib/ui/keyboard";
 import { colors, spacing, radii } from "../lib/theme";
+import { t as tr } from "../lib/strings";
 
 type Category = Memory["category"];
 
@@ -212,6 +213,7 @@ export function sourceExcerpt(memory: MemoryWithSource): string | null {
 export default function MemoriesScreen() {
   const language = useChatStore((s) => s.language);
   const [memories, setMemories] = useState<MemoryWithSource[]>([]);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [filter, setFilter] = useState<Category | "all">("all");
   // Which card is open for editing, and the text in its field. One at a time:
   // two half-finished edits on screen is a way to save the wrong one.
@@ -304,8 +306,10 @@ export default function MemoriesScreen() {
         if (!ids.has(id)) cardLayouts.current.delete(id);
       }
       setMemories(next);
+      setLoadError(null);
     } catch (err) {
-      console.warn("[Memories] Failed to load memories:", err);
+      const reason = err instanceof Error ? err.message : String(err);
+      setLoadError(reason);
     }
   }, []);
 
@@ -545,7 +549,22 @@ export default function MemoriesScreen() {
           );
         })}
 
-        {memories.length === 0 && (
+        {loadError !== null && (
+          <View style={styles.errorBox} testID="memory-load-error">
+            <Text style={styles.errorText}>{tr("memories.loadFailed", { reason: loadError })}</Text>
+            <TouchableOpacity
+              style={styles.retryBtn}
+              onPress={() => void refresh()}
+              activeOpacity={0.7}
+              accessibilityRole="button"
+              testID="memory-retry"
+            >
+              <Text style={styles.retryText}>{tr("common.retry")}</Text>
+            </TouchableOpacity>
+          </View>
+        )}
+
+        {memories.length === 0 && loadError === null && (
           <View style={styles.emptyBox} testID="memory-empty">
             <Text style={styles.emptyTitle}>{t.empty}</Text>
             <Text style={styles.emptyHint}>{t.emptyHint}</Text>
@@ -688,4 +707,21 @@ const styles = StyleSheet.create({
     textAlign: "center",
     marginVertical: spacing.xl,
   },
+  errorBox: {
+    backgroundColor: colors.errorBg,
+    borderRadius: radii.md,
+    padding: spacing.md,
+    marginBottom: spacing.md,
+    gap: spacing.sm,
+  },
+  errorText: { color: colors.error, fontSize: 14 },
+  retryBtn: {
+    alignSelf: "flex-start",
+    paddingVertical: spacing.xs,
+    paddingHorizontal: spacing.md,
+    borderRadius: radii.sm,
+    borderWidth: 1,
+    borderColor: colors.error,
+  },
+  retryText: { color: colors.error, fontSize: 13, fontWeight: "600" },
 });

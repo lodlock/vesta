@@ -60,22 +60,32 @@ export function parseLimit(name: LimitName, text: string): number | null {
 export const limit = (name: LimitName): number => own[name] ?? LIMITS[name].standard;
 export const ownLimit = (name: LimitName): number | undefined => own[name];
 
+async function readLimits(): Promise<void> {
+  const raw: unknown = JSON.parse((await database().getConfig(KEY)) || "{}");
+  own = {};
+  for (const name of LIMIT_NAMES) {
+    const value = parseLimit(name, String((raw as Record<string, unknown> | null)?.[name] ?? ""));
+    if (value !== null) own[name] = value;
+  }
+}
+
 /** Reads once. What cannot be read leaves LODNARB's own values, and the next call tries again. */
 export function loadLimits(): Promise<void> {
-  reading ??= (async () => {
-    try {
-      const raw: unknown = JSON.parse((await database().getConfig(KEY)) || "{}");
-      own = {};
-      for (const name of LIMIT_NAMES) {
-        const value = parseLimit(name, String((raw as Record<string, unknown> | null)?.[name] ?? ""));
-        if (value !== null) own[name] = value;
-      }
-    } catch (err) {
-      reading = null;
-      console.warn("[Limits] could not be read:", err);
-    }
-  })();
+  reading ??= readLimits().catch((err) => {
+    reading = null;
+    console.warn("[Limits] could not be read:", err);
+  });
   return reading;
+}
+
+/** Re-reads limits for the Limits screen and rejects when storage cannot be read. */
+export function reloadLimits(): Promise<void> {
+  const next = readLimits().catch((err) => {
+    reading = null;
+    throw err;
+  });
+  reading = next.catch(() => {});
+  return next;
 }
 
 export async function saveLimit(name: LimitName, value: number | undefined): Promise<void> {

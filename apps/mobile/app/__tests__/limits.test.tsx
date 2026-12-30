@@ -5,9 +5,19 @@ import renderer, { act, type ReactTestRenderer } from "react-test-renderer";
 import { ScrollView, Text, TextInput, TouchableOpacity } from "react-native";
 
 const mockStored: Record<string, string> = {};
+let mockReadBroken = false;
+let mockLowMemoryReadBroken = false;
+let mockWriteBroken = false;
 jest.mock("../../lib/storage/database", () => ({
-  getConfig: async (key: string) => mockStored[key] ?? null,
-  setConfig: async (key: string, value: string) => { mockStored[key] = value; },
+  getConfig: async (key: string) => {
+    if (mockReadBroken) throw new Error("read failed");
+    if (mockLowMemoryReadBroken && key === "low_memory_action") throw new Error("low memory unreadable");
+    return mockStored[key] ?? null;
+  },
+  setConfig: async (key: string, value: string) => {
+    if (mockWriteBroken) throw new Error("disk full");
+    mockStored[key] = value;
+  },
 }));
 
 jest.mock("../../lib/bigmoe/npu-memory-device", () => ({ phoneMemory: async () => 16 * 2 ** 30 }));
@@ -87,4 +97,50 @@ it("the numbers are used", async () => {
   await saveLimit("npuCacheMib", 9000);
   expect(engineTuning({ coreKhz: null, freeBytes: 20 * 2 ** 30, modelBytes: 20e9, contextSize: 4096, contextExtraBytes: 0,
     compute: "npu_reads", dense: false }).cacheMib).toBe(9000);
+});
+
+it("reverts ModelMemory values and shows not-saved when persisting fails", async () => {
+  mockWriteBroken = false;
+  delete mockStored.limits;
+  delete mockStored.npu_keep_apps;
+  await act(async () => { tree = renderer.create(<LimitsScreen />); });
+  await act(async () => undefined);
+  const texts = () => tree.root.findAllByType(Text).map((x) => [x.props.children].flat().join("")).join("|");
+  mockWriteBroken = true;
+  await act(async () => { find("model-memory-less").find((n) => n.props.onPress)!.props.onPress(); });
+  expect(find("model-memory-reset")).toEqual([]);
+  expect(texts()).toContain("The value could not be saved.");
+  await act(async () => { find("model-memory-keep-apps").find((n) => n.props.onValueChange)!.props.onValueChange(true); });
+  expect(find("model-memory-keep-apps").find((n) => n.props.value !== undefined)!.props.value).toBe(false);
+  mockWriteBroken = false;
+  await act(async () => tree.unmount());
+});
+
+it("shows an error with retry instead of defaults when reading limits fails", async () => {
+  mockReadBroken = true;
+  await act(async () => { tree = renderer.create(<LimitsScreen />); });
+  expect(find("limits-error").length).toBeGreaterThan(0);
+  expect(find("limit-memories")).toHaveLength(0);
+
+  mockReadBroken = false;
+  await act(async () => { find("limits-retry").find((n) => n.props.onPress)!.props.onPress(); });
+  expect(find("limits-error")).toHaveLength(0);
+  expect(find("limit-memories").length).toBeGreaterThan(0);
+  await act(async () => tree.unmount());
+});
+
+it("still shows readable limits and shows retry only at the low-memory choice when only that read fails", async () => {
+  mockReadBroken = false;
+  mockLowMemoryReadBroken = true;
+  await act(async () => { tree = renderer.create(<LimitsScreen />); });
+  expect(find("limits-error")).toHaveLength(0);
+  expect(find("limit-memories").length).toBeGreaterThan(0);
+  expect(find("low-memory-error").length).toBeGreaterThan(0);
+  expect(find("low-memory-stop")).toHaveLength(0);
+
+  mockLowMemoryReadBroken = false;
+  await act(async () => { find("low-memory-retry").find((n) => n.props.onPress)!.props.onPress(); });
+  expect(find("low-memory-error")).toHaveLength(0);
+  expect(find("low-memory-stop").length).toBeGreaterThan(0);
+  await act(async () => tree.unmount());
 });

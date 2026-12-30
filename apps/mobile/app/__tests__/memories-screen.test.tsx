@@ -375,3 +375,19 @@ describe("the extraction queue stays internal", () => {
     expect(manager.listMemories).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("load failure", () => {
+  test("shows an error with retry instead of the empty state when reading fails", async () => {
+    const manager = jest.requireMock("../../lib/orchestrator/memory-manager");
+    manager.listMemories.mockRejectedValueOnce(new Error("db locked"));
+    const tree = await render();
+    expect(tree.root.findAllByProps({ testID: "memory-load-error" })).not.toHaveLength(0);
+    expect(tree.root.findAllByProps({ testID: "memory-empty" })).toHaveLength(0);
+    expect(allText(tree)).toContain("db locked");
+
+    mockMemories = [memory({ content: "recovered memory" })];
+    await press(tree.root.findAllByProps({ testID: "memory-retry" })[0]);
+    expect(tree.root.findAllByProps({ testID: "memory-load-error" })).toHaveLength(0);
+    expect(allText(tree)).toContain("recovered memory");
+  });
+});

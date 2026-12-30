@@ -39,6 +39,7 @@ jest.mock("../../lib/compute/hardware-report", () => ({ collectHardwareReport: a
 import BugReportScreen from "../bug-report";
 import BugReportPreviewScreen from "../bug-report-preview";
 import BugReportsScreen from "../bug-reports";
+import * as bugStore from "../../lib/bug-reports/store";
 import { createReport, getReport, getSettings, listReports, updateReport } from "../../lib/bug-reports/store";
 
 // React Native loads each part at first use; here, so that the first test does not pay for it.
@@ -190,4 +191,27 @@ it("offers the live figures around the fault, and says so when there are none", 
   mockFigures = ["utc,batteryC", "x,41"];
   await add();
   expect(getReport(id)).toMatchObject({ include: { figures: true }, attached: { figures: ["utc,batteryC", "x,41"] } });
+});
+
+it("still reports saved or copied when recording the hand-out fails afterwards", async () => {
+  const { id } = createReport(incident(), "draft", "details");
+  mockParams.ids = id;
+  const noteSpy = jest.spyOn(bugStore, "noteHandedOut").mockImplementation(() => {
+    throw new Error("sqlite busy");
+  });
+  const warnSpy = jest.spyOn(console, "warn").mockImplementation(() => {});
+  const textOfTree = () => tree.root.findAllByType(Text).map((x) => [x.props.children].flat().join("")).join(" | ");
+  try {
+    await mount(<BugReportPreviewScreen />);
+    await press("bug-save");
+    expect(textOfTree()).toContain("Saved.");
+    expect(textOfTree()).not.toContain("sqlite busy");
+
+    await press("bug-copy");
+    expect(textOfTree()).toContain("Copied.");
+    expect(textOfTree()).not.toContain("sqlite busy");
+  } finally {
+    noteSpy.mockRestore();
+    warnSpy.mockRestore();
+  }
 });
