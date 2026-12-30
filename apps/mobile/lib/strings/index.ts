@@ -1374,6 +1374,11 @@ export const EN = {
   "documents.removeFailed": "Could not remove document: {reason}",
   "common.openLinkFailed.title": "Could not open link",
   "common.openLinkFailed.body": "No browser opened this page. {reason}",
+  "frontier.modelNameRequired": "Display name cannot be empty.",
+  "frontier.deleteModel.title": "Delete model",
+  "frontier.deleteModel.body": "Delete \"{name}\"?",
+  "frontier.deleteModel.cancel": "Cancel",
+  "frontier.deleteModel.confirm": "Delete",
 } as const;
 
 export type StringId = keyof typeof EN;

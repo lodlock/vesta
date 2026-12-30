@@ -3,7 +3,7 @@
 
 import React from "react";
 import renderer, { act, type ReactTestRenderer } from "react-test-renderer";
-import { Text, TextInput, TouchableOpacity } from "react-native";
+import { Alert, Text, TextInput, TouchableOpacity } from "react-native";
 import { expoSqliteOver, tempSqliteFile } from "../../lib/storage/__tests__/real-sqlite";
 import FrontierProvidersScreen from "../frontier-providers";
 import * as plan from "../../lib/chatgpt-plan/profiles";
@@ -328,5 +328,42 @@ describe("custom provider form", () => {
     const tree = await mount();
     const scroll = tree.root.findAllByProps({ testID: "frontier-scroll" }).find((n) => n.props.keyboardShouldPersistTaps);
     expect(scroll?.props.keyboardShouldPersistTaps).toBe("handled");
+  });
+
+  it("clears context window, refuses blank display name on edit, and confirms before deleting a model", async () => {
+    const tree = await mount();
+    await press(tree, "template-openai_compatible_api");
+    await type(tree, "add-id", "local-llm");
+    await type(tree, "add-name", "Local LLM");
+    await type(tree, "add-extra", "http://192.168.1.10:1234");
+    await press(tree, "add-create");
+    await press(tree, "open-local-llm");
+
+    await type(tree, "model-id-local-llm", "m1");
+    await type(tree, "model-name-local-llm", "Model One");
+    await type(tree, "model-context-local-llm", "32768");
+    await press(tree, "save-model-local-llm");
+    expect(texts(card(tree, "local-llm")).join(" ")).toContain("32768");
+
+    await press(tree, "edit-model-local-llm-m1");
+    await type(tree, "model-name-local-llm", "");
+    await press(tree, "save-model-local-llm");
+    expect(texts(tree.root).join(" ")).toContain("Display name cannot be empty.");
+
+    await type(tree, "model-name-local-llm", "Model One");
+    await type(tree, "model-context-local-llm", "");
+    await press(tree, "save-model-local-llm");
+    expect(texts(card(tree, "local-llm")).join(" ")).not.toContain("32768");
+
+    const alertSpy = jest.spyOn(Alert, "alert").mockImplementation(() => {});
+    try {
+      await press(tree, "delete-model-local-llm-m1");
+      expect(alertSpy).toHaveBeenCalledTimes(1);
+      expect(texts(card(tree, "local-llm")).join(" ")).toContain("Model One");
+      await act(async () => { await alertSpy.mock.calls[0][2]![1].onPress!(); });
+      expect(texts(card(tree, "local-llm")).join(" ")).not.toContain("Model One");
+    } finally {
+      alertSpy.mockRestore();
+    }
   });
 });

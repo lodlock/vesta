@@ -1,5 +1,6 @@
 import { useCallback, useRef, useState } from "react";
-import { View, Text, TouchableOpacity, StyleSheet } from "react-native";
+import { Alert, View, Text, TouchableOpacity, StyleSheet } from "react-native";
+import { t } from "../lib/strings";
 import { useFocusEffect, useRouter } from "expo-router";
 import {
   createCustomProvider,
@@ -247,12 +248,29 @@ function ModelsEditor({ provider: p, run }: { provider: EffectiveProvider; run: 
     if (!record) throw new Error(`Provider ${p.id} is missing`);
     const existing = await readCustomModel(p.id, id.trim());
     const tokens = context.trim() ? Number(context.trim()) : null;
+    if (existing && !name.trim()) {
+      throw new Error(t("frontier.modelNameRequired"));
+    }
     const draft = existing
-      ? { ...existing, displayName: name.trim() || existing.displayName, contextWindowTokens: tokens ?? existing.contextWindowTokens }
+      ? { ...existing, displayName: name.trim(), contextWindowTokens: tokens }
       : customModelStub(record, { id: id.trim(), displayName: name.trim(), contextWindowTokens: tokens });
     await upsertCustomModel(draft);
     setId(""); setName(""); setContext("");
   });
+  const confirmDeleteModel = (m: EffectiveProvider["models"][number]) => {
+    Alert.alert(
+      t("frontier.deleteModel.title"),
+      t("frontier.deleteModel.body", { name: m.displayName }),
+      [
+        { text: t("frontier.deleteModel.cancel"), style: "cancel" },
+        {
+          text: t("frontier.deleteModel.confirm"),
+          style: "destructive",
+          onPress: () => run(() => deleteCustomModel(p.id, m.id)),
+        },
+      ],
+    );
+  };
   return (
     <View style={styles.block}>
       <Text style={styles.heading}>Models</Text>
@@ -263,7 +281,7 @@ function ModelsEditor({ provider: p, run }: { provider: EffectiveProvider; run: 
             setId(m.id); setName(m.displayName);
             setContext(m.contextWindowTokens.fact.state === "known" ? String(m.contextWindowTokens.fact.value) : "");
           }} />
-          <Button label="Delete" testID={`delete-model-${p.id}-${m.id}`} onPress={() => run(() => deleteCustomModel(p.id, m.id))} />
+          <Button label="Delete" testID={`delete-model-${p.id}-${m.id}`} onPress={() => confirmDeleteModel(m)} />
         </View>
       ))}
       <FormField label="Model ID" placeholder="qwen3-8b" value={id} onChangeText={setId} autoCapitalize="none" autoCorrect={false}
