@@ -203,6 +203,7 @@ export default function DocumentsScreen() {
             style={styles.removeBtn}
             activeOpacity={0.7}
             disabled={busy}
+            testID={`documents-remove-${doc.id}`}
           >
             <Text style={styles.removeText}>{t.remove}</Text>
           </TouchableOpacity>
@@ -238,6 +239,7 @@ export default function DocumentsScreen() {
           style={styles.importBtn}
           onPress={handleImport}
           activeOpacity={0.7}
+          testID="documents-import"
         >
           <Text style={styles.importBtnText}>{t.importBtn}</Text>
         </TouchableOpacity>

@@ -96,15 +96,11 @@ describe("DocumentsScreen", () => {
     await act(async () => { tree = renderer.create(<DocumentsScreen />); });
     expect(allText(tree)).toContain("No documents imported yet.");
 
-    const importBtn = tree.root.findAll((n) => n.props.onPress && allText({ toJSON: () => n.children } as ReactTestRenderer).includes("Import Document"))[0];
-    expect(importBtn).toBeDefined();
-    await act(async () => { importBtn.props.onPress(); });
+    await press(tree, "documents-import");
     expect(mockImportAndIndexDocument).toHaveBeenCalledTimes(1);
     expect(allText(tree)).toContain("doc.txt");
 
-    const removeBtn = tree.root.findAll((n) => n.props.onPress && allText({ toJSON: () => n.children } as ReactTestRenderer).includes("Remove"))[0];
-    expect(removeBtn).toBeDefined();
-    await act(async () => { removeBtn.props.onPress(); });
+    await press(tree, "documents-remove-d1");
     expect(alertSpy).toHaveBeenCalledTimes(1);
     await act(async () => { alertSpy.mock.calls[0][2]![1].onPress!(); });
     expect(mockRemoveDocument).toHaveBeenCalledWith("d1");
@@ -117,8 +113,7 @@ describe("DocumentsScreen", () => {
     mockRemoveDocument.mockRejectedValueOnce(new Error("delete failed"));
 
     await act(async () => { tree = renderer.create(<DocumentsScreen />); });
-    const removeBtn = tree.root.findAll((n) => n.props.onPress && allText({ toJSON: () => n.children } as ReactTestRenderer).includes("Remove"))[0];
-    await act(async () => { removeBtn.props.onPress(); });
+    await press(tree, "documents-remove-d1");
     const onConfirm = alertSpy.mock.calls[0][2]![1].onPress!;
     alertSpy.mockClear();
     await act(async () => { await onConfirm(); });

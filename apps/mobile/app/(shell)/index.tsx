@@ -256,6 +256,7 @@ export default function ChatScreen() {
             onPress={clearConversation}
             style={styles.headerBtn}
             activeOpacity={0.7}
+            testID="chat-new-header"
           >
             <Text style={styles.headerBtnText}>+</Text>
           </TouchableOpacity>
@@ -263,6 +264,7 @@ export default function ChatScreen() {
             onPress={() => router.navigate("/settings")}
             style={styles.headerBtn}
             activeOpacity={0.7}
+            testID="chat-settings-header"
           >
             <Text style={styles.headerBtnText}>&#9881;</Text>
           </TouchableOpacity>
