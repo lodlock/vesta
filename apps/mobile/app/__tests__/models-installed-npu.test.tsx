@@ -143,6 +143,31 @@ it("offers Continue for a download that stopped, and no Verify", async () => {
   expect(mockState.continueDownload).toHaveBeenCalledWith("Big");
 });
 
+it("shows Canceling… on an installed row download when cancel is in flight", async () => {
+  const row = model("Qwen3-1.7B", { state: "downloading" });
+  mockState.progress = {
+    [row.id]: {
+      modelId: row.id,
+      status: "downloading",
+      bytesWritten: 50,
+      bytesTotal: 100,
+      etaSeconds: 10,
+    },
+  };
+  mockState.npuCanceling = { [row.id]: true };
+  await renderScreen([row]);
+  const [card] = installedRow(row);
+  expect(textLines(card)).toContain("Canceling…");
+});
+
+it("disables Check hub while a hub check is already running", async () => {
+  mockState.npuHub = { snapshot: null, checking: true, error: null };
+  await renderScreen([]);
+  const checkBtn = button(tree.root, "Check hub");
+  expect(checkBtn).toBeDefined();
+  expect(checkBtn.props.disabled).toBe(true);
+});
+
 afterEach(async () => {
   if (tree) await act(async () => tree.unmount());
   jest.restoreAllMocks();
