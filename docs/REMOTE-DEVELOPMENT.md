@@ -126,10 +126,10 @@ On GitHub:
 | Step | Expectation |
 |---|---|
 | Type check and tests | 2 to 3 minutes (measured) |
-| App, after approval | 30 minutes (measured without music); it has no cache and needs none |
+| App, after approval | 30 minutes (measured with music); it has no cache and needs none |
 | Bestagon engine, from the cache or its release | a few minutes |
 | Bestagon engine compiled, compiler cached | 7.5 minutes (measured) |
 | Bestagon engine compiled, nothing cached | 1 h 44 min (measured) |
 | Music engine, not cached | 3 minutes (measured); it starts after the Bestagon engine |
 
-The app is about 61 MB with the engine (measured on a PC build).
+The app is 63 MB with both engines (0.4.1.18273).

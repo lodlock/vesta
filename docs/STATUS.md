@@ -8,30 +8,34 @@ changes it. Details belong in the document of the subsystem, faults in [BUGS.md]
 ## Where things stand
 
 - **Branch:** `trip-build` has everything. `main` is still the state of the original project.
-- **Last app:** 0.4.1.14054, built on a PC from commit `120f7f5`, profile `public`, official key. It passed
-  8,007 tests, 23 Kotlin tests, the signature check and the public gate. SHA-256
-  `da80ffa59831b9af1d188b839a23be00a628d0ff68bf86e2daa2e8b99b6fa1b5`. No result from a phone yet.
-  The app before it is 0.4.1.13094, commit `8233287`.
+- **Last app:** 0.4.1.18273, the first one signed on GitHub (prerelease `apk-18273`, 30 December), from commit
+  `3db1ed6`, profile `public`, official key, with music. SHA-256
+  `db39df5f61aa04d3e688af2f9006bd94668d4676c30c06ab970e721305d187a4`. On a phone: installed over 14054, the chats were
+  kept, a small and a large model answered; **music could not be used** (buttons without effect, masked fields), and
+  a 4B model on the NPU went through loading several times.
+  The app before it is 0.4.1.14054, commit `120f7f5`; then 0.4.1.13094, commit `8233287`.
 - **Stored data:** version 26 (adds the `music_songs` table, metadata and byte counts only),
   25 in 14054, 24 in 13094 (`lib/storage/database.ts`). Going back is covered in
   RELEASING.md, "Going back to an older version".
-- **Official Music add-on:** merged on 29 December 2026, not in an app yet. Hidden until enabled in Settings or Discover. Drawn with
+- **Official Music add-on:** in the app since 0.4.1.18273, usable only from the next one on. Hidden until enabled in Settings or Discover. Drawn with
   vendored PTE (`d4c894016d9a`, verified in `lib/music/__tests__/pte-vendor.test.ts`) and LODNARB colours.
   The engine is YuE2 (RELEASING.md, "Music engine"); GitHub makes exactly the pinned file. No song has been made inside
   LODNARB on a phone.
 - **NPU engine:** Bestagon v0.2.0-rc.1 (`apps/mobile/plugins/bestagon-source.json`), with suspending. The pair was
   tried on a phone outside LODNARB. The expert cache is a fixed 2500 MB (BIGMOE-BACKEND.md): "auto" left 0.6 GB free.
 - **GitHub:** the tests and the Bestagon engine (1 h 44 min, now stored) have passed there, and the signing key opens.
-  A test build without the key and with music passed on 30 December (`3db1ed6`, 27 minutes for the app). No signed app yet.
+  A test build without the key and with music passed on 30 December (`3db1ed6`, 27 minutes for the app), and the first signed app the same day (29 minutes).
 - **Off on purpose:** the Vulkan engine (variable `VULKAN_ENGINE`), GenieX and QNN (not in a public app).
 
-## What the next app adds to 0.4.1.14054
+## What the next app adds to 0.4.1.18273
 
-- Music: songs made on the phone with YuE2, on a page that is hidden until it is switched on.
-- The chat model leaves memory for a song and comes back with the conversation it had read.
-- Android's cloud backup only when it is switched on in Settings.
-- The diagnostic report can go into a bug report.
-- A new NPU engine, with a fixed cache of 2500 MB for expert models.
+- A Music page that works: buttons, readable fields, downloads one at a time, and a message for every refusal.
+  Tested with the real PTE dispatcher on a PC; no song has been made on a phone yet.
+- Shake the phone to start a bug report. It asks first, and can be switched off.
+- The live figures can be put away as a tab at the screen edge.
+- The check of the NPU against the CPU runs once per model and engine, no longer once per app version.
+- The label of an answer says what really ran, and why when that differs from the chosen mode.
+- Errors are shown on the banner in the chat and when a model is imported.
 
 **Exists, but not in it:**
 
@@ -44,7 +48,8 @@ changes it. Details belong in the document of the subsystem, faults in [BUGS.md]
 
 ## Next steps, in this order
 
-1. The first signed app from *Public APK*, from the commit that passed as a test build.
+1. The next signed app from *Public APK*, then its Music page on a phone: every button, both downloads, one song,
+   and the chat model's return.
 2. Faults that the owner reports from the phone. They come before everything else.
 3. The phone checks below, by the owner. Write each result into BUGS.md or the subsystem's document.
 4. Then new work: `DEVELOPMENT_INDEX.md`, and the "Open" table in [LIMITS.md](LIMITS.md).

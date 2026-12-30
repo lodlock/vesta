@@ -5109,6 +5109,15 @@ row; it now asks the engine.
   Android's lint refused the backup rules: they excluded areas that their one `include` had already left out.
   The nine lines are gone, the protection is the same. Lint now runs on a PC first (RELEASING.md, "Lint on a PC").
 
+### 174. The Music page of 0.4.1.18273 could not be used
+**Status:** Fixed in code and tested on a PC; not tried on a phone.
+
+- No button had an effect: PTE's dispatcher refuses an action from a control that the template does not declare,
+  and the page threw the refusal away. The components now call the host's handlers directly, and a refusal is shown.
+- The style, lyrics and score fields were marked sensitive and masked like passwords.
+- The page's tests had used a stand-in for the dispatcher. They now press the real buttons through the real one
+  (`app/__tests__/music-page-066.test.tsx`).
+
 ## Existing parked issues
 
 ### 19. Ambiguous world-time follow-up can fall into old chat
