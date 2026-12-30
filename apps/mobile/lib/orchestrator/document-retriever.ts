@@ -4,7 +4,8 @@
 // No sqlite-vec — Expo's SQLite can't load extensions; at personal-document
 // scale (a few thousand chunks) a plain in-memory scan is more than fast enough.
 
-import { embed, EMBED_QUERY_PREFIX, EmbeddingModelMissingError } from "../llm/embed-engine";
+import { embed, EMBED_QUERY_PREFIX, EmbeddingEngineBusyError, EmbeddingModelMissingError } from "../llm/embed-engine";
+import { t } from "../strings";
 import { getAllChunks, getDocuments, type StoredChunk } from "../storage/database";
 import type { ToolCallResult, Language } from "./types";
 import { limit, loadLimits } from "../limits";
@@ -48,6 +49,13 @@ export async function queryDocuments(
     const [vec] = await embed([EMBED_QUERY_PREFIX + query]);
     queryVec = vec;
   } catch (err) {
+    if (err instanceof EmbeddingEngineBusyError) {
+      return {
+        success: false,
+        message: t("documents.error.engineBusy"),
+        error: "engine busy",
+      };
+    }
     if (err instanceof EmbeddingModelMissingError) {
       return {
         success: false,

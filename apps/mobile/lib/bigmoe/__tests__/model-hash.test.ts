@@ -124,7 +124,7 @@ describe("bigmoe model hashing (brief 045 §B.3 & §B.4)", () => {
       }),
     ).rejects.toThrow(/cancelled/i);
     expect(hashFile).toHaveBeenCalledTimes(1);
-    expect(events.length).toBeGreaterThanOrEqual(2);
+    expect(events.length).toBeGreaterThanOrEqual(1);
   });
 
   it("never exposes a fake audio player in production fallback", async () => {

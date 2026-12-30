@@ -358,6 +358,19 @@ class BigMoeEngineProcessTest {
         assertEquals(40123, BigMoeEngineProcess.readPort(file))
     }
 
+    @Test fun `B4 hash cancel gate cancels only matching token and allows later hash`() {
+        val gate = BigMoeHashCancelGate()
+        val first = gate.begin()
+        assertFalse(gate.isCancelled(first))
+        gate.cancel()
+        assertTrue(gate.isCancelled(first))
+        val second = gate.begin()
+        assertTrue(gate.isCancelled(first))
+        assertFalse(gate.isCancelled(second))
+        gate.cancel()
+        assertTrue(gate.isCancelled(second))
+    }
+
     private fun expect(code: String, block: () -> Unit): BigMoeException {
         try {
             block()

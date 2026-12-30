@@ -255,6 +255,21 @@ internal class BigMoeWindow(
 /** A start or stop that did not work, with a code the TypeScript side classifies. */
 internal class BigMoeException(val code: String, message: String) : Exception(message)
 
+/**
+ * Request-number gate for model hashing (Brief 061 B4):
+ * - A cancel increments the counter so an in-flight hash sees its token is stale.
+ * - A later hash captures a fresh token without wiping out an earlier cancel.
+ */
+internal class BigMoeHashCancelGate {
+    private val generation = java.util.concurrent.atomic.AtomicLong(0L)
+
+    fun begin(): Long = generation.get()
+
+    fun cancel(): Long = generation.incrementAndGet()
+
+    fun isCancelled(token: Long): Boolean = generation.get() != token
+}
+
 /** The last output of the engine, and separately every line about the NPU. */
 internal class BigMoeLog(private val maxChars: Int = 4000, private val maxNotes: Int = 40) {
     private val tail = ArrayDeque<String>()

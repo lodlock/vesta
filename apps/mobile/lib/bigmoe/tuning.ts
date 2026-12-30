@@ -76,14 +76,14 @@ export function carefulTuning(input: Pick<TuningInput, "coreKhz" | "contextSize"
 export function engineTuning(input: TuningInput): EngineTuning {
   const careful = carefulTuning(input);
   if (input.dense) return careful;
-  if (input.freeBytes === null) return { ...careful, fast: true, cacheMib: cacheLimit() };
+  const whole = input.modelBytes === null ? Infinity : Math.max(MIN_CACHE_MIB, Math.ceil(input.modelBytes / MIB));
+  if (input.freeBytes === null) return { ...careful, fast: true, cacheMib: Math.min(cacheLimit(), whole) };
   const room = Math.floor((input.freeBytes - input.contextExtraBytes) / MIB) - RESERVE_MIB;
   if (room < MIN_CACHE_MIB) return careful;
   // The CPU gains nothing from the wide batch, and a batch wider than the context is refused. It
   // must also leave twice the smallest cache, or writing pays for faster reading.
   const wide = input.compute === "npu_reads" && input.contextSize >= WIDE_BATCH &&
     room - WIDE_BATCH_MIB >= 2 * MIN_CACHE_MIB;
-  const whole = input.modelBytes === null ? Infinity : Math.max(MIN_CACHE_MIB, Math.ceil(input.modelBytes / MIB));
   return {
     ...careful, fast: true, microBatch: wide ? WIDE_BATCH : careful.microBatch,
     cacheMib: Math.min(cacheLimit(), room - (wide ? WIDE_BATCH_MIB : 0), whole),

@@ -84,6 +84,8 @@ export interface BigMoeBackendPorts {
   };
   /** Null for an expert model. */
   savedShape: (modelId: string) => Promise<DenseShape | null>;
+  /** Loads saved user limits before starting/restoring a model on cold launch. */
+  loadLimits?: () => Promise<void>;
   /** Read at every engine start, so a change applies from the next one. */
   npuWaitSeconds: () => Promise<number>;
   /** A model may take only what is free. */
@@ -476,6 +478,10 @@ export class BigMoeBackend implements ModelBackend {
       await this.unload();
       return { mode: "unloaded", reason: "model_hash_unavailable" };
     }
+    if (opts?.isCancelled?.()) {
+      // Cancel arrived while hashing finished: do NOT suspend or unload the chat.
+      return { mode: "hash_cancelled", reason: "hash_cancelled" };
+    }
     session.modelSha256 = modelSha256;
     let res;
     try {
@@ -617,7 +623,14 @@ export class BigMoeBackend implements ModelBackend {
     if (this.session) {
       await this.unload();
     }
-    if (saved.model.id) this.computes.set(saved.model.id, saved.compute);
+    // Load user limits and the saved model shape before start() without overwriting saved.compute.
+    await this.ports.loadLimits?.();
+    if (saved.model.id) {
+      const shape = await this.ports.savedShape(saved.model.id).catch(() => null);
+      if (shape) this.dense.add(saved.model.id);
+      else this.dense.delete(saved.model.id);
+      this.computes.set(saved.model.id, saved.compute);
+    }
     try {
       await this.ports.marked(saved.model, saved.compute, async () => {
         this.loading = { cancelled: false };

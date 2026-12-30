@@ -120,6 +120,18 @@ export async function collectFacts(when: Fact["when"]): Promise<Fact[]> {
         .samplingLines(last.backend, last.requestedSampling).map((l) => `${l.label} ${l.value}`).join(", ")));
   }
 
+  const musicDiag = await attempt(() =>
+    (require("../music/store") as typeof import("../music/store")).getMusicDiagnosticFacts());
+  if (musicDiag) {
+    facts.add("engine", "musicBuiltIn", musicDiag.builtIn);
+    facts.add("engine", "musicEnabled", musicDiag.enabled);
+    facts.add("engine", "musicEngineVersion", musicDiag.engineVersion);
+    facts.add("engine", "musicLastStage", musicDiag.lastStage);
+    facts.add("engine", "musicLastErrorCode", musicDiag.lastErrorCode);
+    facts.add("engine", "musicDeviceUsed", musicDiag.deviceUsed);
+    facts.add("engine", "musicChatRestored", musicDiag.chatRestored);
+  }
+
   facts.add("settings", "language", config?.language);
   facts.add("settings", "threads", config?.perf.threads);
   facts.add("settings", "keepInMemory", config?.perf.useMlock);

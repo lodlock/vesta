@@ -5,7 +5,8 @@
 import { v4 as uuid } from "uuid";
 import { parseDocument } from "./parsers";
 import { chunkText, estimateTokens } from "./chunker";
-import { embed, EMBED_DOC_PREFIX } from "../llm/embed-engine";
+import { embed, EMBED_DOC_PREFIX, EmbeddingEngineBusyError } from "../llm/embed-engine";
+import { currentEngineOwner } from "../llm/engine-owner";
 import {
   saveDocument,
   saveChunks,
@@ -37,6 +38,9 @@ export async function importAndIndexDocument(
   sizeBytes: number,
   onProgress?: (p: IndexProgress) => void,
 ): Promise<DocumentRecord> {
+  if (currentEngineOwner()?.surface === "system") {
+    throw new EmbeddingEngineBusyError();
+  }
   onProgress?.({ phase: "parsing", done: 0, total: 1 });
   const text = await parseDocument(sourceUri, filename, mime);
   if (!text.trim()) throw new EmptyDocumentError();

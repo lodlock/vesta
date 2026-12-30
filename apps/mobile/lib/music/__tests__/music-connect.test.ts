@@ -9,6 +9,16 @@ jest.mock("../../storage/database", () => ({
     mockConfig[k] = v;
   }),
 }));
+jest.mock("../../models/model-registry", () => ({
+  getActiveModel: jest.fn(async () => ({ id: "m1" })),
+  getModelById: jest.fn(async () => null),
+}));
+jest.mock("../../native/bigmoe", () => ({
+  bigMoeNative: jest.fn(() => null),
+}));
+jest.mock("../../bigmoe/settings", () => ({
+  currentCompute: jest.fn(async () => ({ compute: "npu_reads", automatic: false })),
+}));
 
 import { acquireEngine, currentEngineOwner, releaseEngine, __resetEngineOwnerForTests } from "../../llm/engine-owner";
 import type { SavedBigMoeChat } from "../../llm/backends/bigmoe-backend";
