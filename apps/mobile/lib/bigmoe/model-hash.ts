@@ -138,6 +138,9 @@ export async function computeModelSha256(params: ComputeModelHashParams): Promis
       bytesTotal,
     });
     const digest = normalizeSha256(await hashFile(partPaths[i]));
+    if (isCancelled?.()) {
+      throw new Error("Model hash cancelled.");
+    }
     if (!digest) throw new Error("Invalid SHA-256 digest returned for model part.");
     partHashes.push(digest);
     if (hasCompleteStats) bytesDone += stats[i].sizeBytes;

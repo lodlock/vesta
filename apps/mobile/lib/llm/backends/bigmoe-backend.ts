@@ -478,6 +478,10 @@ export class BigMoeBackend implements ModelBackend {
       await this.unload();
       return { mode: "unloaded", reason: "model_hash_unavailable" };
     }
+    if (opts?.isCancelled?.()) {
+      // Cancel arrived while hashing finished: do NOT suspend or unload the chat.
+      return { mode: "hash_cancelled", reason: "hash_cancelled" };
+    }
     session.modelSha256 = modelSha256;
     let res;
     try {

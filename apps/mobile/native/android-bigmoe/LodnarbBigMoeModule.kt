@@ -18,7 +18,6 @@ import java.io.File
 import java.security.MessageDigest
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * The BigMoE engine for JavaScript: start and stop its process, say how it is doing.
@@ -44,7 +43,7 @@ class LodnarbBigMoeModule(reactContext: ReactApplicationContext) : ReactContextB
     private data class HashCacheEntry(val size: Long, val mtime: Long, val sha256: String)
     private val fileHashCache = HashMap<String, HashCacheEntry>()
     @Volatile private var hashCacheLoaded = false
-    private val hashCancelled = AtomicBoolean(false)
+    private val hashCancelGate = BigMoeHashCancelGate()
     @Volatile private var listenerCount = 0
 
     @ReactMethod
@@ -278,16 +277,17 @@ class LodnarbBigMoeModule(reactContext: ReactApplicationContext) : ReactContextB
 
     @ReactMethod
     fun cancelHash(promise: Promise) {
-        hashCancelled.set(true)
+        hashCancelGate.cancel()
         promise.resolve(null)
     }
 
     /** Real SHA-256 of a model file inside the app's models folder, persisted on disk by (path, size, mtime). */
     @ReactMethod
     fun hashFile(path: String, promise: Promise) {
-        hashCancelled.set(false)
+        val hashToken = hashCancelGate.begin()
         hashWorker.execute {
             try {
+                if (hashCancelGate.isCancelled(hashToken)) throw HashCancelledException()
                 val verdict = GgufModelPathGuard(modelsDir).check(path)
                 if (verdict is GgufModelPathGuard.Verdict.Refused) {
                     throw BigMoeException(ERR_MODEL, verdict.reason)
@@ -301,13 +301,14 @@ class LodnarbBigMoeModule(reactContext: ReactApplicationContext) : ReactContextB
                 val digest = if (cached != null && cached.size == size && cached.mtime == mtime) {
                     cached.sha256
                 } else {
-                    sha256File(file, emitProgress = true, totalBytes = size).also { hash ->
+                    sha256File(file, emitProgress = true, totalBytes = size, hashToken = hashToken).also { hash ->
                         synchronized(fileHashCache) {
                             fileHashCache[path] = HashCacheEntry(size, mtime, hash)
                             persistHashCache()
                         }
                     }
                 }
+                if (hashCancelGate.isCancelled(hashToken)) throw HashCancelledException()
                 promise.resolve(digest)
             } catch (e: HashCancelledException) {
                 promise.reject("BIGMOE_HASH_CANCELLED", "Model hash cancelled.", e)
@@ -390,16 +391,19 @@ class LodnarbBigMoeModule(reactContext: ReactApplicationContext) : ReactContextB
         return dir
     }
 
-    private fun sha256IfExists(file: File): String? = if (file.isFile) sha256File(file, emitProgress = false, totalBytes = file.length()) else null
+    private fun sha256IfExists(file: File): String? =
+        if (file.isFile) sha256File(file, emitProgress = false, totalBytes = file.length(), hashToken = null) else null
 
-    private fun sha256File(file: File, emitProgress: Boolean, totalBytes: Long): String {
+    private fun sha256File(file: File, emitProgress: Boolean, totalBytes: Long, hashToken: Long?): String {
         val md = MessageDigest.getInstance("SHA-256")
         var done = 0L
         var lastEmitMs = 0L
         file.inputStream().use { input ->
             val buf = ByteArray(1 shl 20)
             while (true) {
-                if (emitProgress && hashCancelled.get()) throw HashCancelledException()
+                if (emitProgress && hashToken != null && hashCancelGate.isCancelled(hashToken)) {
+                    throw HashCancelledException()
+                }
                 val n = input.read(buf)
                 if (n <= 0) break
                 md.update(buf, 0, n)
@@ -424,7 +428,7 @@ class LodnarbBigMoeModule(reactContext: ReactApplicationContext) : ReactContextB
     override fun invalidate() {
         engine.abandon()
         holdWakeLock(false)
-        hashCancelled.set(true)
+        hashCancelGate.cancel()
         hashWorker.shutdownNow()
         worker.shutdown()
         timer.shutdown()
