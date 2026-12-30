@@ -1,5 +1,10 @@
 {
   "repository": "lodlock/Bestagon",
-  "commit": "75d97edfcc2df24baf8770ea66436528747e0a83",
-  "suspend": true
+  "commit": "308ce7ae3b8a0970f65ec755a8fa6b76f1de4b7e",
+  "suspend": true,
+  "release": {
+    "tag": "v0.2.0-rc.1",
+    "file": "bestagon-bigmoe-arm64-v8a.tar.gz",
+    "sha256": "49ea71753f2cee4497fe2c1b14240cdef3a9131267217a760a938af4bbbf8c3c"
+  }
 }

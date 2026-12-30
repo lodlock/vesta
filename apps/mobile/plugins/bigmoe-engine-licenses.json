@@ -1,0 +1,22 @@
+{
+  "Android-NDK/sysroot-NOTICE": "0ed879a95b81b7d73beb4bc8ca5d1899ce5e3d65cedecbb9b642fc34d00005e8",
+  "Android-NDK/toolchain-NOTICE": "f96f763beb66a7ba7a667647fc64c0226ace875e590c831fdd9579ec1c1d91e1",
+  "Bestagon-LICENSE": "c10dbf20372183b782bd8458cdc58c2870df1cc8bf43eecf26526a30a435652f",
+  "Bestagon-NOTICE": "e5625e032827ba4a917624053804f1436a9e62a628f9ec088cfccb6b69dc5226",
+  "Bestagon-third-party/LLVM-compiler-rt-LICENSE.txt": "1a8f1058753f1ba890de984e48f0242a3a5c29a6a8f2ed9fd813f36985387e8d",
+  "Bestagon-third-party/MIT-halide-tinygrad-lightforge.txt": "08b87462dfeac79467a9bb38cc0e575f212f303fe0456fa1e530ff5c375ba9c6",
+  "Bestagon-third-party/QAIC-BSD-3-Clause-Clear.txt": "9ce6fa22c4212bd23e3de4a1efc97543ef9df75c911bc740b5fc504fc7af419c",
+  "Bestagon-third-party/fastrpc-BSD-3-Clause.txt": "683e80f5436e6b0761139e626d2c764870ea0ed19b14916ef4c82772b99c4d44",
+  "Bestagon-third-party/freesched-Apache-2.0.txt": "c95bae1d1ce0235ecccd3560b772ec1efb97f348a79f0fbe0a634f0c2ccefe2c",
+  "Bestagon-third-party/llama.cpp-adapted-code.txt": "b956436e92148840b0c14673ab2eda303635f85ebe2d48768a5121fe79f13d22",
+  "BigMoeOnEdge-LICENSE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+  "BigMoeOnEdge-THIRD_PARTY_LICENSES": "2c115c785ffd8e81861cad4005ed680d6381b0001a49ef09349b0e66d5d56079",
+  "README.txt": "e6e4c34857c541c54e03e87f1fab85d47fa9e2afb231c55cfa4561ec648fc484",
+  "llama.cpp-LICENSE": "94f29bbed6a22c35b992c5c6ebf0e7c92f13b836b90f36f461c9cf2f0f1d010d",
+  "llama.cpp-vendor/json-AUTHORS": "fae05016764db6379fff3ec98f4edc7737dfdd002afa07e0895f1a629e9f1e95",
+  "llama.cpp-vendor/json-LICENSE": "c0d068392ea65358b798b8c165103560f06e9e3b38c4ab4e2d8810a7b931af86",
+  "llama.cpp-vendor/rotate-bits-LICENSE": "ca0b44aec101afb6b46f4c39b23369fa06a64fb9c0add37c2689d702156fee55",
+  "llama.cpp-vendor/sha256-LICENSE": "b81d0022ca6367918c67b57e9647d3513ee58809fd4b0ef0b3492f1356bced25",
+  "llama.cpp-vendor/xxHash-LICENSE": "6ffedbc0f7878612d2b23589f1ff2ab15633e1df7963a5d9fc750ec5500c7e7a",
+  "picolibc-NOTICES.txt": "78667cf37b5ce56b5c8f706cc404f15ddd69f9e19fb96e227ec4d5d7d3cb67cd"
+}

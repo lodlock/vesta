@@ -516,9 +516,16 @@ script was run on Linux on a PC, with the same NDK and a newer CMake (4.1.2).
 
 The Bestagon engine runs chat models on the phone's NPU without any Qualcomm
 file. It is two files that only work together, `libbestagon-bigmoe-server.so`
-and `libbestagon-bigmoe-htp-v81.so`. A binary copied from a PC is not used:
-`public-apk.yml` compiles both from public sources, in a job of its own that has
-no secrets. Its first run on GitHub passed on 29 December 2026.
+and `libbestagon-bigmoe-htp-v81.so`. A job of `public-apk.yml` without secrets gets
+them, in this order:
+
+1. the engine it kept from an earlier run (cache);
+2. the finished one of Bestagon's release (`scripts/fetch-engine.js`), whose archive has its hash in the pin;
+3. compiled from public sources, if the release cannot be downloaded.
+
+Each way ends in the same check: both libraries and every licence text are the pinned ones. A release or a kept
+engine with **another file stops the app**; a missing release only leads to the next step. "Also compile
+the Bestagon engine" in *Run workflow* goes the ways 2 and 3 and compares them, file by file.
 
 **Which engine:** the commit in `apps/mobile/plugins/bestagon-source.json`. It is part of
 LODNARB's own history, so an earlier app that is built again gets its own engine
@@ -529,29 +536,31 @@ and do not rewrite or delete the branch that holds a pinned commit.
 **Change the engine**, in one commit:
 
 1. Push the commit of Bestagon. Its `bigmoe/SHA256SUMS` must name the new files.
-2. Put its full id into `apps/mobile/plugins/bestagon-source.json`.
-3. Put the two hashes into `apps/mobile/plugins/bigmoe-engine-hashes.json`.
+2. Put its full id into `apps/mobile/plugins/bestagon-source.json`, and the tag, file name and SHA-256 of its
+   release into `release` there. The release must be made from the same commit.
+3. Put the two hashes into `apps/mobile/plugins/bigmoe-engine-hashes.json`, and those of all files in `licenses/`
+   into `bigmoe-engine-licenses.json`. If `Bestagon-NOTICE` changed, also into `music-engine-hashes.json`.
 4. Check: `node apps/mobile/scripts/engine-pin.js`. It fetches the commit and compares the
-   hashes; the workflow does the same before it compiles anything. If something
+   hashes; the workflow does the same before anything else. If something
    is wrong, one line says what, and the same line is in the notes of the app.
 
 **Switch it off:** *Settings → Secrets and variables → Actions → Variables*, new variable
 `BESTAGON_ENGINE` with the value `off`. Delete it to switch the engine on again.
 
-The compiler takes an hour or more the first time; afterwards the finished engine
-is cached. GitHub drops a cache that nobody used for seven days, and a branch reads
+The compiler takes an hour or more the first time; afterwards it and the finished engine
+are cached. GitHub drops a cache that nobody used for seven days, and a branch reads
 only its own caches and those of the default branch. So the workflow also runs its
 engine job twice a week on the default branch. In a fork, GitHub may leave
 scheduled runs off until someone enables the workflow on its page in *Actions*.
 
-**The app never waits for a working engine.** It is built without the engine, and
-its release notes say why, when it is switched off, when the pin is wrong, when the engine does not
-compile, when this branch has no `plugins/with-bigmoe-engine.js`, or when a file
-is not byte for byte the one that plugin pins.
+**The app does not wait for a missing engine.** Without music, it is built without the engine, and
+its release notes say why, when it is switched off, when the pin is wrong, when the engine neither can be
+downloaded nor compiles, or when this branch has no `plugins/with-bigmoe-engine.js`.
 
 **The checks.** `with-bigmoe-engine.js` keeps Gradle from stripping the two files.
 The gate accepts them only by these exact names, only both together, and only when
-the hash inside the finished APK is the one of the files compiled in that run.
+the hash inside the finished APK is the one of that run's files. With them it wants every text of
+`bigmoe-engine-licenses.json` under `assets/licenses/bigmoe/`, unchanged.
 Marks of the SDK, QNN or GenieX in them are still refused.
 
 By hand:
@@ -576,8 +585,8 @@ At the pinned commit (the tags up to `v0.1.2` have none of this):
 | changed `NOTICE`, `PROVENANCE.md`, `README.md` | the new parts, their licences, and that the engine was changed |
 
 The output folder has the two libraries, `manifest.json`, `SHA256SUMS` and
-`licenses/`: the texts of BigMoeOnEdge with its third parties, llama.cpp,
-Bestagon with its `NOTICE`, and `Bestagon-third-party/`. All of them, and a note
+`licenses/`: the texts of BigMoeOnEdge with its third parties, llama.cpp and the parts it brings,
+the NDK, picolibc, Bestagon with its `NOTICE`, and `Bestagon-third-party/`. All of them, and a note
 that BigMoeOnEdge was changed (Apache-2.0), must be in the app;
 `with-bigmoe-engine.js` puts them there and stops the build if one is missing.
 
@@ -587,7 +596,8 @@ Bestagon, and `bigmoe-engine-hashes.json` here. See "Change the engine" above.
 ### Music engine
 
 YuE2 makes the songs. It is one AAR, 2.5 MB, without an NPU library of its own: it uses the one of the
-Bestagon engine, so an app has music only together with that engine. **The job has not run on GitHub yet.**
+Bestagon engine, so an app has music only together with that engine. The job passed on GitHub on 29 December 2026
+and made exactly the pinned file.
 
 - **Which one:** the commit in `apps/mobile/plugins/music-source.json`, and the hashes in
   `music-engine-hashes.json`. The job "Music engine" of `public-apk.yml` compiles it with YuE2's own

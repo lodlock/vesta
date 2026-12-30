@@ -8,7 +8,7 @@ import fs from "fs";
 import os from "os";
 import path from "path";
 
-const { readPin, checkSource, checkMusicSource } = require("../../scripts/engine-pin");
+const { readPin, readRelease, checkSource, checkMusicSource } = require("../../scripts/engine-pin");
 const HASHES = { "a.so": "a".repeat(64), "b.so": "b".repeat(64) };
 const sums = (h: Record<string, string>) => "# What it builds.\n" + Object.entries(h).map(([n, s]) => `${s}  ${n}\n`).join("");
 
@@ -45,6 +45,23 @@ describe("the pin in the repository", () => {
     const file = path.join(root, "pin.json");
     fs.writeFileSync(file, JSON.stringify(pin));
     expect(() => readPin(file)).toThrow(reason);
+  });
+
+  it("names the release that has the finished engine", () => {
+    const { tag, url, sha256 } = readRelease(readPin());
+    expect(url).toBe(`https://github.com/lodlock/Bestagon/releases/download/${tag}/bestagon-bigmoe-arm64-v8a.tar.gz`);
+    expect(sha256).toMatch(/^[0-9a-f]{64}$/);
+  });
+
+  it.each([
+    ["no release", undefined],
+    ["no hash", { tag: "v1", file: "a.tar.gz" }],
+    ["a path as its file", { tag: "v1", file: "../a.tar.gz", sha256: "a".repeat(64) }],
+    ["a path as its tag", { tag: "v1/../x", file: "a.tar.gz", sha256: "a".repeat(64) }],
+  ])("refuses a pin with %s", (_name, release) => {
+    const file = path.join(root, "pin.json");
+    fs.writeFileSync(file, JSON.stringify({ repository: "o/r", release }));
+    expect(() => readRelease({ repository: "o/r" }, file)).toThrow('"release" needs');
   });
 
   it("refuses a file that is no JSON", () => {

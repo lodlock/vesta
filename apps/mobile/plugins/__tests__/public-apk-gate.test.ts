@@ -8,6 +8,12 @@ import fs from "fs";
 import os from "os";
 import path from "path";
 
+// The real texts are not in the repository.
+jest.mock("../bigmoe-engine-licenses.json", () => {
+  const hash = require("crypto").createHash("sha256").update("licence").digest("hex");
+  return { "Bestagon-LICENSE": hash, "vendor/NOTICES.txt": hash };
+});
+
 const JSZip = require("jszip");
 const gate = require("../public-apk-gate");
 
@@ -41,7 +47,8 @@ async function zip(files: Files): Promise<Buffer> {
 }
 
 async function rules(extra: Files, engines?: Map<string, unknown>): Promise<string[]> {
-  const result = await gate.inspectApk(await zip({ ...goodFiles(), ...extra }), engines);
+  const licences = Object.fromEntries([...gate.licenseFiles(engines ?? new Map()).keys()].map((f) => [f, "licence"]));
+  const result = await gate.inspectApk(await zip({ ...goodFiles(), ...licences, ...extra }), engines);
   expect(result.ok).toBe(result.findings.length === 0);
   return result.findings.map((f: { rule: string; file: string }) => `${f.rule} ${f.file}`);
 }
@@ -109,6 +116,22 @@ describe("public APK gate", () => {
       expect(await rules({ [file]: dsp }, named(dsp))).toEqual([`CONTENT ${file}`]);
       expect(await rules({ [file]: built, "AndroidManifest.xml": "libcdsprpc.so" }, named(built))).toEqual(["DECLARED AndroidManifest.xml"]);
     });
+  });
+
+  it("wants every licence text of the engine, unchanged, and only with the engine", async () => {
+    const htp = elf(HEXAGON, `htp_iface ${path.posix.basename(ENGINE)}`);
+    const pair = { [ENGINE]: htp, [SERVER]: SERVER_BYTES };
+    expect([...gate.licenseFiles(engineFor(htp)).keys()]).toEqual([
+      "assets/licenses/bigmoe/Bestagon-LICENSE.txt",
+      "assets/licenses/bigmoe/vendor/NOTICES.txt",
+    ]);
+    expect(await rules(pair, engineFor(htp))).toEqual([]);
+    expect(await rules({ ...pair, "assets/licenses/bigmoe/vendor/NOTICES.txt": "short" }, engineFor(htp))).toEqual([
+      "ENGINE assets/licenses/bigmoe/vendor/NOTICES.txt",
+    ]);
+    const without = await gate.inspectApk(await zip({ ...goodFiles(), ...pair }), engineFor(htp));
+    expect(without.findings.map((f: { rule: string }) => f.rule)).toEqual(["MISSING", "MISSING"]);
+    expect(gate.licenseFiles(new Map()).size).toBe(0);
   });
 
   it("passes an APK with the CPU and GPU parts and nothing else", async () => {

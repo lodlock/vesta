@@ -38,6 +38,15 @@ function readPin(file = "bestagon-source.json") {
   return { repository, commit };
 }
 
+/** Where the finished engine of this pin is: { tag, url, sha256 }. */
+function readRelease({ repository }, file = "bestagon-source.json") {
+  const { tag, file: name, sha256 } = JSON.parse(fs.readFileSync(path.resolve(PLUGINS, file), "utf8")).release || {};
+  if (!/^v[\w.-]+$/.test(tag) || !/^[\w-][\w.-]*\.tar\.gz$/.test(name) || !/^[0-9a-f]{64}$/.test(sha256)) {
+    throw new Error(`plugins/${path.basename(file)}: "release" needs tag, file (.tar.gz) and sha256`);
+  }
+  return { tag, url: `https://github.com/${repository}/releases/download/${tag}/${name}`, sha256 };
+}
+
 /** Fetches the pinned commit alone and lets `check` look at it. Null, or what is wrong. */
 function withCommit(what, pin, url, check) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "engine-pin-"));
@@ -86,7 +95,7 @@ function checkMusicSource(pin, aar, url = `https://github.com/${pin.repository}`
   });
 }
 
-module.exports = { readPin, checkSource, checkMusicSource };
+module.exports = { readPin, readRelease, checkSource, checkMusicSource };
 
 if (require.main === module) {
   let wrong;

@@ -30,6 +30,10 @@ jest.mock("../music-engine-hashes.json", () => {
   };
 });
 
+jest.mock("../bigmoe-engine-licenses.json", () => ({
+  "Bestagon-NOTICE": require("crypto").createHash("sha256").update("notice").digest("hex"),
+}));
+
 const JSZip = require("jszip");
 const { add } = require("../../scripts/add-music-engine");
 const { PACKAGE_DIR } = require("../with-music-engine");
@@ -91,6 +95,7 @@ describe("the finished app with music", () => {
     const files: Record<string, string | Buffer> = {};
     for (const [n, b] of Object.entries<Buffer>(mocked.libs)) files[`lib/arm64-v8a/${n}`] = b;
     for (const n of LICENSES) files[gate.MUSIC_LICENSE_DIR + n] = n;
+    files["assets/licenses/bigmoe/Bestagon-NOTICE.txt"] = "notice";
     change(files);
     const zip = new JSZip();
     for (const [n, b] of Object.entries(files)) zip.file(n, b);

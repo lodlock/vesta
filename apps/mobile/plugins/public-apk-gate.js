@@ -63,6 +63,8 @@ const ENGINE_PAIR = {
 
 const MUSIC_PINS = Object.freeze(require("./music-engine-hashes.json"));
 const MUSIC_LICENSE_DIR = "assets/licenses/music/";
+const ENGINE_LICENSE_DIR = "assets/licenses/bigmoe/";
+const ENGINE_LICENSES = Object.freeze(require("./bigmoe-engine-licenses.json"));
 const MUSIC_ENGINE_PAIR = {
   "libyue2engine.so": {
     machine: 183,
@@ -86,6 +88,11 @@ const ENGINES = {
   [VULKAN_ENGINE]: { machine: 183, contains: ["ggml_vulkan", "libvulkan.so"] },
 };
 const hasPair = (engines) => [...engines.keys()].some((file) => Object.hasOwn(ENGINE_PAIR, path.posix.basename(file)));
+/** The app's file -> the SHA-256 of the text (with-bigmoe-engine.js gives every file the ending .txt). */
+const licenseFiles = (engines) => new Map([
+  ...(hasPair(engines) ? Object.entries(ENGINE_LICENSES).map(([n, h]) => [ENGINE_LICENSE_DIR + (n.endsWith(".txt") ? n : `${n}.txt`), h]) : []),
+  ...(hasMusicPair(engines) ? Object.entries(MUSIC_PINS.licenses).map(([n, h]) => [MUSIC_LICENSE_DIR + n, h]) : []),
+]);
 const hasMusicPair = (engines) =>
   [...engines.keys()].some((file) => Object.hasOwn(MUSIC_ENGINE_PAIR, path.posix.basename(file)));
 
@@ -267,7 +274,7 @@ async function inspectZip(bytes, prefix, engines, seen, depth) {
     const file = prefix + entry.name;
     const content = await entry.async("nodebuffer");
     seen.set(file, content.length);
-    if (file.startsWith(MUSIC_LICENSE_DIR)) seen.licences.set(file, crypto.createHash("sha256").update(content).digest("hex"));
+    if (file.startsWith("assets/licenses/")) seen.licences.set(file, crypto.createHash("sha256").update(content).digest("hex"));
     findings.push(...inspectFile(file, content, engines));
     if (file === GPU_LIBRARY && !content.includes("libOpenCL.so")) {
       findings.push({ rule: "MISSING", file, detail: "the GPU library does not link to OpenCL" });
@@ -291,12 +298,9 @@ async function inspectApk(bytes, engines = new Map()) {
   for (const file of REQUIRED) {
     if (!seen.get(file)) findings.push({ rule: "MISSING", file, detail: "not in the APK, or empty" });
   }
-  if (hasMusicPair(engines)) {
-    for (const [name, sha256] of Object.entries(MUSIC_PINS.licenses)) {
-      const file = MUSIC_LICENSE_DIR + name;
-      if (!seen.has(file)) findings.push({ rule: "MISSING", file, detail: "licence text of the music engine" });
-      else if (seen.licences.get(file) !== sha256) findings.push({ rule: "ENGINE", file, detail: "is not the pinned licence text" });
-    }
+  for (const [file, sha256] of licenseFiles(engines)) {
+    if (!seen.has(file)) findings.push({ rule: "MISSING", file, detail: "licence text of an engine in this app" });
+    else if (seen.licences.get(file) !== sha256) findings.push({ rule: "ENGINE", file, detail: "is not the pinned licence text" });
   }
   for (const file of engines.keys()) {
     if (!seen.has(file)) findings.push({ rule: "MISSING", file, detail: "named in the engine manifest, not in the APK" });
@@ -328,7 +332,7 @@ async function main(argv, out = console) {
   return 0;
 }
 
-module.exports = { inspectFile, inspectApk, parseEngineManifest, main, REQUIRED, GPU_LIBRARY, EXCUSED, ENGINE_PAIR, MUSIC_ENGINE_PAIR, MUSIC_PINS, MUSIC_LICENSE_DIR, VULKAN_ENGINE };
+module.exports = { inspectFile, inspectApk, parseEngineManifest, main, REQUIRED, GPU_LIBRARY, EXCUSED, ENGINE_PAIR, MUSIC_ENGINE_PAIR, MUSIC_PINS, MUSIC_LICENSE_DIR, licenseFiles, VULKAN_ENGINE };
 
 if (require.main === module) {
   main(process.argv.slice(2)).then(

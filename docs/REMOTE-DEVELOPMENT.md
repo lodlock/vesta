@@ -107,7 +107,7 @@ earlier code has to be checked against it first.
 | "The runner has received a shutdown signal" | the machine was lost: read the last `[machine]` lines of the log (BUGS #172) |
 | Missing signing secrets | only the maintainer can add them, from the PC with the key |
 | Type check and tests | read the log, repair, push |
-| Bestagon engine | the app is still built, without NPU, and its notes say why. RELEASING.md, "Bestagon engine" |
+| Bestagon engine | "not the pinned one": no app is built, find out what changed. Otherwise the app is built without NPU, and its notes say why; with music it is not built. RELEASING.md, "Bestagon engine" |
 | Music engine | no app is built. Start the run without music, or repair it. RELEASING.md, "Music engine" |
 | `PUBLIC GATE: REFUSED` | the lines above name the file |
 | Only "Publish the prerelease" | the app is good: *Artifacts* on the run's page |
@@ -127,8 +127,9 @@ On GitHub:
 |---|---|
 | Type check and tests | 2 to 3 minutes (measured) |
 | App, after approval | 30 minutes (measured without music); it has no cache and needs none |
-| Bestagon engine, not cached | 1 h 44 min (measured) |
-| Bestagon engine from the cache | a few minutes |
-| Music engine | not measured; it starts after the Bestagon engine |
+| Bestagon engine, from the cache or its release | a few minutes |
+| Bestagon engine compiled, compiler cached | 7.5 minutes (measured) |
+| Bestagon engine compiled, nothing cached | 1 h 44 min (measured) |
+| Music engine, not cached | 3 minutes (measured); it starts after the Bestagon engine |
 
 The app is about 61 MB with the engine (measured on a PC build).

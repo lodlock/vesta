@@ -17,12 +17,13 @@ changes it. Details belong in the document of the subsystem, faults in [BUGS.md]
   RELEASING.md, "Going back to an older version".
 - **Official Music add-on:** merged on 29 December 2026, not in an app yet. Hidden until enabled in Settings or Discover. Drawn with
   vendored PTE (`d4c894016d9a`, verified in `lib/music/__tests__/pte-vendor.test.ts`) and LODNARB colours.
-  The engine is YuE2 (RELEASING.md, "Music engine"); its job has not run on GitHub. No song has been made inside
+  The engine is YuE2 (RELEASING.md, "Music engine"); GitHub makes exactly the pinned file. No song has been made inside
   LODNARB on a phone.
-- **NPU engine:** Bestagon at the commit in `apps/mobile/plugins/bestagon-source.json`, with suspending. The pair was
+- **NPU engine:** Bestagon v0.2.0-rc.1 (`apps/mobile/plugins/bestagon-source.json`), with suspending. The pair was
   tried on a phone outside LODNARB. The expert cache is a fixed 2500 MB (BIGMOE-BACKEND.md): "auto" left 0.6 GB free.
 - **GitHub:** the tests and the Bestagon engine (1 h 44 min, now stored) have passed there, and the signing key opens.
   A test build without the key passed on 29 December, without music, in half an hour (`5e08bed`). No signed app yet.
+  The first one with music made both engines and then stopped at a check that did not know music (BUGS #173).
 - **Off on purpose:** the Vulkan engine (variable `VULKAN_ENGINE`), GenieX and QNN (not in a public app).
 
 ## What the next app adds to 0.4.1.14054
@@ -42,8 +43,7 @@ changes it. Details belong in the document of the subsystem, faults in [BUGS.md]
 
 ## Next steps, in this order
 
-1. A test build without the key, with music, and when it is green the first signed app from *Public APK*. Put the
-   time of the music engine into the table in REMOTE-DEVELOPMENT.md.
+1. A test build without the key, with music, and when it is green the first signed app from *Public APK*.
 2. Faults that the owner reports from the phone. They come before everything else.
 3. The phone checks below, by the owner. Write each result into BUGS.md or the subsystem's document.
 4. Then new work: `DEVELOPMENT_INDEX.md`, and the "Open" table in [LIMITS.md](LIMITS.md).

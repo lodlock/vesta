@@ -54,18 +54,11 @@ function capabilitiesKotlin(suspendSupported) {
     "",
   ].join("\n");
 }
-/** Every file of the package's licenses/ folder. Another one there stops the build. */
-const LICENSES = Object.freeze([
-  "Bestagon-LICENSE",
-  "Bestagon-NOTICE",
-  "Bestagon-third-party/MIT-halide-tinygrad-lightforge.txt",
-  "Bestagon-third-party/QAIC-BSD-3-Clause-Clear.txt",
-  "Bestagon-third-party/fastrpc-BSD-3-Clause.txt",
-  "Bestagon-third-party/freesched-Apache-2.0.txt",
-  "BigMoeOnEdge-LICENSE",
-  "BigMoeOnEdge-THIRD_PARTY_LICENSES",
-  "llama.cpp-LICENSE",
-]);
+/** Every file of the package's licenses/ folder with its SHA-256. Another file there stops the build. */
+const LICENSE_HASHES = Object.freeze({ ...require("./bigmoe-engine-licenses.json") });
+const LICENSES = Object.freeze(Object.keys(LICENSE_HASHES));
+/** The file in the app: always .txt. */
+const licenseAsset = (name) => (name.endsWith(".txt") ? name : `${name}.txt`);
 /** Apache-2.0 asks that a changed work says so. */
 const CHANGE_NOTE =
   "LODNARB contains a changed build of BigMoeOnEdge (Apache-2.0) with llama.cpp and ggml (MIT).\n" +
@@ -117,7 +110,7 @@ function sha256(file) {
 }
 
 /** Everything the build needs from the package folder, or an error that says what is wrong. */
-function checkPackage(packageDir, libraries = LIBRARIES) {
+function checkPackage(packageDir, libraries = LIBRARIES, licenses = LICENSE_HASHES) {
   for (const [name, expected] of Object.entries(libraries)) {
     const file = path.join(packageDir, name);
     if (!fs.existsSync(file)) {
@@ -131,16 +124,19 @@ function checkPackage(packageDir, libraries = LIBRARIES) {
       );
     }
   }
-  for (const name of LICENSES) {
+  for (const [name, expected] of Object.entries(licenses)) {
     if (!fs.existsSync(path.join(packageDir, "licenses", name))) {
       throw new Error(`[with-bigmoe-engine] the licence text licenses/${name} is missing from ${PACKAGE_DIR}/.`);
+    }
+    if (sha256(path.join(packageDir, "licenses", name)) !== expected) {
+      throw new Error(`[with-bigmoe-engine] licenses/${name} is not the pinned text (bigmoe-engine-licenses.json).`);
     }
   }
   const root = path.join(packageDir, "licenses");
   for (const entry of fs.readdirSync(root, { recursive: true, withFileTypes: true })) {
     const name = path.relative(root, path.join(entry.parentPath, entry.name)).replace(/\\/g, "/");
-    if (entry.isFile() && !LICENSES.includes(name)) {
-      throw new Error(`[with-bigmoe-engine] licenses/${name} is new. Add it to LICENSES, so that the app shows it.`);
+    if (entry.isFile() && !Object.hasOwn(licenses, name)) {
+      throw new Error(`[with-bigmoe-engine] licenses/${name} is new. Add it to bigmoe-engine-licenses.json, so that the app shows it.`);
     }
   }
 }
@@ -237,15 +233,15 @@ function put(file, contents) {
 }
 
 /** Copies this plugin's files into the generated tree, or removes exactly those. */
-function syncFiles(projectRoot, androidRoot, enabled, libraries = LIBRARIES, sourcePin = SOURCE_PIN) {
+function syncFiles(projectRoot, androidRoot, enabled, libraries = LIBRARIES, sourcePin = SOURCE_PIN, licenses = LICENSE_HASHES) {
   const packageDir = path.join(projectRoot, PACKAGE_DIR);
   const sourceDir = path.join(projectRoot, SOURCE_DIR);
-  if (enabled) checkPackage(packageDir, libraries);
+  if (enabled) checkPackage(packageDir, libraries, licenses);
   const copies = [
     ...KOTLIN.map((f) => [path.join(sourceDir, f), path.join(JAVA_DIR, f)]),
     ...KOTLIN_TESTS.map((f) => [path.join(sourceDir, "test", f), path.join(TEST_DIR, f)]),
     ...Object.keys(libraries).map((f) => [path.join(packageDir, f), path.join(JNI_DIR, f)]),
-    ...LICENSES.map((f) => [path.join(packageDir, "licenses", f), path.join(LICENSE_DIR, f.endsWith(".txt") ? f : `${f}.txt`)]),
+    ...LICENSES.map((f) => [path.join(packageDir, "licenses", f), path.join(LICENSE_DIR, licenseAsset(f))]),
   ];
   const texts = [
     [path.join("app/src/main", NETWORK_FILE), NETWORK_CONFIG],
@@ -297,6 +293,7 @@ Object.assign(module.exports, {
   LIBRARIES,
   SOURCE_PIN,
   LICENSES,
+  licenseAsset,
   KOTLIN,
   KOTLIN_TESTS,
   CAPABILITIES_FILE,

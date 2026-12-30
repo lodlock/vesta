@@ -37,6 +37,10 @@ on:
         description: With music (YuE2)
         type: boolean
         default: true
+      compile:
+        description: Also compile the Bestagon engine, and compare it with the release
+        type: boolean
+        default: false
       test:
         description: Test build only - no signing key, no approval, nothing published
         type: boolean
@@ -75,12 +79,13 @@ jobs:
         if: always()
         continue-on-error: true
 
-  # The Bestagon engine (NPU without any Qualcomm file), compiled here from
-  # public sources. Which commit of Bestagon is in the repository itself:
+  # The Bestagon engine (NPU without any Qualcomm file), from Bestagon's own
+  # release or compiled here from public sources, the same files. Which commit of Bestagon is in the repository itself:
   # apps/mobile/plugins/bestagon-source.json, so every app, also an earlier one
   # built again, gets the engine it was made for. The repository variable
-  # BESTAGON_ENGINE set to "off" switches the job off. It never stops the app:
-  # without a usable engine the app is built without it and its notes say why.
+  # BESTAGON_ENGINE set to "off" switches the job off. Without a usable engine the
+  # app is built without it and its notes say why; only a file that is not the
+  # pinned one stops the app.
   # This job has no secret. docs/RELEASING.md, "Bestagon engine".
   engine:
     name: Bestagon engine
@@ -95,6 +100,8 @@ jobs:
     outputs:
       commit: ${{ steps.source.outputs.commit }}
       problem: ${{ steps.source.outputs.problem }}
+      # A file is not the pinned one: then there is no app at all, not one without the engine.
+      wrong: ${{ steps.release.outputs.wrong || steps.check.outputs.wrong }}
     steps:
       # As below: this job compiles code of others and needs no token.
       - uses: actions/checkout@v7
@@ -117,42 +124,91 @@ jobs:
             echo "::error::$out"
             exit 1
           fi
-      # Replaces the files of the checkout above.
       - uses: actions/checkout@v7
         with:
           repository: ${{ steps.source.outputs.repository }}
           ref: ${{ steps.source.outputs.commit }}
+          path: bestagon
           persist-credentials: false
-      # The compiler takes an hour or more, so it is kept as soon as it is
-      # ready, also when the engine then fails. The finished engine is kept too.
-      # Both are read on every scheduled run, which restarts GitHub's seven days.
-      # An app never waits for the compiler when the finished engine is there.
+      # In this order: the engine kept from an earlier run, the finished one of Bestagon's release, and only
+      # then compiling, which takes minutes with the compiler at hand and an hour or more without. The
+      # compiler is kept as soon as it is ready, also when the engine then fails. Both are read on every
+      # scheduled run, which restarts GitHub's seven days.
+      # "compile" goes both ways, compares them, and keeps nothing for later runs.
       - uses: actions/cache@v6
         id: built
+        if: ${{ !inputs.compile }}
         with:
           path: ~/engine-out
           key: engine-${{ steps.source.outputs.commit }}
+      - name: The finished engine of the release
+        id: release
+        if: steps.built.outputs.cache-hit != 'true'
+        run: |
+          code=0; node lodnarb/apps/mobile/scripts/fetch-engine.js ~/engine-release || code=$?
+          case "$code" in
+            0) echo "ready=true" >> "$GITHUB_OUTPUT" ;;
+            3) echo "::warning::The release could not be downloaded. The engine is compiled instead." ;;
+            *) echo "wrong=true" >> "$GITHUB_OUTPUT"
+               echo "::error::Bestagon's release is not the pinned one. No app is built."
+               exit 1 ;;
+          esac
+      - name: What is there to compile?
+        id: todo
+        env:
+          BUILT: ${{ steps.built.outputs.cache-hit }}
+          READY: ${{ steps.release.outputs.ready }}
+          ASKED: ${{ inputs.compile }}
+        run: |
+          compile=false; tools=false
+          if [ "$BUILT" != true ] && [ "$READY" != true ]; then compile=true; fi
+          if [ "$ASKED" = true ]; then compile=true; fi
+          if [ $compile = true ] || [ "$GITHUB_EVENT_NAME" = schedule ]; then tools=true; fi
+          printf 'compile=%s\ntools=%s\n' $compile $tools | tee -a "$GITHUB_OUTPUT"
       - uses: actions/cache/restore@v6
         id: tools
+        if: steps.todo.outputs.tools == 'true'
         with:
           path: |
             ~/tools/llvm-install
             ~/tools/llvm-release
-          key: tools-${{ hashFiles('toolchain.env', 'build-llvm.sh', 'patches/llvm-hexagon-qfp-restore.patch') }}
-      - if: steps.built.outputs.cache-hit != 'true' || github.event_name == 'schedule'
+          key: tools-${{ hashFiles('bestagon/toolchain.env', 'bestagon/build-llvm.sh', 'bestagon/patches/llvm-hexagon-qfp-restore.patch') }}
+      - if: steps.todo.outputs.tools == 'true'
         run: sudo apt-get update && sudo apt-get install -y ninja-build zstd
-      - if: steps.tools.outputs.cache-hit != 'true' && (steps.built.outputs.cache-hit != 'true' || github.event_name == 'schedule')
+      - if: steps.todo.outputs.tools == 'true' && steps.tools.outputs.cache-hit != 'true'
         run: sh build-llvm.sh ~/tools
+        working-directory: bestagon
       - uses: actions/cache/save@v6
-        if: steps.tools.outputs.cache-hit != 'true' && (steps.built.outputs.cache-hit != 'true' || github.event_name == 'schedule')
+        if: steps.todo.outputs.tools == 'true' && steps.tools.outputs.cache-hit != 'true'
         with:
           path: |
             ~/tools/llvm-install
             ~/tools/llvm-release
           key: ${{ steps.tools.outputs.cache-primary-key }}
       # Ends with an error when the files are not the recorded ones.
-      - if: steps.built.outputs.cache-hit != 'true'
+      - if: steps.todo.outputs.compile == 'true'
         run: bash bigmoe/build.sh ~/tools ~/engine-out
+        working-directory: bestagon
+      - name: Is it the pinned engine, with all licences?
+        id: check
+        env:
+          READY: ${{ steps.release.outputs.ready }}
+          COMPILED: ${{ steps.todo.outputs.compile }}
+        run: |
+          ok=true
+          if [ "$READY" = true ] && [ "$COMPILED" = true ]; then
+            diff -r ~/engine-release ~/engine-out || ok=false
+            echo "Compiled here and released, the same files: $ok" | tee -a "$GITHUB_STEP_SUMMARY"
+          elif [ "$READY" = true ]; then
+            mkdir -p ~/engine-out
+            cp -r ~/engine-release/. ~/engine-out/
+          fi
+          node lodnarb/apps/mobile/scripts/fetch-engine.js --check ~/engine-out || ok=false
+          if [ $ok != true ]; then
+            echo "wrong=true" >> "$GITHUB_OUTPUT"
+            echo "::error::This is not the pinned engine. No app is built."
+            exit 1
+          fi
       - uses: actions/upload-artifact@v7
         with:
           name: engine
@@ -296,7 +352,8 @@ jobs:
     # The engines may have been skipped or have failed; the checks and wanted music may not.
     if: >-
       !cancelled() && needs.checks.result == 'success' &&
-      (needs.music.result == 'success' || needs.music.result == 'skipped') && (
+      (needs.music.result == 'success' || needs.music.result == 'skipped') &&
+      needs.engine.outputs.wrong != 'true' && (
       github.event_name == 'workflow_dispatch' ||
       contains(github.event.head_commit.message, '[apk]') ||
       contains(github.event.head_commit.message, '[test-apk]'))
@@ -373,7 +430,7 @@ jobs:
             out=$(node apps/mobile/scripts/prepare-engine.js "$RUNNER_TEMP/engine" "$COMMIT" "$RUNNER_TEMP/engine.json" 2>&1) || code=$?
             echo "$out"
             if [ "$code" = 0 ]; then
-              note="With the Bestagon engine, built here from public sources at commit $COMMIT."
+              note="With the Bestagon engine, made from public sources at commit $COMMIT."
               echo "manifest=$RUNNER_TEMP/engine.json" >> "$GITHUB_OUTPUT"
             elif [ "$code" = 3 ]; then
               note="$note $(echo "$out" | tail -n 1)"

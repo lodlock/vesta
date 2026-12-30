@@ -5095,6 +5095,14 @@ row; it now asks the engine.
 - `scripts/ci-machine.sh` keeps writing memory and disk into the log every 30 seconds.
 - A test build (REMOTE-DEVELOPMENT.md) shows such faults without the key and without an approval.
 
+### 173. The first test build with music stopped after prebuild
+**Status:** Fixed in code (brief 057, 2026-12-29); the next build on GitHub has to show it.
+
+- The check of the generated tree took every raised minSdk without GenieX for a leftover. Music needs exactly 27.
+  Now that value is required with music, and stays an error without it.
+- The tests of the same push failed in a suite that was not at fault: the timer of the startup watch
+  (`lib/dev/startup-trace.ts`) outlived the test that started it. The watch can now be ended, and the tests do so.
+
 ## Existing parked issues
 
 ### 19. Ambiguous world-time follow-up can fall into old chat

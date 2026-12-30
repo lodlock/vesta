@@ -28,6 +28,8 @@ describe("the generated tree", () => {
   let project: string;
   let android: string;
   let libraries: Record<string, string>;
+  const licenses = Object.fromEntries(plugin.LICENSES.map((n: string) => [n, createHash("sha256").update("licence").digest("hex")]));
+  const sync = (on: boolean) => plugin.syncFiles(project, android, on, libraries, undefined, licenses);
 
   beforeEach(() => {
     project = fs.mkdtempSync(path.join(os.tmpdir(), "bigmoe-plugin-"));
@@ -48,22 +50,31 @@ describe("the generated tree", () => {
   afterEach(() => fs.rmSync(project, { recursive: true, force: true }));
 
   it("gets both libraries, the Kotlin, the licences and the network rule, and gives all of it back", () => {
-    plugin.syncFiles(project, android, true, libraries);
+    sync(true);
     const made = files(android);
     for (const name of Object.keys(libraries)) expect(made).toContain(`app/src/main/jniLibs/arm64-v8a/${name}`);
     expect(made).toContain("app/src/main/java/com/postcog/lodnarb/LodnarbBigMoeModule.kt");
     expect(made.filter((f) => f.includes("assets/licenses/bigmoe/"))).toHaveLength(plugin.LICENSES.length + 1);
-    plugin.syncFiles(project, android, false, libraries);
+    sync(false);
     expect(files(android)).toEqual([]);
   });
 
   it("stops the build for a licence text that the app would not carry", () => {
     fs.writeFileSync(path.join(project, plugin.PACKAGE_DIR, "licenses", "New-LICENSE"), "licence");
-    expect(() => plugin.syncFiles(project, android, true, libraries)).toThrow(/New-LICENSE is new/);
+    expect(() => sync(true)).toThrow(/New-LICENSE is new/);
+  });
+
+  it("stops the build for a licence text that is missing or not the pinned one", () => {
+    const file = path.join(project, plugin.PACKAGE_DIR, "licenses", "picolibc-NOTICES.txt");
+    fs.writeFileSync(file, "shorter");
+    expect(() => sync(true)).toThrow(/picolibc-NOTICES.txt is not the pinned text/);
+    fs.rmSync(file);
+    expect(() => sync(true)).toThrow(/picolibc-NOTICES.txt is missing/);
+    expect(files(android)).toEqual([]);
   });
 
   it("allows unencrypted traffic to this phone only, in a release build", () => {
-    plugin.syncFiles(project, android, true, libraries);
+    sync(true);
     const xml = fs.readFileSync(path.join(android, "app/src/main/res/xml/lodnarb_bigmoe_network.xml"), "utf8");
     expect(xml).toContain('<base-config cleartextTrafficPermitted="false" />');
     expect(xml.match(/<domain [^>]*>([^<]*)</g)).toEqual(['<domain includeSubdomains="false">127.0.0.1<']);
@@ -72,9 +83,9 @@ describe("the generated tree", () => {
   it("stops the build for a missing or a replaced library, before anything is copied", () => {
     const second = path.join(project, plugin.PACKAGE_DIR, Object.keys(libraries)[1]);
     fs.writeFileSync(second, "another build");
-    expect(() => plugin.syncFiles(project, android, true, libraries)).toThrow(/not the pinned file/);
+    expect(() => sync(true)).toThrow(/not the pinned file/);
     fs.rmSync(second);
-    expect(() => plugin.syncFiles(project, android, true, libraries)).toThrow(/is missing/);
+    expect(() => sync(true)).toThrow(/is missing/);
     expect(files(android)).toEqual([]);
   });
 });
@@ -99,6 +110,17 @@ it("pins exactly the pair, in the one file for it", () => {
   expect(plugin.LIBRARIES).toEqual(pins);
   expect(Object.keys(pins)).toEqual(["libbestagon-bigmoe-server.so", "libbestagon-bigmoe-htp-v81.so"]);
   for (const hash of Object.values(pins)) expect(hash).toMatch(/^[0-9a-f]{64}$/);
+});
+
+it("pins the licences of everything in the two files, and YuE2's copy of the notice is the same text", () => {
+  for (const part of ["Android-NDK/", "Bestagon-", "BigMoeOnEdge-", "llama.cpp-LICENSE", "llama.cpp-vendor/", "picolibc-", "Bestagon-third-party/LLVM-compiler-rt"]) {
+    expect(plugin.LICENSES.some((n: string) => n.startsWith(part))).toBe(true);
+  }
+  const pins = require("../bigmoe-engine-licenses.json");
+  for (const hash of Object.values(pins)) expect(hash).toMatch(/^[0-9a-f]{64}$/);
+  expect(require("../music-engine-hashes.json").licenses["Bestagon-NOTICE"]).toBe(pins["Bestagon-NOTICE"]);
+  // Two texts may not end up in one file of the app.
+  expect(new Set(plugin.LICENSES.map(plugin.licenseAsset)).size).toBe(plugin.LICENSES.length);
 });
 
 it("supports suspending only when the pin says suspend: true, as today's does", () => {
