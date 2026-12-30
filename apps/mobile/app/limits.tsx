@@ -3,7 +3,7 @@
 import { Fragment, useCallback, useEffect, useState } from "react";
 import { StyleSheet, Text, TouchableOpacity, View } from "react-native";
 import { FormField, KeyboardAwareScrollView } from "../components/KeyboardAwareForm";
-import { LIMIT_NAMES, LIMITS, loadLimits, ownLimit, parseLimit, saveLimit, type LimitName } from "../lib/limits";
+import { LIMIT_NAMES, LIMITS, ownLimit, parseLimit, reloadLimits, saveLimit, type LimitName } from "../lib/limits";
 import { ACTIONS, loadLowMemoryAction, saveLowMemoryAction, useLowMemory } from "../lib/low-memory/choice";
 import { ModelMemory } from "../components/ModelMemory";
 import { NpuWindowCard } from "../components/NpuWindowCard";
@@ -44,9 +44,33 @@ function Row({ name }: { name: Typed }) {
   );
 }
 
-function LowMemoryChoice() {
+function LowMemoryChoice({
+  loadError,
+  onRetry,
+}: {
+  loadError: string | null;
+  onRetry: () => void;
+}) {
   const action = useLowMemory((s) => s.action);
   const [failed, setFailed] = useState(false);
+  if (loadError !== null) {
+    return (
+      <View style={styles.row}>
+        <Text style={styles.text}>{t("lowMemory.action")}</Text>
+        <Text style={styles.warning} testID="low-memory-error">
+          {t("lowMemory.loadFailed", { reason: loadError })}
+        </Text>
+        <TouchableOpacity
+          style={styles.reset}
+          accessibilityRole="button"
+          onPress={onRetry}
+          testID="low-memory-retry"
+        >
+          <Text style={styles.link}>{t("common.retry")}</Text>
+        </TouchableOpacity>
+      </View>
+    );
+  }
   return (
     <View style={styles.row} accessibilityRole="radiogroup">
       <Text style={styles.text}>{t("lowMemory.action")}</Text>
@@ -65,22 +89,46 @@ function LowMemoryChoice() {
 export default function LimitsScreen() {
   const [ready, setReady] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const load = useCallback(() => {
-    void Promise.all([loadLimits(), loadLowMemoryAction()]).then(
-      () => { setLoadError(null); setReady(true); },
+  const [lowMemoryError, setLowMemoryError] = useState<string | null>(null);
+  const loadLowMemory = useCallback(() => {
+    void loadLowMemoryAction().then(
+      () => setLowMemoryError(null),
       (err: unknown) => {
-        setLoadError(err instanceof Error ? err.message : String(err));
+        setLowMemoryError(err instanceof Error ? err.message : String(err));
       },
     );
   }, []);
+  const load = useCallback(() => {
+    void Promise.allSettled([reloadLimits(), loadLowMemoryAction()]).then(([limitsRes, lowRes]) => {
+      if (limitsRes.status === "rejected") {
+        setLoadError(limitsRes.reason instanceof Error ? limitsRes.reason.message : String(limitsRes.reason));
+      } else {
+        setLoadError(null);
+        setReady(true);
+      }
+      if (lowRes.status === "rejected") {
+        setLowMemoryError(lowRes.reason instanceof Error ? lowRes.reason.message : String(lowRes.reason));
+      } else {
+        setLowMemoryError(null);
+      }
+    });
+  }, []);
   useEffect(() => {
     let alive = true;
-    void Promise.all([loadLimits(), loadLowMemoryAction()]).then(
-      () => { if (alive) { setLoadError(null); setReady(true); } },
-      (err: unknown) => {
-        if (alive) setLoadError(err instanceof Error ? err.message : String(err));
-      },
-    );
+    void Promise.allSettled([reloadLimits(), loadLowMemoryAction()]).then(([limitsRes, lowRes]) => {
+      if (!alive) return;
+      if (limitsRes.status === "rejected") {
+        setLoadError(limitsRes.reason instanceof Error ? limitsRes.reason.message : String(limitsRes.reason));
+      } else {
+        setLoadError(null);
+        setReady(true);
+      }
+      if (lowRes.status === "rejected") {
+        setLowMemoryError(lowRes.reason instanceof Error ? lowRes.reason.message : String(lowRes.reason));
+      } else {
+        setLowMemoryError(null);
+      }
+    });
     return () => { alive = false; };
   }, []);
   if (loadError !== null) {
@@ -107,7 +155,9 @@ export default function LimitsScreen() {
       {LIMIT_NAMES.map((name) => (
         <Fragment key={name}>
           {name === "modelMemoryMib" ? <><ModelMemory /><NpuWindowCard /></> : <Row name={name} />}
-          {name === "memorySecondMb" && <LowMemoryChoice />}
+          {name === "memorySecondMb" && (
+            <LowMemoryChoice loadError={lowMemoryError} onRetry={loadLowMemory} />
+          )}
         </Fragment>
       ))}
     </KeyboardAwareScrollView>

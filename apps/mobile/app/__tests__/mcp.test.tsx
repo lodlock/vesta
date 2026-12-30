@@ -68,32 +68,34 @@ it("enables/disables server, toggles LAN with confirm, adds client once without 
   await mount();
   expectDisabled(tree, "mcp-add-client");
 
-  // Adding a client while server is off does NOT print a pairing command.
+  // Adding a client while server is off creates nothing, keeps typed name, and explains what to do.
   await typeText(tree, "mcp-client-name", "Laptop");
+  await press(tree, "mcp-add-client");
+  expect(mockCreateClient).not.toHaveBeenCalled();
+  expect(tree.root.findByProps({ testID: "mcp-client-name" }).props.value).toBe("Laptop");
+  expect((Alert.alert as jest.Mock).mock.calls[0][1]).toContain("Enable the MCP server first");
+  expect((Alert.alert as jest.Mock).mock.calls[0][1]).not.toContain("Client added");
+
+  // Enable server, double-tap add client -> creates one client and shows working loopback adb forward command.
+  (Alert.alert as jest.Mock).mockReset();
   let resolveCreate!: (v: unknown) => void;
   mockCreateClient.mockReturnValue(new Promise((r) => { resolveCreate = r; }));
+  mockListClients.mockResolvedValue([{ id: "c2", name: "Laptop", token: "tok2" }]);
+  await toggle(tree, "mcp-enabled", true);
+  expect(tree.root.findByProps({ testID: "mcp-enabled" }).props.value).toBe(true);
   const addNode = tree.root.findByProps({ testID: "mcp-add-client" });
   await act(async () => {
     const p1 = addNode.props.onPress();
     const p2 = addNode.props.onPress();
-    resolveCreate({ id: "c1", name: "Laptop", token: "tok" });
+    resolveCreate({ id: "c2", name: "Laptop", token: "tok2" });
     await Promise.all([p1, p2]);
   });
   expect(mockCreateClient).toHaveBeenCalledTimes(1);
-  expect((Alert.alert as jest.Mock).mock.calls[0][1]).toContain("Enable the MCP server first");
-
-  // Enable server, add client -> shows working loopback adb forward command.
-  (Alert.alert as jest.Mock).mockReset();
-  mockCreateClient.mockResolvedValue({ id: "c2", name: "Desk", token: "tok2" });
-  mockListClients.mockResolvedValue([{ id: "c2", name: "Desk", token: "tok2" }]);
-  await toggle(tree, "mcp-enabled", true);
-  expect(tree.root.findByProps({ testID: "mcp-enabled" }).props.value).toBe(true);
-  await typeText(tree, "mcp-client-name", "Desk");
-  await press(tree, "mcp-add-client");
   expect((Alert.alert as jest.Mock).mock.calls[0][1]).toContain("adb forward tcp:8765 tcp:8765");
 
-  // LAN toggle on asks first; without Wi-Fi IP does NOT print <phone-ip>.
+  // LAN toggle on asks first; without Wi-Fi IP creates nothing, keeps typed name, and does NOT print <phone-ip>.
   (Alert.alert as jest.Mock).mockReset();
+  mockCreateClient.mockClear();
   mockSetLan.mockResolvedValue({ ip: null });
   await toggle(tree, "mcp-lan", true);
   const lanButtons = (Alert.alert as jest.Mock).mock.calls[0][2] as { text: string; onPress?: () => void }[];
@@ -101,6 +103,9 @@ it("enables/disables server, toggles LAN with confirm, adds client once without 
   (Alert.alert as jest.Mock).mockReset();
   await typeText(tree, "mcp-client-name", "Tablet");
   await press(tree, "mcp-add-client");
+  expect(mockCreateClient).not.toHaveBeenCalled();
+  expect(tree.root.findByProps({ testID: "mcp-client-name" }).props.value).toBe("Tablet");
+  expect((Alert.alert as jest.Mock).mock.calls[0][1]).not.toContain("Client added");
   expect((Alert.alert as jest.Mock).mock.calls[0][1]).not.toContain("<phone-ip>");
   expect((Alert.alert as jest.Mock).mock.calls[0][1]).toContain("no Wi-Fi address");
 

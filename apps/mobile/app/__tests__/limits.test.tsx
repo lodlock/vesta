@@ -6,10 +6,12 @@ import { ScrollView, Text, TextInput, TouchableOpacity } from "react-native";
 
 const mockStored: Record<string, string> = {};
 let mockReadBroken = false;
+let mockLowMemoryReadBroken = false;
 let mockWriteBroken = false;
 jest.mock("../../lib/storage/database", () => ({
   getConfig: async (key: string) => {
     if (mockReadBroken) throw new Error("read failed");
+    if (mockLowMemoryReadBroken && key === "low_memory_action") throw new Error("low memory unreadable");
     return mockStored[key] ?? null;
   },
   setConfig: async (key: string, value: string) => {
@@ -124,5 +126,21 @@ it("shows an error with retry instead of defaults when reading limits fails", as
   await act(async () => { find("limits-retry").find((n) => n.props.onPress)!.props.onPress(); });
   expect(find("limits-error")).toHaveLength(0);
   expect(find("limit-memories").length).toBeGreaterThan(0);
+  await act(async () => tree.unmount());
+});
+
+it("still shows readable limits and shows retry only at the low-memory choice when only that read fails", async () => {
+  mockReadBroken = false;
+  mockLowMemoryReadBroken = true;
+  await act(async () => { tree = renderer.create(<LimitsScreen />); });
+  expect(find("limits-error")).toHaveLength(0);
+  expect(find("limit-memories").length).toBeGreaterThan(0);
+  expect(find("low-memory-error").length).toBeGreaterThan(0);
+  expect(find("low-memory-stop")).toHaveLength(0);
+
+  mockLowMemoryReadBroken = false;
+  await act(async () => { find("low-memory-retry").find((n) => n.props.onPress)!.props.onPress(); });
+  expect(find("low-memory-error")).toHaveLength(0);
+  expect(find("low-memory-stop").length).toBeGreaterThan(0);
   await act(async () => tree.unmount());
 });

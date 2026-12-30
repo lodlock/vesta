@@ -131,20 +131,20 @@ export default function McpScreen() {
   const addClient = async () => {
     const name = newName.trim();
     if (!name || addingRef.current) return;
+    if (!enabled) {
+      Alert.alert(name, t("mcp.pair.serverOff"));
+      return;
+    }
+    if (lanBind && !ip) {
+      Alert.alert(name, t("mcp.pair.noLanIp"));
+      return;
+    }
     addingRef.current = true;
     setAdding(true);
     try {
       const c = await createClient(name);
       setNewName("");
       await loadClients();
-      if (!enabled) {
-        Alert.alert(c.name, t("mcp.pair.serverOff"));
-        return;
-      }
-      if (lanBind && !ip) {
-        Alert.alert(c.name, t("mcp.pair.noLanIp"));
-        return;
-      }
       const host = lanBind ? ip! : MCP_LOOPBACK;
       const url = `http://${host}:${MCP_PORT}/mcp`;
       // Loopback binding is unreachable from the laptop until the port is
