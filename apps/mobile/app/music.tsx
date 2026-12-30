@@ -1,7 +1,7 @@
 // Official Music add-on page, rendered through PTE with LODNARB's theme.
 // Hidden in navigation until enabled in Settings; shows a disabled notice if opened directly.
 
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Alert,
   Modal,
@@ -13,12 +13,19 @@ import {
 } from "react-native";
 import { useRouter } from "expo-router";
 import { createDefaultComponentRegistry } from "@postcog/components-react-native";
-import type { ActionHandler, AppStateMap, ConfirmationRequest, PteDiagnostic } from "@postcog/core";
+import {
+  createDispatchGuard,
+  type ActionHandler,
+  type AppStateMap,
+  type ConfirmationRequest,
+  type PteDiagnostic,
+} from "@postcog/core";
 import { HostedPage } from "../components/music/HostedPage";
 import {
-  MusicModelsComponent,
-  MusicPlayerComponent,
+  createMusicModelsComponent,
+  createMusicPlayerComponent,
   createMusicSongsComponent,
+  type MusicHostActionDispatcher,
 } from "../components/music/MusicComponents";
 import { formatBytes } from "../lib/models/format";
 import { useMusicAddonStore } from "../lib/music/store";
@@ -99,77 +106,58 @@ export default function MusicScreen() {
     setRenameText(song.title);
   }, []);
 
-  const componentRegistry = useMemo(() => {
-    const registry = createDefaultComponentRegistry();
-    registry.register("music:models", MusicModelsComponent);
-    registry.register("music:player", MusicPlayerComponent);
-    registry.register("music:songs", createMusicSongsComponent(onRequestRename));
-    return registry;
-  }, [onRequestRename]);
+  const activeScreenIdRef = useRef(activeScreenId);
+  activeScreenIdRef.current = activeScreenId;
 
   const handlers = useMemo<Record<string, ActionHandler>>(
     () => ({
-      "music.generate": () => {
-        void useMusicAddonStore.getState().generate();
-      },
-      "music.cancel": () => {
-        void useMusicAddonStore.getState().cancel();
-      },
-      "music.settings.restore": () => {
-        void useMusicAddonStore.getState().restoreDefaults();
-      },
-      "music.models.import": () => {
-        void useMusicAddonStore.getState().importModel();
-      },
-      "music.models.cancelTransfer": () => {
-        void useMusicAddonStore.getState().cancelModelTransfer();
-      },
+      "music.generate": () => useMusicAddonStore.getState().generate(),
+      "music.cancel": () => useMusicAddonStore.getState().cancel(),
+      "music.settings.restore": () => useMusicAddonStore.getState().restoreDefaults(),
+      "music.models.import": () => useMusicAddonStore.getState().importModel(),
+      "music.models.cancelTransfer": () => useMusicAddonStore.getState().cancelModelTransfer(),
       "music.models.download": ({ staticParams }) => {
         const modelId = staticParams?.modelId;
         if (typeof modelId === "string") {
-          void useMusicAddonStore.getState().downloadModel(modelId as MusicModelId);
+          return useMusicAddonStore.getState().downloadModel(modelId as MusicModelId);
         }
       },
       "music.models.resume": ({ staticParams }) => {
         const modelId = staticParams?.modelId;
         if (typeof modelId === "string") {
-          void useMusicAddonStore.getState().resumeModel(modelId as MusicModelId);
+          return useMusicAddonStore.getState().resumeModel(modelId as MusicModelId);
         }
       },
       "music.models.verify": ({ staticParams }) => {
         const modelId = staticParams?.modelId;
         if (typeof modelId === "string") {
-          void useMusicAddonStore.getState().verifyModel(modelId as MusicModelId);
+          return useMusicAddonStore.getState().verifyModel(modelId as MusicModelId);
         }
       },
       "music.models.delete": ({ staticParams }) => {
         const modelId = staticParams?.modelId;
         if (typeof modelId === "string") {
-          void useMusicAddonStore.getState().deleteModel(modelId as MusicModelId);
+          return useMusicAddonStore.getState().deleteModel(modelId as MusicModelId);
         }
       },
       "music.song.play": ({ staticParams }) => {
         const songId = staticParams?.songId;
         const song = useMusicAddonStore.getState().songs.find((s) => s.id === songId);
-        if (song) void useMusicAddonStore.getState().playSong(song);
+        if (song) return useMusicAddonStore.getState().playSong(song);
       },
-      "music.song.pause": () => {
-        void useMusicAddonStore.getState().pausePlayback();
-      },
+      "music.song.pause": () => useMusicAddonStore.getState().pausePlayback(),
       "music.song.seek": ({ staticParams }) => {
         const positionSeconds = staticParams?.positionSeconds;
         if (typeof positionSeconds === "number") {
-          void useMusicAddonStore.getState().seekPlayback(positionSeconds);
+          return useMusicAddonStore.getState().seekPlayback(positionSeconds);
         }
       },
-      "music.song.stop": () => {
-        void useMusicAddonStore.getState().stopPlayback();
-      },
+      "music.song.stop": () => useMusicAddonStore.getState().stopPlayback(),
       "music.song.openAgain": ({ staticParams }) => {
         const songId = staticParams?.songId;
         const song = useMusicAddonStore.getState().songs.find((s) => s.id === songId);
         if (song) {
-          void useMusicAddonStore.getState().openSongAgain(song).then(() => {
+          return useMusicAddonStore.getState().openSongAgain(song).then(() => {
             setActiveScreenId(MUSIC_SCREEN_COMPOSE);
           });
         }
@@ -177,25 +165,72 @@ export default function MusicScreen() {
       "music.song.share": ({ staticParams }) => {
         const songId = staticParams?.songId;
         const song = useMusicAddonStore.getState().songs.find((s) => s.id === songId);
-        if (song) void useMusicAddonStore.getState().shareSong(song);
+        if (song) return useMusicAddonStore.getState().shareSong(song);
       },
       "music.song.save": ({ staticParams }) => {
         const songId = staticParams?.songId;
         const song = useMusicAddonStore.getState().songs.find((s) => s.id === songId);
-        if (song) void useMusicAddonStore.getState().saveSong(song);
+        if (song) return useMusicAddonStore.getState().saveSong(song);
       },
       "music.song.delete": ({ staticParams }) => {
         const songId = staticParams?.songId;
         if (typeof songId === "string") {
-          void useMusicAddonStore.getState().deleteSong(songId);
+          return useMusicAddonStore.getState().deleteSong(songId);
         }
       },
-      "music.texts.deleteAll": () => {
-        void useMusicAddonStore.getState().deleteAllSongTexts();
-      },
+      "music.texts.deleteAll": () => useMusicAddonStore.getState().deleteAllSongTexts(),
     }),
     [],
   );
+
+  const hostGuard = useMemo(() => createDispatchGuard(), []);
+
+  // Host components call the same shared handler map directly with double-press guarding
+  // and confirmation dialogs, instead of passing invented node IDs through PTE's dispatcher.
+  const dispatchHostAction = useCallback<MusicHostActionDispatcher>(
+    async (req) => {
+      const handler = handlers[req.actionId];
+      if (!handler) return;
+      if (!hostGuard.tryAcquire(req.guardKey)) return;
+      try {
+        if (req.confirmationRequired) {
+          const confirmed = await confirmWithAlert({
+            actionId: req.actionId,
+            sourceNodeId: req.guardKey,
+            screenId: activeScreenIdRef.current,
+            title: req.confirmationRequired.title,
+            message: req.confirmationRequired.message,
+            titleKey: req.confirmationRequired.titleKey,
+            messageKey: req.confirmationRequired.messageKey,
+            confirmLabel: req.confirmationRequired.confirmLabel,
+            cancelLabel: req.confirmationRequired.cancelLabel,
+          });
+          if (!confirmed) return;
+        }
+        await handler({
+          actionId: req.actionId,
+          uiId: MUSIC_UI_TEMPLATE.id,
+          sourceNodeId: req.guardKey,
+          screenId: activeScreenIdRef.current,
+          profileId: "default",
+          mode: "hosted",
+          staticParams: req.staticParams ?? {},
+          state: {},
+        });
+      } finally {
+        hostGuard.release(req.guardKey);
+      }
+    },
+    [handlers, hostGuard],
+  );
+
+  const componentRegistry = useMemo(() => {
+    const registry = createDefaultComponentRegistry();
+    registry.register("music:models", createMusicModelsComponent(dispatchHostAction));
+    registry.register("music:player", createMusicPlayerComponent(dispatchHostAction));
+    registry.register("music:songs", createMusicSongsComponent(dispatchHostAction, onRequestRename));
+    return registry;
+  }, [dispatchHostAction, onRequestRename]);
 
   const onProblem = useCallback((_problems: PteDiagnostic[]) => {
     // Structural PTE diagnostics only; user lyrics, style, and ABC are never logged here.
