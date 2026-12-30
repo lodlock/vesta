@@ -37,6 +37,9 @@ function ActionButton(props: {
   onPress: () => void;
   bg: string;
   fg: string;
+  disabledBg: string;
+  disabledFg: string;
+  disabledBorder: string;
   borderColor?: string;
   testID?: string;
   disabled?: boolean;
@@ -50,13 +53,14 @@ function ActionButton(props: {
       style={[
         styles.btn,
         {
-          backgroundColor: props.disabled ? "transparent" : props.bg,
-          borderColor: props.borderColor ?? props.bg,
-          opacity: props.disabled ? 0.5 : 1,
+          backgroundColor: props.disabled ? props.disabledBg : props.bg,
+          borderColor: props.disabled ? props.disabledBorder : (props.borderColor ?? props.bg),
         },
       ]}
     >
-      <Text style={[styles.btnText, { color: props.fg }]}>{props.label}</Text>
+      <Text style={[styles.btnText, { color: props.disabled ? props.disabledFg : props.fg }]}>
+        {props.label}
+      </Text>
     </Pressable>
   );
 }
@@ -116,6 +120,9 @@ export function createMusicModelsComponent(
                     label={t("music.action.downloadModel")}
                     bg={c.accent}
                     fg={c.textOnAccent}
+                    disabledBg={c.disabledSurface}
+                    disabledFg={c.disabledText}
+                    disabledBorder={c.disabledBorder}
                     disabled={blockedByTransfer}
                     testID={`music-model-download-${item.asset.id}`}
                     onPress={() => {
@@ -132,6 +139,9 @@ export function createMusicModelsComponent(
                     label={t("music.action.resumeModel")}
                     bg={c.accent}
                     fg={c.textOnAccent}
+                    disabledBg={c.disabledSurface}
+                    disabledFg={c.disabledText}
+                    disabledBorder={c.disabledBorder}
                     disabled={blockedByTransfer}
                     testID={`music-model-resume-${item.asset.id}`}
                     onPress={() => {
@@ -148,6 +158,9 @@ export function createMusicModelsComponent(
                     label={t("music.action.cancelTransfer")}
                     bg={c.dangerSurface}
                     fg={c.danger}
+                    disabledBg={c.disabledSurface}
+                    disabledFg={c.disabledText}
+                    disabledBorder={c.disabledBorder}
                     borderColor={c.danger}
                     testID={`music-model-cancel-${item.asset.id}`}
                     onPress={() => {
@@ -163,6 +176,9 @@ export function createMusicModelsComponent(
                     label={t("music.action.verifyModel")}
                     bg={c.surfaceMuted}
                     fg={c.textPrimary}
+                    disabledBg={c.disabledSurface}
+                    disabledFg={c.disabledText}
+                    disabledBorder={c.disabledBorder}
                     borderColor={c.border}
                     testID={`music-model-verify-${item.asset.id}`}
                     onPress={() => {
@@ -179,6 +195,9 @@ export function createMusicModelsComponent(
                     label={t("music.action.deleteModel")}
                     bg={c.surface}
                     fg={c.danger}
+                    disabledBg={c.disabledSurface}
+                    disabledFg={c.disabledText}
+                    disabledBorder={c.disabledBorder}
                     borderColor={c.danger}
                     testID={`music-model-delete-${item.asset.id}`}
                     onPress={() => {
@@ -246,6 +265,9 @@ export function createMusicPlayerComponent(
                 label={playback.playing ? t("music.action.pause") : t("music.action.play")}
                 bg={c.accent}
                 fg={c.textOnAccent}
+                disabledBg={c.disabledSurface}
+                disabledFg={c.disabledText}
+                disabledBorder={c.disabledBorder}
                 testID="music-player-toggle"
                 onPress={() => {
                   void dispatchHostAction({
@@ -259,6 +281,9 @@ export function createMusicPlayerComponent(
                 label={t("music.songs.playerSeekBack")}
                 bg={c.surfaceMuted}
                 fg={c.textPrimary}
+                disabledBg={c.disabledSurface}
+                disabledFg={c.disabledText}
+                disabledBorder={c.disabledBorder}
                 borderColor={c.border}
                 testID="music-player-seek-back"
                 onPress={() => {
@@ -273,6 +298,9 @@ export function createMusicPlayerComponent(
                 label={t("music.songs.playerSeekForward")}
                 bg={c.surfaceMuted}
                 fg={c.textPrimary}
+                disabledBg={c.disabledSurface}
+                disabledFg={c.disabledText}
+                disabledBorder={c.disabledBorder}
                 borderColor={c.border}
                 testID="music-player-seek-forward"
                 onPress={() => {
@@ -292,6 +320,9 @@ export function createMusicPlayerComponent(
                 label={t("music.action.stop")}
                 bg={c.surfaceMuted}
                 fg={c.textPrimary}
+                disabledBg={c.disabledSurface}
+                disabledFg={c.disabledText}
+                disabledBorder={c.disabledBorder}
                 borderColor={c.border}
                 testID="music-player-stop"
                 onPress={() => {
@@ -346,6 +377,9 @@ export function createMusicSongsComponent(
                 label={t("music.action.play")}
                 bg={c.accent}
                 fg={c.textOnAccent}
+                disabledBg={c.disabledSurface}
+                disabledFg={c.disabledText}
+                disabledBorder={c.disabledBorder}
                 testID={`music-song-play-${song.id}`}
                 onPress={() => {
                   void dispatchHostAction({
@@ -359,6 +393,9 @@ export function createMusicSongsComponent(
                 label={t("music.songs.openAgain")}
                 bg={c.surfaceMuted}
                 fg={c.textPrimary}
+                disabledBg={c.disabledSurface}
+                disabledFg={c.disabledText}
+                disabledBorder={c.disabledBorder}
                 borderColor={c.border}
                 testID={`music-song-open-again-${song.id}`}
                 onPress={() => {
@@ -373,6 +410,9 @@ export function createMusicSongsComponent(
                 label={t("music.action.rename")}
                 bg={c.surfaceMuted}
                 fg={c.textPrimary}
+                disabledBg={c.disabledSurface}
+                disabledFg={c.disabledText}
+                disabledBorder={c.disabledBorder}
                 borderColor={c.border}
                 testID={`music-song-rename-${song.id}`}
                 onPress={() => onRequestRename(song)}
@@ -381,6 +421,9 @@ export function createMusicSongsComponent(
                 label={t("music.action.share")}
                 bg={c.surfaceMuted}
                 fg={c.textPrimary}
+                disabledBg={c.disabledSurface}
+                disabledFg={c.disabledText}
+                disabledBorder={c.disabledBorder}
                 borderColor={c.border}
                 testID={`music-song-share-${song.id}`}
                 onPress={() => {
@@ -395,6 +438,9 @@ export function createMusicSongsComponent(
                 label={t("music.action.saveSong")}
                 bg={c.surfaceMuted}
                 fg={c.textPrimary}
+                disabledBg={c.disabledSurface}
+                disabledFg={c.disabledText}
+                disabledBorder={c.disabledBorder}
                 borderColor={c.border}
                 testID={`music-song-save-${song.id}`}
                 onPress={() => {
@@ -409,6 +455,9 @@ export function createMusicSongsComponent(
                 label={t("music.action.deleteSong")}
                 bg={c.surface}
                 fg={c.danger}
+                disabledBg={c.disabledSurface}
+                disabledFg={c.disabledText}
+                disabledBorder={c.disabledBorder}
                 borderColor={c.danger}
                 testID={`music-song-delete-${song.id}`}
                 onPress={() => {

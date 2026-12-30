@@ -29,7 +29,7 @@ export function mapSemanticTokensToPteColors(tokens: SemanticTokens): Partial<Th
     danger: tokens.status.error,
     dangerSurface: tokens.status.errorBg,
     disabledSurface: tokens.control.disabled,
-    disabledText: tokens.text.muted,
+    disabledText: tokens.text.primary,
     disabledBorder: tokens.border.default,
   };
 }
