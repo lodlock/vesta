@@ -5105,6 +5105,9 @@ row; it now asks the engine.
 - The next run stopped within seconds: `fetch-engine.js` loaded the app's plugin, which needs npm packages that the
   engine job does not have. The check is now in `plugins/bigmoe-engine-package.js`, and a test runs the script
   without packages.
+- The third run made both engines (compiled and released Bestagon: the same files) and compiled the app, then
+  Android's lint refused the backup rules: they excluded areas that their one `include` had already left out.
+  The nine lines are gone, the protection is the same. Lint now runs on a PC first (RELEASING.md, "Lint on a PC").
 
 ## Existing parked issues
 

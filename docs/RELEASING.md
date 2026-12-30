@@ -593,6 +593,17 @@ that BigMoeOnEdge was changed (Apache-2.0), must be in the app;
 The hashes are recorded in two places that must agree: `bigmoe/SHA256SUMS` in
 Bestagon, and `bigmoe-engine-hashes.json` here. See "Change the engine" above.
 
+### Lint on a PC
+
+A release build ends with Android's lint, half an hour in. After a change of the manifest, the resources, Kotlin or
+the plugins, run it on a PC first. After a prebuild with the same features, in `apps/mobile/android`:
+
+```powershell
+.\gradlew.bat :app:lintVitalRelease "-x" ":llama.rn:configureCMakeRelWithDebInfo[arm64-v8a]" "-x" ":llama.rn:buildCMakeRelWithDebInfo[arm64-v8a]" "-PlodnarbExpectedProfile=public" "-PlodnarbSigningMode=development"
+```
+
+It leaves out the long compile of llama.rn, which lint does not need, and takes 3 to 10 minutes.
+
 ### Music engine
 
 YuE2 makes the songs. It is one AAR, 2.5 MB, without an NPU library of its own: it uses the one of the

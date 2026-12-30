@@ -23,7 +23,7 @@ changes it. Details belong in the document of the subsystem, faults in [BUGS.md]
   tried on a phone outside LODNARB. The expert cache is a fixed 2500 MB (BIGMOE-BACKEND.md): "auto" left 0.6 GB free.
 - **GitHub:** the tests and the Bestagon engine (1 h 44 min, now stored) have passed there, and the signing key opens.
   A test build without the key passed on 29 December, without music, in half an hour (`5e08bed`). No signed app yet.
-  The first one with music made both engines and then stopped at a check that did not know music (BUGS #173).
+  With music, both engines and the whole compile have passed there, but no app was finished yet (BUGS #173).
 - **Off on purpose:** the Vulkan engine (variable `VULKAN_ENGINE`), GenieX and QNN (not in a public app).
 
 ## What the next app adds to 0.4.1.14054
