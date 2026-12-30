@@ -402,9 +402,30 @@ export function formatMissingModelsStatus(
 ): string {
   const missing = missingRequiredModels(models, selectedBackbone);
   if (missing.length === 0) return t("music.status.modelsMissing");
-  return t("music.status.modelsMissingFiles", {
-    files: missing.map((m) => m.fileName).join(" and "),
-  });
+  const [first, second] = missing.map((m) => m.fileName);
+  const files =
+    second !== undefined
+      ? t("music.status.modelsMissingAnd", { first, second })
+      : (first ?? "");
+  return t("music.status.modelsMissingFiles", { files });
+}
+
+function modelChoiceStatusPatch(
+  state: MusicStoreState,
+  nextModel: MusicSettings["model"],
+): Partial<MusicStoreState> {
+  if (state.isRunning || !state.engineAvailable) return {};
+  const ready = isRequiredModelSetInstalled(state.models.models, nextModel);
+  if (!ready) {
+    const missingText = formatMissingModelsStatus(state.models.models, nextModel);
+    lastMissingStatusText = missingText;
+    return { statusText: missingText, statusTone: "warning" };
+  }
+  if (lastMissingStatusText !== null && state.statusText === lastMissingStatusText) {
+    lastMissingStatusText = null;
+    return { statusText: t("music.status.idle"), statusTone: "idle" };
+  }
+  return {};
 }
 
 export function formatMusicModelStatus(model: MusicModelsSnapshot["models"][number]): string {
@@ -767,12 +788,14 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
   },
 
   updateSetting: async (key, value) => {
-    const prev = get().config;
+    const prevState = get();
+    const prev = prevState.config;
     const settings = parseMusicSettings({ ...prev.settings, [key]: value });
     const next: MusicAddonConfig = { ...prev, settings };
-    const fieldErrors = { ...get().fieldErrors };
+    const fieldErrors = { ...prevState.fieldErrors };
     delete fieldErrors[key];
-    set({ config: next, fieldErrors });
+    const statusPatch = key === "model" ? modelChoiceStatusPatch(prevState, settings.model) : {};
+    set({ config: next, fieldErrors, ...statusPatch });
     await persistConfig(next);
   },
 
@@ -786,23 +809,36 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
       }));
       return;
     }
+    const prevState = get();
     const rawVal = (key === "guidance" || key === "seed") && (value === "" || value === null) ? null : value;
-    const nextSettings = parseMusicSettings({ ...get().config.settings, [key]: rawVal });
-    const nextConfig: MusicAddonConfig = { ...get().config, settings: nextSettings };
-    const fieldErrors = { ...get().fieldErrors };
+    const nextSettings = parseMusicSettings({ ...prevState.config.settings, [key]: rawVal });
+    const nextConfig: MusicAddonConfig = { ...prevState.config, settings: nextSettings };
+    const fieldErrors = { ...prevState.fieldErrors };
     delete fieldErrors[key];
-    set({ config: nextConfig, fieldErrors });
+    const statusPatch = key === "model" ? modelChoiceStatusPatch(prevState, nextSettings.model) : {};
+    set({ config: nextConfig, fieldErrors, ...statusPatch });
     void persistConfig(nextConfig).catch(() => {});
   },
 
   restoreDefaults: async () => {
-    const prev = get().config;
+    const prevState = get();
+    const prev = prevState.config;
     const next: MusicAddonConfig = { ...prev, settings: { ...DEFAULT_MUSIC_SETTINGS } };
+    const ready = !prevState.engineAvailable || isRequiredModelSetInstalled(prevState.models.models, next.settings.model);
+    let statusText = t("music.status.defaultsRestored");
+    let statusTone: MusicStatusTone = "success";
+    if (!prevState.isRunning && prevState.engineAvailable && !ready) {
+      statusText = formatMissingModelsStatus(prevState.models.models, next.settings.model);
+      statusTone = "warning";
+      lastMissingStatusText = statusText;
+    } else {
+      lastMissingStatusText = null;
+    }
     set({
       config: next,
       fieldErrors: {},
-      statusText: t("music.status.defaultsRestored"),
-      statusTone: "success",
+      statusText,
+      statusTone,
     });
     await persistConfig(next);
   },

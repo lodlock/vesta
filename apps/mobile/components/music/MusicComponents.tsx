@@ -66,17 +66,29 @@ export function createMusicModelsComponent(
 ): React.FC<PteComponentProps> {
   const MusicModelsView: React.FC<PteComponentProps> = ({ theme }) => {
     const models = useMusicAddonStore((s) => s.models.models);
+    const activeTransferId = useMusicAddonStore((s) => s.models.activeTransferId);
     const c = theme.colors;
 
     if (models.length === 0) {
       return <Text style={{ color: c.textSecondary }}>{t("music.models.empty")}</Text>;
     }
 
+    const activeModel =
+      models.find((m) => m.status === "downloading" || m.status === "verifying") ??
+      (activeTransferId ? models.find((m) => m.asset.id === activeTransferId) : undefined) ??
+      null;
+
     return (
       <View style={styles.list} testID="music-models-list">
         {models.map((item) => {
           const roleLabel =
             item.asset.role === "vae" ? t("music.models.roleVae") : t("music.models.roleBackbone");
+          const blockedByTransfer =
+            activeModel !== null && activeModel.asset.id !== item.asset.id;
+          const canStartTransfer =
+            item.status === "not_installed" ||
+            item.status === "failed" ||
+            (item.status === "paused" && item.resumable);
           return (
             <View
               key={item.asset.id}
@@ -90,12 +102,21 @@ export function createMusicModelsComponent(
               <Text style={[styles.meta, { color: item.status === "failed" ? c.danger : c.textMuted }]}>
                 {formatMusicModelStatus(item)}
               </Text>
+              {blockedByTransfer && canStartTransfer ? (
+                <Text
+                  style={[styles.meta, { color: c.textSecondary }]}
+                  testID={`music-model-wait-${item.asset.id}`}
+                >
+                  {t("music.models.waitForTransfer", { file: activeModel.asset.fileName })}
+                </Text>
+              ) : null}
               <View style={styles.actions}>
                 {item.status === "not_installed" || item.status === "failed" ? (
                   <ActionButton
                     label={t("music.action.downloadModel")}
                     bg={c.accent}
                     fg={c.textOnAccent}
+                    disabled={blockedByTransfer}
                     testID={`music-model-download-${item.asset.id}`}
                     onPress={() => {
                       void dispatchHostAction({
@@ -111,6 +132,7 @@ export function createMusicModelsComponent(
                     label={t("music.action.resumeModel")}
                     bg={c.accent}
                     fg={c.textOnAccent}
+                    disabled={blockedByTransfer}
                     testID={`music-model-resume-${item.asset.id}`}
                     onPress={() => {
                       void dispatchHostAction({

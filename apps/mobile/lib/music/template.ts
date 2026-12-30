@@ -654,6 +654,15 @@ export const MUSIC_UI_TEMPLATE: PostCogUiDefinition = {
           },
         },
         {
+          id: "music.models.neededNote",
+          type: "text",
+          styleRefs: { tone: "secondary" },
+          props: {
+            text: t("music.models.neededNote"),
+            textKey: "music.models.neededNote",
+          },
+        },
+        {
           id: "music.models.statusText",
           type: "text",
           visibility: { kind: "truthy", stateKey: "modelsStatusText" },
