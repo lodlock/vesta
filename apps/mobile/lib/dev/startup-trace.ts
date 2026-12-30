@@ -58,6 +58,7 @@ const WATCH_MS = 30_000;
 const WATCH_LIMIT_MS = 180_000;
 
 let watching = false;
+let stopWatching: () => void = () => {};
 
 /**
  * Measures how long the JS thread stands still during the start: a timer that should fire every
@@ -71,8 +72,7 @@ export function watchStartup(): void {
   const begun = Date.now();
   let last = begun;
   const end = () => {
-    clearInterval(timer);
-    sub.remove();
+    stopWatching();
     const { emit } = require("../diagnostics/event-log") as typeof import("../diagnostics/event-log");
     emit({
       category: "lifecycle",
@@ -93,6 +93,13 @@ export function watchStartup(): void {
     if (now - begun >= (loading ? WATCH_LIMIT_MS : WATCH_MS)) end();
   }, BEAT_MS);
   const sub = AppState.addEventListener("change", (state) => { if (state !== "active") end(); });
+  stopWatching = () => { clearInterval(timer); sub.remove(); };
+}
+
+/** Ends the watch without a line in the log. A test that starts it must call this, or it goes on in the next one. */
+export function __stopStartupWatchForTests(): void {
+  stopWatching();
+  watching = false;
 }
 
 /** Times `work`, records it under `phase`, and returns its result. */

@@ -83,6 +83,7 @@ const { useChatStore } = require("../../store/chat-store");
 const { useAssistStore } = require("../../store/assist-store");
 const { useShellStore } = require("../shell-store");
 const { __resetWidgetLinkForTests } = require("../widget-link");
+const { __resetFirstScreenForTests } = require("../first-screen");
 const { requestConversationOpen, takeConversationOpenRequest } = require("../../lockscreen/continuation");
 const RootLayout = require("../../../app/_layout").default;
 /* eslint-enable @typescript-eslint/no-require-imports */
@@ -189,6 +190,7 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => tree?.unmount());
   tree = null;
+  __resetFirstScreenForTests();
   jest.restoreAllMocks();
 });
 

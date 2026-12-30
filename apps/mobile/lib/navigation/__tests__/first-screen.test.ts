@@ -14,7 +14,7 @@ beforeEach(() => {
     return { remove: () => {} };
   }) as never);
 });
-afterEach(() => { jest.useRealTimers(); jest.restoreAllMocks(); });
+afterEach(() => { __resetFirstScreenForTests(); jest.useRealTimers(); jest.restoreAllMocks(); });
 
 const watch = () => {
   const seen = { done: false };
@@ -53,4 +53,14 @@ test("opens once the screen is drawn; the time line has only numbers and the lon
   // Over: nothing is measured or written any more.
   await jest.advanceTimersByTimeAsync(60_000);
   expect(mockEmit).toHaveBeenCalledTimes(1);
+});
+
+test("a stopped watch leaves no timer behind and writes nothing", () => {
+  firstScreenMounted();
+  expect(jest.getTimerCount()).toBeGreaterThan(0);
+  __resetFirstScreenForTests();
+  mockEmit.mockClear();
+  jest.advanceTimersByTime(60_000);
+  expect(jest.getTimerCount()).toBe(0);
+  expect(mockEmit).not.toHaveBeenCalled();
 });

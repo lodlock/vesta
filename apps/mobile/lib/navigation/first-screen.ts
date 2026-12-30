@@ -1,7 +1,7 @@
 // The moment the first screen is drawn and the app can react. The model load at a start waits for
 // it, so that nothing heavy runs before the first tap can be answered (BUGS #152).
 
-import { markStartup, watchStartup } from "../dev/startup-trace";
+import { __stopStartupWatchForTests, markStartup, watchStartup } from "../dev/startup-trace";
 
 /** The load never waits longer than this, for example when Android draws no frames for us. */
 export const FIRST_SCREEN_WAIT_MS = 4_000;
@@ -32,6 +32,7 @@ export function firstScreenMounted(): void {
 }
 
 export function __resetFirstScreenForTests(): void {
+  __stopStartupWatchForTests();
   if (limit) clearTimeout(limit);
   limit = null;
   reached = new Promise<void>((resolve) => { release = resolve; });
