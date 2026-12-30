@@ -318,7 +318,7 @@ export const MUSIC_UI_TEMPLATE: PostCogUiDefinition = {
             {
               id: "music.compose.actions",
               type: "hstack",
-              styleRefs: { gap: "sm" },
+              styleRefs: { gap: "sm", wrap: true },
               children: [
                 {
                   id: "music.compose.generateBtn",
@@ -442,11 +442,13 @@ export const MUSIC_UI_TEMPLATE: PostCogUiDefinition = {
               id: "music.compose.lengthSeedRow",
               type: "hstack",
               styleRefs: { gap: "sm" },
+              responsive: {
+                columns: { compact: 1, regular: 2, expanded: 2 },
+              },
               children: [
                 {
                   id: "music.field.seconds",
                   type: "numeric-input",
-                  styleRefs: { flex: 1 },
                   field: { stateKey: "seconds" },
                   props: {
                     label: t("music.field.seconds"),
@@ -458,7 +460,6 @@ export const MUSIC_UI_TEMPLATE: PostCogUiDefinition = {
                 {
                   id: "music.field.seed",
                   type: "numeric-input",
-                  styleRefs: { flex: 1 },
                   field: { stateKey: "seed" },
                   props: {
                     label: t("music.field.seed"),
