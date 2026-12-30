@@ -5129,7 +5129,7 @@ row; it now asks the engine.
   finished app's code and refuses one without it; it refuses 18841. The engine's own rule and check belong to YuE2-Android.
 
 ### 176. Small display faults on the Music page and the live figures
-**Status:** Open, seen in 0.4.1.18841.
+**Status:** Fixed in code and tested on a PC; seen in 0.4.1.18841, not looked at on a phone since.
 
 - The disabled "Download" buttons are blank: white text on white.
 - The "Open Models" button and the Seed field with its hint reach past the right edge of their cards.

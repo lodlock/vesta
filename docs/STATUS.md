@@ -32,6 +32,7 @@ changes it. Details belong in the document of the subsystem, faults in [BUGS.md]
 - The music engine starts: R8 no longer removes a method it needs, and the public gate checks for it.
 - Settings, Models, History, Memories, Documents, the MCP server and other screens say when loading or saving failed.
   Before, some showed an empty page or a setting that had not been saved.
+- Greyed-out Download buttons are readable, the Create tab fits the screen, and the parked live figures are visible.
 
 **Exists, but not in it:**
 
