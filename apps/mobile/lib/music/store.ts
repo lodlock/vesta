@@ -37,7 +37,7 @@ import {
   type MusicRecoveryOutcome,
 } from "./recovery";
 import type { EngineClaim } from "../llm/engine-owner";
-import { noopMusicLogger, sanitizeMusicMessage, type MusicLogger } from "./privacy";
+import { eventLogSafeMusicFields, sanitizeMusicMessage, type MusicLogEntry, type MusicLogger } from "./privacy";
 import { extractSongLibraryId, sqliteMusicSongStore, type MusicSongStore } from "./songs";
 import {
   InMemoryMusicSongTextStore,
@@ -72,6 +72,88 @@ export interface MusicDependencies {
   logger: MusicLogger;
 }
 
+export interface MusicDiagnosticFacts {
+  builtIn: boolean;
+  enabled: boolean;
+  engineVersion: string | null;
+  lastStage: string | null;
+  lastErrorCode: string | null;
+  deviceUsed: string | null;
+  chatRestored: boolean | null;
+}
+
+let lastMusicDiag: {
+  lastStage: string | null;
+  lastErrorCode: string | null;
+  deviceUsed: string | null;
+  chatRestored: boolean | null;
+} = {
+  lastStage: null,
+  lastErrorCode: null,
+  deviceUsed: null,
+  chatRestored: null,
+};
+
+function readMusicEngineVersion(): string | null {
+  try {
+    const pins = require("../../plugins/music-engine-hashes.json") as { aar?: { sha256?: string } };
+    const sha = pins?.aar?.sha256;
+    return typeof sha === "string" && sha.length >= 12 ? `yue2-api-v2-${sha.slice(0, 12)}` : "yue2-api-v2";
+  } catch {
+    return "yue2-api-v2";
+  }
+}
+
+function defaultMusicEventLogger(entry: MusicLogEntry): void {
+  const safe = eventLogSafeMusicFields(entry.fields);
+  if (typeof safe.stage === "string") lastMusicDiag.lastStage = safe.stage;
+  if (typeof safe.code === "string") lastMusicDiag.lastErrorCode = safe.code;
+  if (typeof safe.deviceUsed === "string") lastMusicDiag.deviceUsed = safe.deviceUsed;
+  if (entry.event === "music.chat_restored") lastMusicDiag.chatRestored = true;
+  if (entry.event === "music.chat_restore_failed") lastMusicDiag.chatRestored = false;
+  if (entry.event === "music.job_failed" && !lastMusicDiag.lastStage) lastMusicDiag.lastStage = "failed";
+  if (entry.event === "music.job_completed") lastMusicDiag.lastStage = "done";
+  if (entry.event === "music.job_cancelled") lastMusicDiag.lastStage = "cancelled";
+  if (entry.event === "music.engine_start_refused") lastMusicDiag.lastStage = "start_refused";
+  if (entry.event === "music.chat_suspend_failed") lastMusicDiag.lastStage = "suspend_failed";
+
+  try {
+    const { emit } = require("../diagnostics/event-log") as typeof import("../diagnostics/event-log");
+    const outcome =
+      entry.event === "music.job_failed" ||
+      entry.event === "music.engine_start_refused" ||
+      entry.event === "music.chat_suspend_failed" ||
+      entry.event === "music.chat_restore_failed" ||
+      entry.event === "music.unexpected_device_fallback"
+        ? "failed"
+        : entry.event === "music.job_cancelled" || entry.event === "music.hash_cancelled"
+          ? "cancelled"
+          : "ok";
+    emit({
+      category: "action",
+      event: entry.event,
+      outcome,
+      fields: safe,
+    });
+  } catch {
+    // Diagnostic logging must never break music flows.
+  }
+}
+
+export function getMusicDiagnosticFacts(): MusicDiagnosticFacts {
+  const builtIn = createDefaultMusicEngine().available;
+  const enabled = useMusicAddonStore.getState().config.enabled;
+  return {
+    builtIn,
+    enabled,
+    engineVersion: builtIn || enabled ? readMusicEngineVersion() : null,
+    lastStage: lastMusicDiag.lastStage,
+    lastErrorCode: lastMusicDiag.lastErrorCode,
+    deviceUsed: lastMusicDiag.deviceUsed,
+    chatRestored: lastMusicDiag.chatRestored,
+  };
+}
+
 const initialEngine = createDefaultMusicEngine();
 
 const defaultDeps: MusicDependencies = {
@@ -82,7 +164,7 @@ const defaultDeps: MusicDependencies = {
   player: createDefaultMusicAudioPlayer(),
   sharer: createDefaultMusicSharer(),
   filePicker: createDefaultMusicFilePicker(),
-  logger: noopMusicLogger,
+  logger: defaultMusicEventLogger,
 };
 
 let deps: MusicDependencies = defaultDeps;
@@ -492,8 +574,9 @@ export function resetMusicDependenciesForTests(): void {
     player: new FakeMusicAudioPlayer(),
     sharer: new FakeMusicSharer(),
     filePicker: new FakeMusicFilePicker(),
-    logger: noopMusicLogger,
+    logger: defaultMusicEventLogger,
   };
+  lastMusicDiag = { lastStage: null, lastErrorCode: null, deviceUsed: null, chatRestored: null };
   controller = makeController(deps);
   unsubEngine?.();
   unsubModels?.();

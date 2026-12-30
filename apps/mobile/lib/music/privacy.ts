@@ -127,3 +127,53 @@ export function sanitizeMusicLogFields(
 export type MusicLogger = (entry: MusicLogEntry) => void;
 
 export const noopMusicLogger: MusicLogger = () => {};
+
+const EVENT_LOG_ALLOWED_KEYS = new Set([
+  "jobId",
+  "model",
+  "score",
+  "seconds",
+  "seed",
+  "steps",
+  "guidance",
+  "format",
+  "device",
+  "requested",
+  "actual",
+  "power",
+  "npuSessions",
+  "cpuThreads",
+  "heat",
+  "endWithScore",
+  "faults",
+  "styleBytes",
+  "lyricsBytes",
+  "abcBytes",
+  "hasAbc",
+  "code",
+  "stage",
+  "deviceUsed",
+  "sizeBytes",
+  "durationSeconds",
+  "faultCount",
+  "hadLoadedModel",
+  "count",
+]);
+
+/**
+ * Strict allow-list for writing music events into the persisted diagnostic event log.
+ * Drops free-text fields (`detail`, `title`, `style`, `lyrics`, `abc`, `filePath`, `path`, etc.)
+ * so marked secrets or file names inside an engine error message can never reach a bug report.
+ */
+export function eventLogSafeMusicFields(
+  fields: Record<string, string | number | boolean | null>,
+): Record<string, string | number | boolean | null> {
+  const out: Record<string, string | number | boolean | null> = {};
+  for (const [k, v] of Object.entries(fields)) {
+    if (!EVENT_LOG_ALLOWED_KEYS.has(k)) continue;
+    if (typeof v === "string" || typeof v === "number" || typeof v === "boolean" || v === null) {
+      out[k] = v;
+    }
+  }
+  return out;
+}

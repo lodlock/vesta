@@ -421,7 +421,16 @@ export class MusicController {
         this.logger({
           level: "error",
           event: "music.job_failed",
-          fields: sanitizeMusicLogFields({ jobId, code: safeErr.code, detail: safeErr.detail ?? null }, draft),
+          fields: sanitizeMusicLogFields(
+            {
+              jobId,
+              code: safeErr.code,
+              stage: finalState.progress?.stage ?? "failed",
+              deviceUsed: finalState.deviceUsed ?? null,
+              detail: safeErr.detail ?? null,
+            },
+            draft,
+          ),
         });
         outcome = { kind: "failed", jobId, error: safeErr, restoreError: null };
         return outcome;
