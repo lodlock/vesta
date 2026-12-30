@@ -663,9 +663,9 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
           wantedModelId: activeModelId,
           resolveWantedCompute: async (modelId) => {
             try {
-              const { probeBigMoe } = require("../bigmoe/engine") as typeof import("../bigmoe/engine");
+              const { bigMoeNative } = require("../native/bigmoe") as typeof import("../native/bigmoe");
               const { currentCompute } = require("../bigmoe/settings") as typeof import("../bigmoe/settings");
-              const probe = await probeBigMoe().catch(() => null);
+              const probe = (await bigMoeNative()?.probe().catch(() => null)) ?? null;
               return (await currentCompute(modelId, probe))?.compute ?? null;
             } catch {
               return null;

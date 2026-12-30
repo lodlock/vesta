@@ -21,8 +21,8 @@ jest.mock("../../models/model-registry", () => ({
 jest.mock("../../bigmoe/settings", () => ({
   currentCompute: jest.fn(async () => ({ compute: mockWantedCompute.current ?? "npu_reads", automatic: false })),
 }));
-jest.mock("../../bigmoe/engine", () => ({
-  probeBigMoe: jest.fn(async () => null),
+jest.mock("../../native/bigmoe", () => ({
+  bigMoeNative: jest.fn(() => null),
 }));
 jest.mock("../../llm/llm-engine", () => ({
   isLoaded: jest.fn(() => false),
@@ -61,7 +61,6 @@ const SAVED_TOKEN: ChatSuspendToken = {
     llamaCommit: "s".repeat(64),
     dspLibSha256: "d".repeat(64),
     modelSha256: "m".repeat(64),
-    savedAt: 100,
   },
 };
 
@@ -166,13 +165,13 @@ describe("Brief 061 B3: unified boot recovery path", () => {
 
     const engine = new FakeMusicEngine();
     const cleanupSpy = jest.fn(async () => false);
-    engine.cleanupCancelledJob = cleanupSpy;
+    Object.assign(engine, { cleanupCancelledJob: cleanupSpy });
 
     const suspender: ChatEngineSuspender = {
       isFake: true,
       suspend: async () => SAVED_TOKEN,
       restore: async () => {
-        throw new ChatRestoreError("no_room", "NPU busy");
+        throw new ChatRestoreError("no_room", "NPU busy", true);
       },
     };
     configureMusicDependencies({ engine, suspender, songStore: new InMemoryMusicSongStore() });

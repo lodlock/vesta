@@ -59,7 +59,7 @@ describe("Brief 061 B5: music diagnostics & bug report privacy", () => {
       async state(jobId) {
         return {
           status: "failed",
-          jobId,
+          jobId: jobId ?? null,
           progress: { stage: "nar", done: 40, total: 100, fraction: 0.4 },
           deviceUsed: "npu",
           error: {
@@ -75,9 +75,6 @@ describe("Brief 061 B5: music diagnostics & bug report privacy", () => {
         return null;
       },
       models: {
-        async snapshot() {
-          return { models: [], freeBytes: null, activeTransferId: null };
-        },
         async list() {
           return [
             {
@@ -104,6 +101,9 @@ describe("Brief 061 B5: music diagnostics & bug report privacy", () => {
           return 10e9;
         },
         async download() {
+          return { ok: true, modelId: "yue2-3b-q5_k_m" };
+        },
+        async resume() {
           return { ok: true, modelId: "yue2-3b-q5_k_m" };
         },
         async importFile() {
@@ -138,7 +138,7 @@ describe("Brief 061 B5: music diagnostics & bug report privacy", () => {
     const failedEvent = emittedEvents.find((e) => e.event === "music.job_failed");
     expect(failedEvent).toBeDefined();
 
-    const facts = await collectFacts("now");
+    const facts = await collectFacts("report");
     const factValue = (id: string) => facts.find((f) => f.id === id);
 
     expect(factValue("engine.musicBuiltIn")).toBeDefined();

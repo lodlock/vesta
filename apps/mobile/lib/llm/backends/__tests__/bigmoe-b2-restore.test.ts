@@ -66,13 +66,13 @@ describe("Brief 061 B2: restoreFromMusic preserves dense shape and awaits limits
     const ports: BigMoeBackendPorts = {
       native: () => native,
       fetch: fetchFn,
-      savedCompute: async () => ({ compute: "cpu", automatic: false }), // MUST NOT overwrite saved.compute
+      savedCompute: async () => ({ compute: "cpu_only", automatic: false }), // MUST NOT overwrite saved.compute
       loadLimits: async () => {
         loadLimitsCalled = true;
         await loadLimits();
       },
       npuCheck: { load: async () => null, save: async () => {} },
-      savedShape: async () => ({ kind: "dense", layers: 28, kvHeads: 4, headDim: 128 }),
+      savedShape: async () => ({ sizeBytes: 2e9, layers: 28, kvHeads: 4, headDim: 128 }),
       npuWaitSeconds: async () => 120,
       keepApps: async () => false,
       offers: () => [{ compute: "npu_reads", label: "NPU", reason: null }],
@@ -102,7 +102,6 @@ describe("Brief 061 B2: restoreFromMusic preserves dense shape and awaits limits
       llamaCommit: SERVER_SHA,
       dspLibSha256: DSP_SHA,
       modelSha256: MODEL_SHA,
-      savedAt: 100,
     });
 
     expect(out.ok).toBe(true);

@@ -13,8 +13,8 @@ jest.mock("../../models/model-registry", () => ({
   getActiveModel: jest.fn(async () => ({ id: "m1" })),
   getModelById: jest.fn(async () => null),
 }));
-jest.mock("../../bigmoe/engine", () => ({
-  probeBigMoe: jest.fn(async () => null),
+jest.mock("../../native/bigmoe", () => ({
+  bigMoeNative: jest.fn(() => null),
 }));
 jest.mock("../../bigmoe/settings", () => ({
   currentCompute: jest.fn(async () => ({ compute: "npu_reads", automatic: false })),

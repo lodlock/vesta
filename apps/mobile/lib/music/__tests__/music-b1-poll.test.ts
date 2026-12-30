@@ -25,7 +25,7 @@ function makeSubscribingEngine(
     },
     async state(jobId) {
       calls += 1;
-      return stateFn(jobId);
+      return stateFn(jobId ?? "");
     },
     async cancel() {},
     async result(jobId) {
@@ -46,10 +46,16 @@ function makeSubscribingEngine(
       return () => {};
     },
     models: {
-      async snapshot() {
-        return { models: [], freeBytes: null, activeTransferId: null };
+      async list() {
+        return [];
+      },
+      async freeBytes() {
+        return null;
       },
       async download() {
+        return { ok: true, modelId: "yue2-3b-q5_k_m" };
+      },
+      async resume() {
         return { ok: true, modelId: "yue2-3b-q5_k_m" };
       },
       async importFile() {
@@ -175,7 +181,7 @@ describe("Brief 061 B1: waitForTerminalState reliability", () => {
       await new Promise((r) => setTimeout(r, 80));
       expect(appStateListener).not.toBeNull();
       ready = true;
-      appStateListener?.("active");
+      (appStateListener as ((s: string) => void) | null)?.("active");
 
       const outcome = await Promise.race([
         runPromise,
