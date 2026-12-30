@@ -2,7 +2,7 @@
 
 For whoever continues LODNARB from this repository alone. Read after
 [REMOTE-DEVELOPMENT.md](REMOTE-DEVELOPMENT.md), which has the rules and the way to an app.
-State: 29 December 2026. Replace what is outdated here instead of adding to it, in the commit that
+State: 30 December 2026. Replace what is outdated here instead of adding to it, in the commit that
 changes it. Details belong in the document of the subsystem, faults in [BUGS.md](BUGS.md).
 
 ## Where things stand
@@ -22,8 +22,7 @@ changes it. Details belong in the document of the subsystem, faults in [BUGS.md]
 - **NPU engine:** Bestagon v0.2.0-rc.1 (`apps/mobile/plugins/bestagon-source.json`), with suspending. The pair was
   tried on a phone outside LODNARB. The expert cache is a fixed 2500 MB (BIGMOE-BACKEND.md): "auto" left 0.6 GB free.
 - **GitHub:** the tests and the Bestagon engine (1 h 44 min, now stored) have passed there, and the signing key opens.
-  A test build without the key passed on 29 December, without music, in half an hour (`5e08bed`). No signed app yet.
-  With music, both engines and the whole compile have passed there, but no app was finished yet (BUGS #173).
+  A test build without the key and with music passed on 30 December (`3db1ed6`, 27 minutes for the app). No signed app yet.
 - **Off on purpose:** the Vulkan engine (variable `VULKAN_ENGINE`), GenieX and QNN (not in a public app).
 
 ## What the next app adds to 0.4.1.14054
@@ -34,17 +33,18 @@ changes it. Details belong in the document of the subsystem, faults in [BUGS.md]
 - The diagnostic report can go into a bug report.
 - A new NPU engine, with a fixed cache of 2500 MB for expert models.
 
-**Finished, but not in it:**
+**Exists, but not in it:**
 
 - Vulkan engine for other graphics chips: merged, switched off, never run on GitHub.
 - GenieX and QNN: only in private builds, because of their files. The specialised router (Needle, LiteRT-LM) is in
   the public build.
+- The song editor: on its own branch, not merged, still being corrected.
 - Trial workers from 12 December, outside the app, each on a branch that is only on the PC: ACE-Step music, Klein
   images, LiteRT-LM chat, a workspace for small sites. They have no screens and are not connected to LODNARB.
 
 ## Next steps, in this order
 
-1. A test build without the key, with music, and when it is green the first signed app from *Public APK*.
+1. The first signed app from *Public APK*, from the commit that passed as a test build.
 2. Faults that the owner reports from the phone. They come before everything else.
 3. The phone checks below, by the owner. Write each result into BUGS.md or the subsystem's document.
 4. Then new work: `DEVELOPMENT_INDEX.md`, and the "Open" table in [LIMITS.md](LIMITS.md).

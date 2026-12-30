@@ -5096,7 +5096,7 @@ row; it now asks the engine.
 - A test build (REMOTE-DEVELOPMENT.md) shows such faults without the key and without an approval.
 
 ### 173. The first test build with music stopped after prebuild
-**Status:** Fixed in code (brief 057, 2026-12-29); the next build on GitHub has to show it.
+**Status:** Fixed; a test build with music passed on GitHub on 2026-12-30 (`3db1ed6`).
 
 - The check of the generated tree took every raised minSdk without GenieX for a leftover. Music needs exactly 27.
   Now that value is required with music, and stays an error without it.
