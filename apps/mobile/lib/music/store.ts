@@ -239,6 +239,24 @@ interface PendingTransfer {
   cancelled: boolean;
 }
 let pendingTransfer: PendingTransfer | null = null;
+let lastMissingStatusText: string | null = null;
+
+function clearMissingStatusIfReady(
+  s: MusicStoreState,
+  models: MusicModelsSnapshot["models"],
+): Partial<MusicStoreState> {
+  if (
+    !s.isRunning &&
+    s.engineAvailable &&
+    lastMissingStatusText !== null &&
+    s.statusText === lastMissingStatusText &&
+    isRequiredModelSetInstalled(models, s.config.settings.model)
+  ) {
+    lastMissingStatusText = null;
+    return { statusText: t("music.status.idle"), statusTone: "idle" };
+  }
+  return {};
+}
 
 function isTransferActive(snapshot: MusicModelsSnapshot): boolean {
   return (
@@ -521,9 +539,11 @@ function attachSubscriptions(): void {
   unsubModels = deps.engine.subscribeModels
     ? deps.engine.subscribeModels((models) => {
         const transferText = handleTransferSnapshot(models);
-        useMusicAddonStore.setState(
-          transferText !== null ? { models, modelsStatusText: transferText } : { models },
-        );
+        useMusicAddonStore.setState((prev) => ({
+          models,
+          ...(transferText !== null ? { modelsStatusText: transferText } : {}),
+          ...clearMissingStatusIfReady(prev, models.models),
+        }));
       })
     : null;
   unsubPlayer = deps.player.subscribe((playback) => {
@@ -586,6 +606,7 @@ export function runMusicRecoveryBeforeChatLoad(params: {
 }
 
 export function resetMusicDependenciesForTests(): void {
+  lastMissingStatusText = null;
   deps = {
     engine: new FakeMusicEngine({ installedModels: [] }),
     suspender: new FakeChatEngineSuspender({ hadLoadedModel: false }),
@@ -668,6 +689,7 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
         : ready
           ? t("music.status.idle")
           : formatMissingModelsStatus(models, config.settings.model);
+      lastMissingStatusText = available && !ready ? statusText : null;
       let statusTone: MusicStatusTone = !available ? "warning" : ready ? "idle" : "warning";
 
       // Unified boot recovery: shares the single recovery flag/promise with loadSelectedModel().
@@ -814,8 +836,10 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
     }
 
     if (!isRequiredModelSetInstalled(models.models, config.settings.model)) {
+      const missingText = formatMissingModelsStatus(models.models, config.settings.model);
+      lastMissingStatusText = missingText;
       set({
-        statusText: formatMissingModelsStatus(models.models, config.settings.model),
+        statusText: missingText,
         statusTone: "warning",
       });
       return {
@@ -917,18 +941,10 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
       deps.engine.models.list(),
       deps.engine.models.freeBytes(),
     ]);
-    set((s) => {
-      const wasMissing =
-        s.statusText === t("music.status.modelsMissing") ||
-        s.statusText === formatMissingModelsStatus(s.models.models, s.config.settings.model);
-      const nowReady = s.engineAvailable && isRequiredModelSetInstalled(models, s.config.settings.model);
-      return {
-        models: { ...s.models, models, freeBytes },
-        ...(!s.isRunning && wasMissing && nowReady
-          ? { statusText: t("music.status.idle"), statusTone: "idle" as const }
-          : {}),
-      };
-    });
+    set((s) => ({
+      models: { ...s.models, models, freeBytes },
+      ...clearMissingStatusIfReady(s, models),
+    }));
   },
 
   downloadModel: async (modelId) => {
