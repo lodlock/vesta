@@ -114,7 +114,6 @@ export const MUSIC_UI_TEMPLATE: PostCogUiDefinition = {
     style: {
       type: "string",
       required: true,
-      sensitive: true,
       minLength: 1,
       labelKey: "music.field.style",
       label: t("music.field.style"),
@@ -122,7 +121,6 @@ export const MUSIC_UI_TEMPLATE: PostCogUiDefinition = {
     lyrics: {
       type: "string",
       required: true,
-      sensitive: true,
       minLength: 1,
       labelKey: "music.field.lyrics",
       label: t("music.field.lyrics"),
@@ -140,7 +138,6 @@ export const MUSIC_UI_TEMPLATE: PostCogUiDefinition = {
     abc: {
       type: "string",
       required: false,
-      sensitive: true,
       labelKey: "music.field.abc",
       label: t("music.field.abc"),
     },
