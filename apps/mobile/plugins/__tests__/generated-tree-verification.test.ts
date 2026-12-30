@@ -22,6 +22,7 @@ import {
   DEFAULT_ENV,
   NPU_SCHEDULING_ENV,
   MOBILE_ROOT,
+  PUBLIC_ENV,
 } from "./fixtures/generated-tree";
 
 const features = require("../build-features");
@@ -72,6 +73,44 @@ describe("trees the real plugins generate verify against their own profile", () 
     const manifest = fs.readFileSync(path.join(android, TREE_FILES.MANIFEST), "utf8");
     expect(manifest).toContain('<service android:name=".LodnarbRouterService" android:process=":router" android:exported="false"/>');
     expect(manifest).toContain('<uses-permission android:name="android.permission.READ_CONTACTS"/>');
+  });
+});
+
+describe("a public tree with music (with-music-engine.js)", () => {
+  const PUBLIC = PUBLIC_ENV;
+  const AAR = require("../with-music-engine").AAR_DEST;
+  const problems = async (music: { before?: boolean; now?: boolean }, change: (android: string) => void = () => {}) => {
+    const android = await generateTree(tempRoot(), { ...PUBLIC, LODNARB_PREBUILD_RUN: RUN }, music);
+    change(android);
+    return features.verifyTree(android, "public", { expectedRun: RUN }).problems;
+  };
+
+  it("passes with music, without it, and without it after a tree with it", async () => {
+    expect(await problems({ now: true })).toEqual([]);
+    expect(await problems({})).toEqual([]);
+    expect(await problems({ before: true })).toEqual([]);
+  });
+
+  it("takes everything back that music had raised", async () => {
+    const read = (android: string) => fs.readFileSync(path.join(android, "gradle.properties"), "utf8");
+    const after = await generateTree(tempRoot(), PUBLIC, { before: true });
+    expect(read(after)).toBe(read(await generateTree(tempRoot(), PUBLIC)));
+  });
+
+  it.each(["26", "28", null])("refuses minSdk %s with music", async (value) => {
+    const found = await problems({ now: true }, (a) => setTreeProperty(a, "android.minSdkVersion", value));
+    expect(found).toContain("NPU stamp says off, but the generated tree has no android.minSdkVersion=27 and the AAR, which its music mark asks for.");
+  });
+
+  it("refuses the raised minSdk, or the AAR, without music", async () => {
+    expect(await problems({}, (a) => setTreeProperty(a, "android.minSdkVersion", "27")))
+      .toEqual(["NPU stamp says off, but the generated tree still has an android.minSdkVersion override."]);
+    expect(await problems({ now: true }, (a) => { setTreeProperty(a, "lodnarb.music", null); setTreeProperty(a, "android.minSdkVersion", null); }))
+      .toEqual(["NPU stamp says off, but the generated tree still has the music engine's AAR without its mark."]);
+  });
+
+  it("refuses music without its AAR", async () => {
+    expect(await problems({ now: true }, (a) => fs.rmSync(path.join(a, AAR)))).toHaveLength(1);
   });
 });
 

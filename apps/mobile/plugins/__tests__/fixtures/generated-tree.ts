@@ -112,12 +112,25 @@ const TEMPLATE_MANIFEST = `<manifest xmlns:android="http://schemas.android.com/a
 </manifest>
 `;
 
+const musicPlugin = require("../../with-music-engine");
+function musicProperties(properties: object[], { before, now }: MusicBuild): object[] {
+  if (before) properties = musicPlugin.applyMusicGradleProperties(properties, true);
+  return musicPlugin.applyMusicGradleProperties(properties, now === true);
+}
+
 function rel(...parts: string[]) {
   return path.join(...parts);
 }
 
 const MANIFEST = rel("app", "src", "main", "AndroidManifest.xml");
 const BUILD_GRADLE = rel("app", "build.gradle");
+
+/**
+ * What with-music-engine does to the tree. Its AAR is not in the repository, so the plugin itself cannot
+ * run here; its own function changes the properties, before the other plugins as in a real prebuild.
+ * `before`: the tree was made with music the last time.
+ */
+export type MusicBuild = { before?: boolean; now?: boolean };
 
 /**
  * Generates `<projectRoot>/android` from the templates through the real
@@ -127,7 +140,7 @@ const BUILD_GRADLE = rel("app", "build.gradle");
  * their mods run — the same moment a real prebuild has stopped consulting it,
  * and a check that no mod re-reads it.
  */
-export async function generateTree(projectRoot: string, env: FeatureEnv): Promise<string> {
+export async function generateTree(projectRoot: string, env: FeatureEnv, music: MusicBuild = {}): Promise<string> {
   const android = path.join(projectRoot, "android");
   fs.rmSync(android, { recursive: true, force: true });
   fs.mkdirSync(path.dirname(path.join(android, MANIFEST)), { recursive: true });
@@ -179,8 +192,12 @@ export async function generateTree(projectRoot: string, env: FeatureEnv): Promis
     const props = await mods.gradleProperties({
       ...config,
       modRequest: request("gradleProperties"),
-      modResults: AndroidConfig.Properties.parsePropertiesFile(fs.readFileSync(propsPath, "utf8")),
+      modResults: musicProperties(AndroidConfig.Properties.parsePropertiesFile(fs.readFileSync(propsPath, "utf8")), music),
     });
+    if (music.now) {
+      fs.mkdirSync(path.dirname(path.join(android, musicPlugin.AAR_DEST)), { recursive: true });
+      fs.writeFileSync(path.join(android, musicPlugin.AAR_DEST), "aar");
+    }
     fs.writeFileSync(propsPath, AndroidConfig.Properties.propertiesListToString(props.modResults));
 
     const gradlePath = path.join(android, BUILD_GRADLE);

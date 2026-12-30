@@ -384,6 +384,7 @@ Object.assign(module.exports, {
   AAR_DIR_ENV,
   PINS,
   BIGMOE_HASHES,
+  PROPERTY,
   MUSIC_MIN_SDK,
   MUSIC_COMPILE_SDK,
   MIN_SDK_PROPERTY,

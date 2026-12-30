@@ -383,6 +383,9 @@ function generatedMarkers() {
   const router = require("./with-needle-router");
   const perms = require("./with-permission-profile");
   const pub = require("./public-build");
+  const music = require("./with-music-engine");
+  const hasMusic = (t) => t.props.get(music.PROPERTY) === "true";
+  const musicMinSdk = (t) => t.props.get(music.MIN_SDK_PROPERTY) === String(music.MUSIC_MIN_SDK);
   // A public build is arm64-only with compressed libraries too, without the NPU.
   const isPublic = (t) => t.props.get(featureById("publicBuild").stampKey) === "true";
   const markers = [];
@@ -413,7 +416,25 @@ function generatedMarkers() {
   markers.push({
     feature: "npu",
     what: `an ${npu.MIN_SDK_PROPERTY} override`,
-    present: (t) => t.props.has(npu.MIN_SDK_PROPERTY),
+    // The music engine needs exactly its own floor, also without the NPU bridge.
+    present: (t) => t.props.has(npu.MIN_SDK_PROPERTY) && !(hasMusic(t) && musicMinSdk(t)),
+    off: false,
+  });
+
+  // Music (with-music-engine.js) is no profile feature: its switch is the engine manifest. So its own
+  // mark decides, whatever the profile's features are.
+  markers.push({
+    feature: "npu",
+    what: `${music.MIN_SDK_PROPERTY}=${music.MUSIC_MIN_SDK} and the AAR, which its music mark asks for`,
+    present: (t) => !hasMusic(t) || (musicMinSdk(t) && t.exists(music.AAR_DEST)),
+    on: true,
+    off: true,
+  });
+  markers.push({
+    feature: "npu",
+    what: "the music engine's AAR without its mark",
+    present: (t) => !hasMusic(t) && t.exists(music.AAR_DEST),
+    on: false,
     off: false,
   });
   markers.push({
