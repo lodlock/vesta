@@ -7,6 +7,7 @@ import { Alert, ScrollView, Switch, Text, TextInput, TouchableOpacity } from "re
 const mockParams: { conversationId?: string; sent?: string } = {};
 const mockStored: Record<string, string | null> = {};
 let mockBroken = false;
+let mockWriteBroken = false;
 const mockChat = { conversationId: "c1", messages: [] as { role: string; content: string }[], language: "en" };
 jest.mock("expo-router", () => ({ useLocalSearchParams: () => mockParams }));
 jest.mock("../../lib/store/chat-store", () => ({
@@ -19,9 +20,15 @@ jest.mock("../../lib/storage/database", () => ({
     if (mockBroken) throw new Error("no");
     return mockStored[key] ?? null;
   },
-  setConfig: async (key: string, value: string) => { mockStored[key] = value; },
+  setConfig: async (key: string, value: string) => {
+    if (mockWriteBroken) throw new Error("disk full");
+    mockStored[key] = value;
+  },
   getConversationPrompt: async (id: string) => mockStored[id] ?? null,
-  setConversationPrompt: async (id: string, json: string | null) => { mockStored[id] = json; },
+  setConversationPrompt: async (id: string, json: string | null) => {
+    if (mockWriteBroken) throw new Error("disk full");
+    mockStored[id] = json;
+  },
   getConversationWritingMode: async (id: string) => mockStored[`w:${id}`] ?? null,
 }));
 
@@ -49,6 +56,7 @@ const textOf = (testID: string) => find(testID).find((n) => n.type === ("Text" a
 beforeEach(() => {
   for (const key of Object.keys(mockStored)) delete mockStored[key];
   mockBroken = false;
+  mockWriteBroken = false;
   mockChat.messages = [];
   usePromptStore.setState({ all: null, presets: null, byConversation: {} });
   useWritingModeStore.setState({ byConversation: {} });
@@ -140,4 +148,13 @@ it("offers nothing when the stored version cannot be read", async () => {
   await mount();
   expect(find("prompt-error").length).toBeGreaterThan(0);
   expect(find("prompt-add")).toHaveLength(0);
+});
+
+it("reverts the store and shows an error when saving fails", async () => {
+  await mount();
+  expect(usePromptStore.getState().all?.assistant?.off ?? []).toEqual([]);
+  mockWriteBroken = true;
+  await flip("prompt-switch-identity", false);
+  expect(usePromptStore.getState().all?.assistant?.off ?? []).toEqual([]);
+  expect(find("prompt-error").length).toBeGreaterThan(0);
 });

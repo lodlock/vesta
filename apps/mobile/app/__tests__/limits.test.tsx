@@ -5,9 +5,13 @@ import renderer, { act, type ReactTestRenderer } from "react-test-renderer";
 import { ScrollView, Text, TextInput, TouchableOpacity } from "react-native";
 
 const mockStored: Record<string, string> = {};
+let mockWriteBroken = false;
 jest.mock("../../lib/storage/database", () => ({
   getConfig: async (key: string) => mockStored[key] ?? null,
-  setConfig: async (key: string, value: string) => { mockStored[key] = value; },
+  setConfig: async (key: string, value: string) => {
+    if (mockWriteBroken) throw new Error("disk full");
+    mockStored[key] = value;
+  },
 }));
 
 jest.mock("../../lib/bigmoe/npu-memory-device", () => ({ phoneMemory: async () => 16 * 2 ** 30 }));
@@ -87,4 +91,21 @@ it("the numbers are used", async () => {
   await saveLimit("npuCacheMib", 9000);
   expect(engineTuning({ coreKhz: null, freeBytes: 20 * 2 ** 30, modelBytes: 20e9, contextSize: 4096, contextExtraBytes: 0,
     compute: "npu_reads", dense: false }).cacheMib).toBe(9000);
+});
+
+it("reverts ModelMemory values and shows not-saved when persisting fails", async () => {
+  mockWriteBroken = false;
+  delete mockStored.limits;
+  delete mockStored.npu_keep_apps;
+  await act(async () => { tree = renderer.create(<LimitsScreen />); });
+  await act(async () => undefined);
+  const texts = () => tree.root.findAllByType(Text).map((x) => [x.props.children].flat().join("")).join("|");
+  mockWriteBroken = true;
+  await act(async () => { find("model-memory-less").find((n) => n.props.onPress)!.props.onPress(); });
+  expect(find("model-memory-reset")).toEqual([]);
+  expect(texts()).toContain("The value could not be saved.");
+  await act(async () => { find("model-memory-keep-apps").find((n) => n.props.onValueChange)!.props.onValueChange(true); });
+  expect(find("model-memory-keep-apps").find((n) => n.props.value !== undefined)!.props.value).toBe(false);
+  mockWriteBroken = false;
+  await act(async () => tree.unmount());
 });

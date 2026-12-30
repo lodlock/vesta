@@ -8,6 +8,7 @@ const mockParams: { conversationId?: string } = {};
 let mockLane: string | null = "llama_cpp";
 const mockStored: Record<string, string | null> = {};
 let mockBroken = false;
+let mockWriteBroken = false;
 jest.mock("expo-router", () => ({ useLocalSearchParams: () => mockParams }));
 jest.mock("../../lib/llm/llm-engine", () => ({ loadedBackendId: () => mockLane }));
 const mockChat = { conversationId: "c1", messages: [] as { role: string; content: string }[] };
@@ -17,9 +18,15 @@ jest.mock("../../lib/storage/database", () => ({
     if (mockBroken) throw new Error("no");
     return mockStored[key] ?? null;
   },
-  setConfig: async (key: string, value: string) => { mockStored[key] = value; },
+  setConfig: async (key: string, value: string) => {
+    if (mockWriteBroken) throw new Error("disk full");
+    mockStored[key] = value;
+  },
   getConversationSampling: async (id: string) => mockStored[id] ?? null,
-  setConversationSampling: async (id: string, json: string | null) => { mockStored[id] = json; },
+  setConversationSampling: async (id: string, json: string | null) => {
+    if (mockWriteBroken) throw new Error("disk full");
+    mockStored[id] = json;
+  },
   getConversationWritingMode: async () => null,
 }));
 
@@ -45,6 +52,7 @@ beforeEach(() => {
   for (const key of Object.keys(mockStored)) delete mockStored[key];
   mockLane = "llama_cpp";
   mockBroken = false;
+  mockWriteBroken = false;
   useSamplingStore.setState({ user: null, presets: null, byConversation: {} });
 });
 afterEach(() => act(async () => tree.unmount()));
@@ -132,4 +140,21 @@ it("offers nothing when the stored values cannot be read", async () => {
   await mount();
   expect(find("sampling-error").length).toBeGreaterThan(0);
   expect(find("sampling-preset-none")).toHaveLength(0);
+});
+
+it("reverts sampling and keeps preset draft name when saving fails", async () => {
+  await mount();
+  await press("sampling-preset-creative");
+  expect(useSamplingStore.getState().user).toEqual({ temperature: 1, topP: 0.95 });
+
+  mockWriteBroken = true;
+  await press("sampling-preset-precise");
+  expect(useSamplingStore.getState().user).toEqual({ temperature: 1, topP: 0.95 });
+  expect(find("sampling-error").length).toBeGreaterThan(0);
+
+  await press("sampling-advanced");
+  await type("sampling-preset-name", "KeepMe");
+  await press("sampling-preset-save");
+  expect(useSamplingStore.getState().presets).toEqual([]);
+  expect(find("sampling-preset-name").find((n) => n.props.value !== undefined)?.props.value).toBe("KeepMe");
 });

@@ -19,6 +19,7 @@ import { loadPrompts, usePromptStore } from "../lib/store/prompt-store";
 import { writingModeFor } from "../lib/store/writing-mode-store";
 import { t, type StringId } from "../lib/strings";
 import { colors, radii, spacing, typography } from "../lib/theme";
+import { saveOrRevert } from "../lib/ui/save-or-revert";
 
 interface ChatFacts {
   /** The kind of this chat; null when the version for all chats is edited. */
@@ -163,15 +164,27 @@ export default function PromptScreen() {
   const edit = mine ?? (chatId === null ? undefined : all[kind]) ?? NO_EDIT;
   const parts = shownSections(kind, language, edit, facts);
   const sent = parts.filter((p) => p.used && !p.off);
-  const saved = (write: Promise<void>) => void write.then(() => setError(null), () => setError(t("prompts.notSaved")));
   /** Undefined: follow what stands above, all chats or the default. */
   const put = (next: PromptEdit | undefined) => {
     const store = usePromptStore.getState();
-    const { [kind]: _before, ...others } = (chatId === null ? store.all : store.byConversation[chatId]) ?? {};
+    const previous = (chatId === null ? store.all : store.byConversation[chatId]) ?? {};
+    const { [kind]: _before, ...others } = previous;
     // For all chats, "nothing changed" is the default. In one chat it is a choice against the version for all.
     const keep = next && (isEdited(next) || (chatId !== null && isEdited(store.all?.[kind])));
     const edits = keep ? { ...others, [kind]: next } : others;
-    saved(chatId === null ? store.setAll(edits) : store.setChat(chatId, edits));
+    void saveOrRevert({
+      previous,
+      next: edits,
+      apply: (v) =>
+        usePromptStore.setState(
+          chatId === null
+            ? { all: v }
+            : (s) => ({ byConversation: { ...s.byConversation, [chatId]: v } }),
+        ),
+      persist: (v) => (chatId === null ? store.setAll(v) : store.setChat(chatId, v)),
+      onSuccess: () => setError(null),
+      onError: () => setError(t("prompts.notSaved")),
+    });
   };
   const guarded = (id: string, change: () => void) => {
     if (!isActionPart(id) || warned) return change();
@@ -181,7 +194,17 @@ export default function PromptScreen() {
     ]);
   };
   const ofKind = presets.filter((p) => p.kind === kind);
-  const setPresets = (next: PromptPreset[]) => saved(usePromptStore.getState().setPresets(next));
+  const setPresets = (next: PromptPreset[]) => {
+    const previous = usePromptStore.getState().presets ?? [];
+    void saveOrRevert({
+      previous,
+      next,
+      apply: (v) => usePromptStore.setState({ presets: v }),
+      persist: (v) => usePromptStore.getState().setPresets(v),
+      onSuccess: () => setError(null),
+      onError: () => setError(t("prompts.notSaved")),
+    });
+  };
   const others = (name: string) => presets.filter((p) => p.kind !== kind || p.name !== name);
   const name = presetName.trim();
   const canSave = isEdited(edit) && name !== "";

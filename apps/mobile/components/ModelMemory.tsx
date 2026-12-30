@@ -1,7 +1,7 @@
 // How much memory a model may use: a slider up to what this phone can spare, and whether Android may
 // close other apps for it.
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { StyleSheet, Switch, Text, TouchableOpacity, View, type GestureResponderEvent } from "react-native";
 import { loadKeepApps, saveKeepApps } from "../lib/bigmoe/settings";
 import { gigabytes } from "../lib/bigmoe/memory";
@@ -10,6 +10,7 @@ import { phoneMemory } from "../lib/bigmoe/npu-memory-device";
 import { ownLimit, saveLimit } from "../lib/limits";
 import { t } from "../lib/strings";
 import { colors, radii, spacing, typography } from "../lib/theme";
+import { saveOrRevert } from "../lib/ui/save-or-revert";
 
 const MIB = 1024 * 1024;
 const STEP = 256;
@@ -28,6 +29,7 @@ export function ModelMemory() {
   const [keep, setKeep] = useState(false);
   const [width, setWidth] = useState(0);
   const [failed, setFailed] = useState(false);
+  const dragStartRef = useRef<number | null>(null);
   useEffect(() => {
     let alive = true;
     void Promise.all([phoneMemory().catch(() => null), loadKeepApps().catch(() => false)]).then(([total, apps]) => {
@@ -41,9 +43,15 @@ export function ModelMemory() {
 
   const value = Math.min(own ?? most, most);
   const within = (mib: number) => Math.min(most, Math.max(LEAST, Math.round(mib / STEP) * STEP));
-  const save = (next: number | null) => {
-    setOwn(next);
-    saveLimit("modelMemoryMib", next ?? undefined).then(() => setFailed(false), () => setFailed(true));
+  const save = (next: number | null, previous: number | null = own) => {
+    void saveOrRevert({
+      previous,
+      next,
+      apply: setOwn,
+      persist: (v) => saveLimit("modelMemoryMib", v ?? undefined),
+      onSuccess: () => setFailed(false),
+      onError: () => setFailed(true),
+    });
   };
   const at = (e: GestureResponderEvent) => within(LEAST + (e.nativeEvent.locationX / (width || 1)) * (most - LEAST));
   const step = (by: number) => save(within(value + by));
@@ -63,7 +71,9 @@ export function ModelMemory() {
           onAccessibilityAction={(e) => step(e.nativeEvent.actionName === "increment" ? STEP : -STEP)}
           onLayout={(e) => setWidth(e.nativeEvent.layout.width)}
           onStartShouldSetResponder={() => true} onResponderTerminationRequest={() => false}
-          onResponderGrant={(e) => setOwn(at(e))} onResponderMove={(e) => setOwn(at(e))} onResponderRelease={(e) => save(at(e))}>
+          onResponderGrant={(e) => { dragStartRef.current = own; setOwn(at(e)); }}
+          onResponderMove={(e) => setOwn(at(e))}
+          onResponderRelease={(e) => { const prev = dragStartRef.current; dragStartRef.current = null; save(at(e), prev); }}>
           <View style={styles.track} pointerEvents="none"><View style={[styles.filled, { width: filled }]} /></View>
         </View>
         <TouchableOpacity accessibilityRole="button" accessibilityLabel={t("memory.model.more")} onPress={() => step(STEP)}
@@ -82,7 +92,16 @@ export function ModelMemory() {
           <Text style={styles.hint}>{t("memory.model.keepAppsHelp")}</Text>
         </View>
         <Switch value={keep} accessibilityLabel={t("memory.model.keepApps")} testID="model-memory-keep-apps"
-          onValueChange={(on) => { setKeep(on); saveKeepApps(on).then(() => setFailed(false), () => setFailed(true)); }} />
+          onValueChange={(on) => {
+            void saveOrRevert({
+              previous: keep,
+              next: on,
+              apply: setKeep,
+              persist: saveKeepApps,
+              onSuccess: () => setFailed(false),
+              onError: () => setFailed(true),
+            });
+          }} />
       </View>
     </View>
   );
