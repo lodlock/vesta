@@ -23,6 +23,7 @@ export const bigMoeBackend = new BigMoeBackend({
     save: (id, compute, result) => (require("../../bigmoe/settings") as typeof import("../../bigmoe/settings")).saveNpuCheck(id, compute, result),
   },
   savedShape: (id) => (require("../../bigmoe/settings") as typeof import("../../bigmoe/settings")).loadDenseShape(id),
+  loadLimits: () => (require("../../limits") as typeof import("../../limits")).loadLimits(),
   npuWaitSeconds: () => (require("../../bigmoe/settings") as typeof import("../../bigmoe/settings")).loadNpuWaitSeconds(),
   keepApps: () => (require("../../bigmoe/settings") as typeof import("../../bigmoe/settings")).loadKeepApps(),
   offers: (probe) => (require("../../bigmoe/compute") as typeof import("../../bigmoe/compute")).computeOffers(probe),
