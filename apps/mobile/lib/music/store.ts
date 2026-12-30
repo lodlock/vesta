@@ -26,7 +26,7 @@ import {
 } from "./chat-suspender";
 import { MusicController, type MusicRunOutcome } from "./controller";
 import type { MusicEngine, MusicEngineError, MusicEngineState, MusicModelsSnapshot } from "./engine";
-import { FakeMusicEngine, isRequiredModelSetInstalled } from "./fake-engine";
+import { FakeMusicEngine, isRequiredModelSetInstalled, missingRequiredModels } from "./fake-engine";
 import { createDefaultMusicEngine } from "./native-engine";
 import {
   allowMusicRecoveryRetry,
@@ -239,6 +239,24 @@ interface PendingTransfer {
   cancelled: boolean;
 }
 let pendingTransfer: PendingTransfer | null = null;
+let lastMissingStatusText: string | null = null;
+
+function clearMissingStatusIfReady(
+  s: MusicStoreState,
+  models: MusicModelsSnapshot["models"],
+): Partial<MusicStoreState> {
+  if (
+    !s.isRunning &&
+    s.engineAvailable &&
+    lastMissingStatusText !== null &&
+    s.statusText === lastMissingStatusText &&
+    isRequiredModelSetInstalled(models, s.config.settings.model)
+  ) {
+    lastMissingStatusText = null;
+    return { statusText: t("music.status.idle"), statusTone: "idle" };
+  }
+  return {};
+}
 
 function isTransferActive(snapshot: MusicModelsSnapshot): boolean {
   return (
@@ -378,6 +396,38 @@ export function formatMusicDevice(device: "npu" | "cpu" | null): string {
   return t("music.songs.deviceUnknown");
 }
 
+export function formatMissingModelsStatus(
+  models: MusicModelsSnapshot["models"],
+  selectedBackbone: MusicSettings["model"],
+): string {
+  const missing = missingRequiredModels(models, selectedBackbone);
+  if (missing.length === 0) return t("music.status.modelsMissing");
+  const [first, second] = missing.map((m) => m.fileName);
+  const files =
+    second !== undefined
+      ? t("music.status.modelsMissingAnd", { first, second })
+      : (first ?? "");
+  return t("music.status.modelsMissingFiles", { files });
+}
+
+function modelChoiceStatusPatch(
+  state: MusicStoreState,
+  nextModel: MusicSettings["model"],
+): Partial<MusicStoreState> {
+  if (state.isRunning || !state.engineAvailable) return {};
+  const ready = isRequiredModelSetInstalled(state.models.models, nextModel);
+  if (!ready) {
+    const missingText = formatMissingModelsStatus(state.models.models, nextModel);
+    lastMissingStatusText = missingText;
+    return { statusText: missingText, statusTone: "warning" };
+  }
+  if (lastMissingStatusText !== null && state.statusText === lastMissingStatusText) {
+    lastMissingStatusText = null;
+    return { statusText: t("music.status.idle"), statusTone: "idle" };
+  }
+  return {};
+}
+
 export function formatMusicModelStatus(model: MusicModelsSnapshot["models"][number]): string {
   switch (model.status) {
     case "not_installed":
@@ -510,9 +560,11 @@ function attachSubscriptions(): void {
   unsubModels = deps.engine.subscribeModels
     ? deps.engine.subscribeModels((models) => {
         const transferText = handleTransferSnapshot(models);
-        useMusicAddonStore.setState(
-          transferText !== null ? { models, modelsStatusText: transferText } : { models },
-        );
+        useMusicAddonStore.setState((prev) => ({
+          models,
+          ...(transferText !== null ? { modelsStatusText: transferText } : {}),
+          ...clearMissingStatusIfReady(prev, models.models),
+        }));
       })
     : null;
   unsubPlayer = deps.player.subscribe((playback) => {
@@ -575,6 +627,7 @@ export function runMusicRecoveryBeforeChatLoad(params: {
 }
 
 export function resetMusicDependenciesForTests(): void {
+  lastMissingStatusText = null;
   deps = {
     engine: new FakeMusicEngine({ installedModels: [] }),
     suspender: new FakeChatEngineSuspender({ hadLoadedModel: false }),
@@ -656,7 +709,8 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
         ? t("music.addons.engineMissing")
         : ready
           ? t("music.status.idle")
-          : t("music.status.modelsMissing");
+          : formatMissingModelsStatus(models, config.settings.model);
+      lastMissingStatusText = available && !ready ? statusText : null;
       let statusTone: MusicStatusTone = !available ? "warning" : ready ? "idle" : "warning";
 
       // Unified boot recovery: shares the single recovery flag/promise with loadSelectedModel().
@@ -734,12 +788,14 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
   },
 
   updateSetting: async (key, value) => {
-    const prev = get().config;
+    const prevState = get();
+    const prev = prevState.config;
     const settings = parseMusicSettings({ ...prev.settings, [key]: value });
     const next: MusicAddonConfig = { ...prev, settings };
-    const fieldErrors = { ...get().fieldErrors };
+    const fieldErrors = { ...prevState.fieldErrors };
     delete fieldErrors[key];
-    set({ config: next, fieldErrors });
+    const statusPatch = key === "model" ? modelChoiceStatusPatch(prevState, settings.model) : {};
+    set({ config: next, fieldErrors, ...statusPatch });
     await persistConfig(next);
   },
 
@@ -753,23 +809,36 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
       }));
       return;
     }
+    const prevState = get();
     const rawVal = (key === "guidance" || key === "seed") && (value === "" || value === null) ? null : value;
-    const nextSettings = parseMusicSettings({ ...get().config.settings, [key]: rawVal });
-    const nextConfig: MusicAddonConfig = { ...get().config, settings: nextSettings };
-    const fieldErrors = { ...get().fieldErrors };
+    const nextSettings = parseMusicSettings({ ...prevState.config.settings, [key]: rawVal });
+    const nextConfig: MusicAddonConfig = { ...prevState.config, settings: nextSettings };
+    const fieldErrors = { ...prevState.fieldErrors };
     delete fieldErrors[key];
-    set({ config: nextConfig, fieldErrors });
+    const statusPatch = key === "model" ? modelChoiceStatusPatch(prevState, nextSettings.model) : {};
+    set({ config: nextConfig, fieldErrors, ...statusPatch });
     void persistConfig(nextConfig).catch(() => {});
   },
 
   restoreDefaults: async () => {
-    const prev = get().config;
+    const prevState = get();
+    const prev = prevState.config;
     const next: MusicAddonConfig = { ...prev, settings: { ...DEFAULT_MUSIC_SETTINGS } };
+    const ready = !prevState.engineAvailable || isRequiredModelSetInstalled(prevState.models.models, next.settings.model);
+    let statusText = t("music.status.defaultsRestored");
+    let statusTone: MusicStatusTone = "success";
+    if (!prevState.isRunning && prevState.engineAvailable && !ready) {
+      statusText = formatMissingModelsStatus(prevState.models.models, next.settings.model);
+      statusTone = "warning";
+      lastMissingStatusText = statusText;
+    } else {
+      lastMissingStatusText = null;
+    }
     set({
       config: next,
       fieldErrors: {},
-      statusText: t("music.status.defaultsRestored"),
-      statusTone: "success",
+      statusText,
+      statusTone,
     });
     await persistConfig(next);
   },
@@ -803,8 +872,10 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
     }
 
     if (!isRequiredModelSetInstalled(models.models, config.settings.model)) {
+      const missingText = formatMissingModelsStatus(models.models, config.settings.model);
+      lastMissingStatusText = missingText;
       set({
-        statusText: t("music.status.modelsMissing"),
+        statusText: missingText,
         statusTone: "warning",
       });
       return {
@@ -906,7 +977,10 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
       deps.engine.models.list(),
       deps.engine.models.freeBytes(),
     ]);
-    set((s) => ({ models: { ...s.models, models, freeBytes } }));
+    set((s) => ({
+      models: { ...s.models, models, freeBytes },
+      ...clearMissingStatusIfReady(s, models),
+    }));
   },
 
   downloadModel: async (modelId) => {

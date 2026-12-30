@@ -609,7 +609,7 @@ class LodnarbMusicModule(reactContext: ReactApplicationContext) : ReactContextBa
                 putBoolean("verified", st is ModelInstaller.Status.Installed)
                 putBoolean("resumable", st is ModelInstaller.Status.Partial || statusStr == "downloading")
                 val f: File = studio.installer.file(asset)
-                if (st is ModelInstaller.Status.Installed && f.isFile) putString("filePath", f.absolutePath) else putNull("filePath")
+                if ((st is ModelInstaller.Status.Installed || st is ModelInstaller.Status.Unverified) && f.isFile) putString("filePath", f.absolutePath) else putNull("filePath")
                 if (statusStr == "failed" && transfer?.error != null) {
                     putMap("error", Arguments.createMap().apply {
                         putString("code", MusicBridgeCore.mapTransferErrorCode(transfer.error))

@@ -114,7 +114,6 @@ export const MUSIC_UI_TEMPLATE: PostCogUiDefinition = {
     style: {
       type: "string",
       required: true,
-      sensitive: true,
       minLength: 1,
       labelKey: "music.field.style",
       label: t("music.field.style"),
@@ -122,7 +121,6 @@ export const MUSIC_UI_TEMPLATE: PostCogUiDefinition = {
     lyrics: {
       type: "string",
       required: true,
-      sensitive: true,
       minLength: 1,
       labelKey: "music.field.lyrics",
       label: t("music.field.lyrics"),
@@ -140,7 +138,6 @@ export const MUSIC_UI_TEMPLATE: PostCogUiDefinition = {
     abc: {
       type: "string",
       required: false,
-      sensitive: true,
       labelKey: "music.field.abc",
       label: t("music.field.abc"),
     },
@@ -354,6 +351,19 @@ export const MUSIC_UI_TEMPLATE: PostCogUiDefinition = {
                   },
                   action: {
                     actionId: "music.cancel",
+                  },
+                },
+                {
+                  id: "music.compose.openModelsBtn",
+                  type: "button",
+                  visibility: { kind: "truthy", stateKey: "modelsMissing" },
+                  props: {
+                    label: t("music.action.openModels"),
+                    labelKey: "music.action.openModels",
+                    variant: "secondary",
+                  },
+                  action: {
+                    actionId: "music.models.open",
                   },
                 },
               ],
@@ -641,6 +651,15 @@ export const MUSIC_UI_TEMPLATE: PostCogUiDefinition = {
           styleRefs: { tone: "secondary" },
           props: {
             textBinding: "freeSpaceText",
+          },
+        },
+        {
+          id: "music.models.neededNote",
+          type: "text",
+          styleRefs: { tone: "secondary" },
+          props: {
+            text: t("music.models.neededNote"),
+            textKey: "music.models.neededNote",
           },
         },
         {

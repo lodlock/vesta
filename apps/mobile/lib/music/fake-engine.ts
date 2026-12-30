@@ -11,6 +11,7 @@ import {
   type MusicBackboneId,
   type MusicFault,
   type MusicJobRequest,
+  type MusicModelAsset,
   type MusicModelId,
   type MusicProgress,
 } from "./types";
@@ -633,12 +634,32 @@ export class FakeMusicEngine implements MusicEngine {
   }
 }
 
-export function isRequiredModelSetInstalled(models: MusicModelState[], selectedBackbone: MusicBackboneId): boolean {
+export function missingRequiredModels(
+  models: MusicModelState[],
+  selectedBackbone: MusicBackboneId,
+): MusicModelAsset[] {
+  const missing: MusicModelAsset[] = [];
   const backboneReady = models.some(
-    (m) => m.asset.id === selectedBackbone && MUSIC_BACKBONE_IDS.includes(selectedBackbone) && m.status === "installed" && m.verified,
+    (m) =>
+      m.asset.id === selectedBackbone &&
+      MUSIC_BACKBONE_IDS.includes(selectedBackbone) &&
+      m.status === "installed" &&
+      m.verified,
   );
+  if (!backboneReady) {
+    const asset = MUSIC_MODELS.find((m) => m.id === selectedBackbone);
+    if (asset) missing.push(asset);
+  }
   const vaeReady = models.some(
     (m) => m.asset.id === MUSIC_VAE_ID && m.status === "installed" && m.verified,
   );
-  return backboneReady && vaeReady;
+  if (!vaeReady) {
+    const asset = MUSIC_MODELS.find((m) => m.id === MUSIC_VAE_ID);
+    if (asset) missing.push(asset);
+  }
+  return missing;
+}
+
+export function isRequiredModelSetInstalled(models: MusicModelState[], selectedBackbone: MusicBackboneId): boolean {
+  return missingRequiredModels(models, selectedBackbone).length === 0;
 }

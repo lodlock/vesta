@@ -13,14 +13,22 @@ import {
 } from "react-native";
 import { useRouter } from "expo-router";
 import { createDefaultComponentRegistry } from "@postcog/components-react-native";
-import type { ActionHandler, AppStateMap, ConfirmationRequest, PteDiagnostic } from "@postcog/core";
-import { HostedPage } from "../components/music/HostedPage";
 import {
-  MusicModelsComponent,
-  MusicPlayerComponent,
+  createDispatchGuard,
+  type ActionHandler,
+  type AppStateMap,
+  type ConfirmationRequest,
+  type PteDiagnostic,
+} from "@postcog/core";
+import { HostedPage, type HostedPageProblemContext } from "../components/music/HostedPage";
+import {
+  createMusicModelsComponent,
+  createMusicPlayerComponent,
   createMusicSongsComponent,
+  type MusicHostActionDispatcher,
 } from "../components/music/MusicComponents";
 import { formatBytes } from "../lib/models/format";
+import { isRequiredModelSetInstalled } from "../lib/music/fake-engine";
 import { useMusicAddonStore } from "../lib/music/store";
 import {
   MUSIC_ACTION_PREFIX,
@@ -72,6 +80,7 @@ export default function MusicScreen() {
   const settings = useMusicAddonStore((s) => s.config.settings);
   const draft = useMusicAddonStore((s) => s.draft);
   const fieldErrors = useMusicAddonStore((s) => s.fieldErrors);
+  const models = useMusicAddonStore((s) => s.models.models);
   const freeBytes = useMusicAddonStore((s) => s.models.freeBytes);
   const statusText = useMusicAddonStore((s) => s.statusText);
   const statusTone = useMusicAddonStore((s) => s.statusTone);
@@ -99,107 +108,190 @@ export default function MusicScreen() {
     setRenameText(song.title);
   }, []);
 
-  const componentRegistry = useMemo(() => {
-    const registry = createDefaultComponentRegistry();
-    registry.register("music:models", MusicModelsComponent);
-    registry.register("music:player", MusicPlayerComponent);
-    registry.register("music:songs", createMusicSongsComponent(onRequestRename));
-    return registry;
-  }, [onRequestRename]);
+  const selectScreen = useCallback((id: string) => {
+    setActiveScreenId(id);
+  }, []);
 
   const handlers = useMemo<Record<string, ActionHandler>>(
     () => ({
-      "music.generate": () => {
-        void useMusicAddonStore.getState().generate();
+      "music.generate": () => useMusicAddonStore.getState().generate(),
+      "music.cancel": () => useMusicAddonStore.getState().cancel(),
+      "music.settings.restore": () => useMusicAddonStore.getState().restoreDefaults(),
+      "music.models.import": () => useMusicAddonStore.getState().importModel(),
+      "music.models.open": () => {
+        selectScreen(MUSIC_SCREEN_MODELS);
       },
-      "music.cancel": () => {
-        void useMusicAddonStore.getState().cancel();
-      },
-      "music.settings.restore": () => {
-        void useMusicAddonStore.getState().restoreDefaults();
-      },
-      "music.models.import": () => {
-        void useMusicAddonStore.getState().importModel();
-      },
-      "music.models.cancelTransfer": () => {
-        void useMusicAddonStore.getState().cancelModelTransfer();
-      },
+      "music.models.cancelTransfer": () => useMusicAddonStore.getState().cancelModelTransfer(),
       "music.models.download": ({ staticParams }) => {
         const modelId = staticParams?.modelId;
         if (typeof modelId === "string") {
-          void useMusicAddonStore.getState().downloadModel(modelId as MusicModelId);
+          return useMusicAddonStore.getState().downloadModel(modelId as MusicModelId);
         }
       },
       "music.models.resume": ({ staticParams }) => {
         const modelId = staticParams?.modelId;
         if (typeof modelId === "string") {
-          void useMusicAddonStore.getState().resumeModel(modelId as MusicModelId);
+          return useMusicAddonStore.getState().resumeModel(modelId as MusicModelId);
         }
       },
       "music.models.verify": ({ staticParams }) => {
         const modelId = staticParams?.modelId;
         if (typeof modelId === "string") {
-          void useMusicAddonStore.getState().verifyModel(modelId as MusicModelId);
+          return useMusicAddonStore.getState().verifyModel(modelId as MusicModelId);
         }
       },
       "music.models.delete": ({ staticParams }) => {
         const modelId = staticParams?.modelId;
         if (typeof modelId === "string") {
-          void useMusicAddonStore.getState().deleteModel(modelId as MusicModelId);
+          return useMusicAddonStore.getState().deleteModel(modelId as MusicModelId);
         }
       },
       "music.song.play": ({ staticParams }) => {
         const songId = staticParams?.songId;
         const song = useMusicAddonStore.getState().songs.find((s) => s.id === songId);
-        if (song) void useMusicAddonStore.getState().playSong(song);
+        if (song) return useMusicAddonStore.getState().playSong(song);
       },
-      "music.song.pause": () => {
-        void useMusicAddonStore.getState().pausePlayback();
-      },
+      "music.song.pause": () => useMusicAddonStore.getState().pausePlayback(),
       "music.song.seek": ({ staticParams }) => {
         const positionSeconds = staticParams?.positionSeconds;
         if (typeof positionSeconds === "number") {
-          void useMusicAddonStore.getState().seekPlayback(positionSeconds);
+          return useMusicAddonStore.getState().seekPlayback(positionSeconds);
         }
       },
-      "music.song.stop": () => {
-        void useMusicAddonStore.getState().stopPlayback();
-      },
+      "music.song.stop": () => useMusicAddonStore.getState().stopPlayback(),
       "music.song.openAgain": ({ staticParams }) => {
         const songId = staticParams?.songId;
         const song = useMusicAddonStore.getState().songs.find((s) => s.id === songId);
         if (song) {
-          void useMusicAddonStore.getState().openSongAgain(song).then(() => {
-            setActiveScreenId(MUSIC_SCREEN_COMPOSE);
+          return useMusicAddonStore.getState().openSongAgain(song).then(() => {
+            selectScreen(MUSIC_SCREEN_COMPOSE);
           });
         }
       },
       "music.song.share": ({ staticParams }) => {
         const songId = staticParams?.songId;
         const song = useMusicAddonStore.getState().songs.find((s) => s.id === songId);
-        if (song) void useMusicAddonStore.getState().shareSong(song);
+        if (song) return useMusicAddonStore.getState().shareSong(song);
       },
       "music.song.save": ({ staticParams }) => {
         const songId = staticParams?.songId;
         const song = useMusicAddonStore.getState().songs.find((s) => s.id === songId);
-        if (song) void useMusicAddonStore.getState().saveSong(song);
+        if (song) return useMusicAddonStore.getState().saveSong(song);
       },
       "music.song.delete": ({ staticParams }) => {
         const songId = staticParams?.songId;
         if (typeof songId === "string") {
-          void useMusicAddonStore.getState().deleteSong(songId);
+          return useMusicAddonStore.getState().deleteSong(songId);
         }
       },
-      "music.texts.deleteAll": () => {
-        void useMusicAddonStore.getState().deleteAllSongTexts();
-      },
+      "music.texts.deleteAll": () => useMusicAddonStore.getState().deleteAllSongTexts(),
     }),
-    [],
+    [selectScreen],
   );
 
-  const onProblem = useCallback((_problems: PteDiagnostic[]) => {
-    // Structural PTE diagnostics only; user lyrics, style, and ABC are never logged here.
-  }, []);
+  const showTabNotice = useCallback(
+    (notice: string) => {
+      if (activeScreenId === MUSIC_SCREEN_MODELS) {
+        useMusicAddonStore.setState({ modelsStatusText: notice });
+      } else if (activeScreenId === MUSIC_SCREEN_SONGS) {
+        useMusicAddonStore.setState({ songsStatusText: notice });
+      } else {
+        useMusicAddonStore.setState({ statusText: notice, statusTone: "warning" });
+      }
+    },
+    [activeScreenId],
+  );
+
+  const hostGuard = useMemo(() => createDispatchGuard(), []);
+
+  // Host components call the same shared handler map directly with double-press guarding
+  // and confirmation dialogs, instead of passing invented node IDs through PTE's dispatcher.
+  const dispatchHostAction = useCallback<MusicHostActionDispatcher>(
+    async (req) => {
+      const handler = handlers[req.actionId];
+      if (!handler) return;
+      if (!hostGuard.tryAcquire(req.guardKey)) return;
+      try {
+        if (req.confirmationRequired) {
+          const confirmed = await confirmWithAlert({
+            actionId: req.actionId,
+            sourceNodeId: req.guardKey,
+            screenId: activeScreenId,
+            title: req.confirmationRequired.title,
+            message: req.confirmationRequired.message,
+            titleKey: req.confirmationRequired.titleKey,
+            messageKey: req.confirmationRequired.messageKey,
+            confirmLabel: req.confirmationRequired.confirmLabel,
+            cancelLabel: req.confirmationRequired.cancelLabel,
+          });
+          if (!confirmed) return;
+        }
+        await handler({
+          actionId: req.actionId,
+          uiId: MUSIC_UI_TEMPLATE.id,
+          sourceNodeId: req.guardKey,
+          screenId: activeScreenId,
+          profileId: "default",
+          mode: "hosted",
+          staticParams: req.staticParams ?? {},
+          state: {},
+        });
+      } catch {
+        // Never surface or log thrown error text here; it could contain user song texts.
+        showTabNotice(t("music.error.actionRefused"));
+        try {
+          const { emit } = require("../lib/diagnostics/event-log") as typeof import("../lib/diagnostics/event-log");
+          emit({
+            category: "action",
+            event: "music.host_action_failed",
+            outcome: "failed",
+            actionId: req.actionId,
+            fields: {
+              code: "HANDLER_FAILED",
+              actionId: req.actionId,
+            },
+          });
+        } catch {
+          // Diagnostic logging must never break music flows.
+        }
+      } finally {
+        hostGuard.release(req.guardKey);
+      }
+    },
+    [activeScreenId, handlers, hostGuard, showTabNotice],
+  );
+
+  const componentRegistry = useMemo(() => {
+    const registry = createDefaultComponentRegistry();
+    registry.register("music:models", createMusicModelsComponent(dispatchHostAction));
+    registry.register("music:player", createMusicPlayerComponent(dispatchHostAction));
+    registry.register("music:songs", createMusicSongsComponent(dispatchHostAction, onRequestRename));
+    return registry;
+  }, [dispatchHostAction, onRequestRename]);
+
+  const onProblem = useCallback((problems: PteDiagnostic[], context?: HostedPageProblemContext) => {
+    // Structural PTE diagnostics only: never state values, messages, style, lyrics, or ABC.
+    if (problems.length === 0) return;
+    showTabNotice(t("music.error.actionRefused"));
+    try {
+      const { emit } = require("../lib/diagnostics/event-log") as typeof import("../lib/diagnostics/event-log");
+      for (const problem of problems) {
+        emit({
+          category: "action",
+          event: "music.pte_refused",
+          outcome: "refused",
+          actionId: context?.actionId ?? null,
+          fields: {
+            code: String(problem.code),
+            ...(context?.actionId ? { actionId: context.actionId } : {}),
+            ...(context?.sourceNodeId ? { sourceId: context.sourceNodeId } : {}),
+          },
+        });
+      }
+    } catch {
+      // Diagnostic logging must never break music flows.
+    }
+  }, [showTabNotice]);
 
   const controlledState = useMemo<AppStateMap>(
     () => ({
@@ -225,6 +317,11 @@ export default function MusicScreen() {
     [settings, draft],
   );
 
+  const modelsMissing = useMemo(
+    () => !isRunning && engineAvailable && !isRequiredModelSetInstalled(models, settings.model),
+    [isRunning, engineAvailable, models, settings.model],
+  );
+
   const hostState = useMemo<AppStateMap>(
     () => ({
       statusText,
@@ -233,6 +330,7 @@ export default function MusicScreen() {
       isFakeEngine,
       engineAvailable,
       isRunning,
+      modelsMissing,
       freeSpaceText:
         freeBytes !== null
           ? t("music.models.freeSpace", { free: formatBytes(freeBytes) })
@@ -240,7 +338,7 @@ export default function MusicScreen() {
       modelsStatusText,
       songsStatusText,
     }),
-    [statusText, statusTone, progressText, isFakeEngine, engineAvailable, isRunning, freeBytes, modelsStatusText, songsStatusText],
+    [statusText, statusTone, progressText, isFakeEngine, engineAvailable, isRunning, modelsMissing, freeBytes, modelsStatusText, songsStatusText],
   );
 
   const handleRenameSave = async () => {
@@ -286,7 +384,7 @@ export default function MusicScreen() {
           return (
             <Pressable
               key={tab.id}
-              onPress={() => setActiveScreenId(tab.id)}
+              onPress={() => selectScreen(tab.id)}
               accessibilityRole="tab"
               accessibilityState={{ selected }}
               testID={`music-tab-${tab.id}`}
@@ -310,7 +408,7 @@ export default function MusicScreen() {
         hostState={hostState}
         externalFieldErrors={fieldErrors}
         activeScreenId={activeScreenId}
-        onSelectScreen={setActiveScreenId}
+        onSelectScreen={selectScreen}
         componentRegistry={componentRegistry}
         localization={MUSIC_LOCALIZATION}
         confirm={confirmWithAlert}
