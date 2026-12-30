@@ -11,7 +11,8 @@ changes it. Details belong in the document of the subsystem, faults in [BUGS.md]
 - **Last app:** 0.4.1.18841, signed on GitHub (prerelease `apk-18841`, 30 December), from commit `cd36eb2`, profile
   `public`, official key, with music. SHA-256 `b28eb9efc85e58772b14c25f902b26411de55e8a811c24e2f7456c96d8daa04d`.
   On a phone: the Music page and both downloads work, a 4B model answers on the NPU and is not checked again at the second
-  load; **no song can be made** (BUGS #175). The app before it is 0.4.1.18273, commit `3db1ed6`; then 0.4.1.14054,
+  load; **no song can be made** (BUGS #175). Shaking the phone
+  brings up the question; its three buttons have no recorded result. The app before it is 0.4.1.18273, commit `3db1ed6`; then 0.4.1.14054,
   commit `120f7f5`.
 - **Stored data:** version 26 (adds the `music_songs` table, metadata and byte counts only),
   25 in 14054, 24 in 13094 (`lib/storage/database.ts`). Going back is covered in
