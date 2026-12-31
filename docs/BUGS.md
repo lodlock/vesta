@@ -5137,7 +5137,8 @@ Download button was not on screen there.
 - The tab of the parked live figures is a blank white strip.
 
 ### 177. The chat was locked when no model was selected, and said that there was none
-**Status:** Fixed in code and tested on a PC; seen on a phone in 0.4.1.19055 (2026-12-30), the fix not yet.
+**Status:** Fixed; seen on a phone in 0.4.1.19528 (2026-12-30): with no model selected, a timer was set and a question
+got the new notice. The banner for a chat with its own model was not looked at there.
 
 - With models installed but none selected (an explicit "Unload" clears the selection, also for the next start), the chat
   said "No model yet — tap to download one" and the message field was disabled. So timers and other requests that need
@@ -5156,7 +5157,7 @@ Download button was not on screen there.
 - Not tried: "Melody only"; a supplied score. Until it is fixed, "Off" is the quick setting.
 
 ### 179. A song's name had the time in UTC
-**Status:** Fixed in code and tested on a PC; seen on a phone in 0.4.1.19055 (2026-12-30), the fix not yet.
+**Status:** Fixed; seen on a phone in 0.4.1.19528 (2026-12-30).
 
 - `defaultSongTitle` (`lib/music/songs.ts`) used the UTC date and hour, so the name could show another day than the
   phone. New songs get the phone's own time; songs that exist keep their names.
