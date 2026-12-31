@@ -16,6 +16,7 @@ import type {
   MusicEngineState,
   MusicEnqueueResult,
   MusicFixAvailability,
+  MusicHeatInfo,
   MusicJobResult,
   MusicMelodyMidiResult,
   MusicMemoryEstimateResult,
@@ -29,7 +30,9 @@ import type {
   MusicRetagResult,
   MusicScoreCompareResult,
   MusicScoreDurationResult,
+  MusicScoreSourceResult,
   MusicSongDetailsResult,
+  MusicSongRecordMetaResult,
   MusicSongScoreResult,
   MusicSongTags,
   MusicSongTagsResult,
@@ -369,6 +372,55 @@ export class NativeMusicEngine implements MusicEngine {
       };
     }
     return this.native.getQueueState();
+  }
+
+  async speedTest(
+    jobId: string,
+    backboneId: string,
+    device: string,
+    power: string,
+    npuSessions: string,
+    cpuThreads: number,
+  ): Promise<MusicStartResult> {
+    if (!this.native.speedTest) {
+      return { ok: false, jobId, error: NOT_IN_BUILD_ERROR };
+    }
+    return this.native.speedTest(jobId, backboneId, device, power, npuSessions, cpuThreads);
+  }
+
+  async getHeatNow(): Promise<MusicHeatInfo> {
+    if (!this.native.getHeatNow) {
+      return { thermalStatus: 0, thermalLabel: "no heat", batteryC: null, charging: false, cool: true };
+    }
+    return this.native.getHeatNow();
+  }
+
+  async describeScoreSource(
+    score: string,
+    abc: string | null,
+    lyrics: string,
+  ): Promise<MusicScoreSourceResult> {
+    if (!this.native.describeScoreSource) {
+      return {
+        kind: score === "off" ? "NONE" : "MODEL_GENERATED",
+        label: "Score source: unavailable",
+        detail: "",
+        abcInLyricsDetected: false,
+        normalizedNote: null,
+      };
+    }
+    return this.native.describeScoreSource(score, abc, lyrics);
+  }
+
+  async getSongRecordMeta(libraryId: string): Promise<MusicSongRecordMetaResult> {
+    if (!this.native.getSongRecordMeta) {
+      return { ok: false };
+    }
+    return this.native.getSongRecordMeta(libraryId);
+  }
+
+  async setRestingDim(dim: boolean): Promise<void> {
+    await this.native.setRestingDim?.(dim);
   }
 
   subscribe(listener: (state: MusicEngineState) => void): () => void {

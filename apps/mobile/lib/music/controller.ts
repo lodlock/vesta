@@ -131,9 +131,11 @@ export type MusicRunOutcome =
       jobId: string;
       song: MusicSongRecord;
       deviceUsed: "npu" | "cpu";
+      truncated?: boolean;
       restedSeconds?: number;
       fadedSeconds?: number;
       scoreGenerated?: boolean;
+      timingSummary?: string;
       saveError?: string | null;
       restoreError: string | null;
       restoreErrorKind?: ChatRestoreErrorKind | null;
@@ -627,9 +629,11 @@ export class MusicController {
         jobId,
         song,
         deviceUsed: result.deviceUsed,
+        truncated: result.truncated,
         restedSeconds: result.restedSeconds,
         fadedSeconds: result.fadedSeconds,
         scoreGenerated: result.scoreGenerated,
+        timingSummary: result.timingSummary,
         saveError,
         restoreError: null,
       };
@@ -710,6 +714,7 @@ export class MusicController {
       isResume?: boolean;
       keepTexts?: boolean;
       saveEmptyTextNotice?: boolean;
+      skipSaveRecord?: boolean;
     },
   ): Promise<MusicRunOutcome> {
     if (this.activeJobId !== null) {
@@ -836,37 +841,66 @@ export class MusicController {
         return outcome;
       }
       const createdAt = this.now();
-      const { song, saveError } = await persistCompletedSongRecord(
-        {
-          songStore: this.songStore,
-          songTextStore: this.songTextStore,
-          engine: this.engine,
-          logger: this.logger,
-        },
-        {
-          jobId,
-          result,
+      let song: MusicSongRecord;
+      let saveError: string | null = null;
+      if (options?.skipSaveRecord) {
+        song = {
+          id: jobId,
+          title: "Speed test",
+          filePath: result.filePath,
+          format: result.format,
+          durationSeconds: result.durationSeconds,
+          sizeBytes: result.sizeBytes,
           createdAt,
+          updatedAt: createdAt,
+          deviceUsed: result.deviceUsed,
           modelId: settings.model,
-          seed: settings.seed ?? 0,
-          steps: settings.steps,
-          score: settings.score,
-          guidance: settings.guidance,
+          seed: 0,
+          steps: 8,
+          score: "full",
+          guidance: null,
+          faultCount: 0,
           styleBytes: 0,
           lyricsBytes: 0,
           abcBytes: 0,
-          keepSongTexts: options?.keepTexts ?? settings.keepSongTexts,
-          texts: null,
-        },
-      );
+        };
+      } else {
+        const persisted = await persistCompletedSongRecord(
+          {
+            songStore: this.songStore,
+            songTextStore: this.songTextStore,
+            engine: this.engine,
+            logger: this.logger,
+          },
+          {
+            jobId,
+            result,
+            createdAt,
+            modelId: settings.model,
+            seed: settings.seed ?? -1,
+            steps: settings.steps,
+            score: settings.score,
+            guidance: settings.guidance,
+            styleBytes: 0,
+            lyricsBytes: 0,
+            abcBytes: 0,
+            keepSongTexts: options?.keepTexts ?? settings.keepSongTexts,
+            texts: null,
+          },
+        );
+        song = persisted.song;
+        saveError = persisted.saveError;
+      }
       outcome = {
         kind: "completed",
         jobId,
         song,
         deviceUsed: result.deviceUsed,
+        truncated: result.truncated,
         restedSeconds: result.restedSeconds,
         fadedSeconds: result.fadedSeconds,
         scoreGenerated: result.scoreGenerated,
+        timingSummary: result.timingSummary,
         saveError,
         restoreError: null,
       };

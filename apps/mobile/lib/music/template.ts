@@ -611,6 +611,59 @@ export const MUSIC_UI_TEMPLATE: PostCogUiDefinition = {
               },
             },
             {
+              id: "music.compose.heatNow",
+              type: "text",
+              visibility: { kind: "truthy", stateKey: "heatStatusText" },
+              styleRefs: { tone: "secondary" },
+              props: {
+                textBinding: "heatStatusText",
+              },
+            },
+            {
+              id: "music.compose.scoreSource",
+              type: "text",
+              visibility: { kind: "truthy", stateKey: "scoreSourceText" },
+              styleRefs: { tone: "secondary" },
+              props: {
+                textBinding: "scoreSourceText",
+              },
+            },
+            {
+              id: "music.compose.abcMoveRow",
+              type: "hstack",
+              styleRefs: { gap: "sm", wrap: true },
+              children: [
+                {
+                  id: "music.compose.moveAbcBtn",
+                  type: "button",
+                  visibility: { kind: "truthy", stateKey: "abcInLyricsDetected" },
+                  props: {
+                    label: t("music.action.moveAbcToScore"),
+                    labelKey: "music.action.moveAbcToScore",
+                    variant: "secondary",
+                  },
+                  action: {
+                    actionId: "music.abc.moveFromLyrics",
+                    validateScreenBeforeDispatch: false,
+                  },
+                },
+                {
+                  id: "music.compose.restoreAbcBtn",
+                  type: "button",
+                  visibility: { kind: "truthy", stateKey: "hasPreviousAbc" },
+                  props: {
+                    label: t("music.action.restoreAbc"),
+                    labelKey: "music.action.restoreAbc",
+                    variant: "secondary",
+                  },
+                  action: {
+                    actionId: "music.abc.restorePrevious",
+                    validateScreenBeforeDispatch: false,
+                  },
+                },
+              ],
+            },
+            {
               id: "music.field.abc",
               type: "multiline-input",
               visibility: { kind: "notEquals", stateKey: "score", value: "off" },
@@ -698,6 +751,26 @@ export const MUSIC_UI_TEMPLATE: PostCogUiDefinition = {
                   },
                   action: {
                     actionId: "music.preflight.check",
+                    validateScreenBeforeDispatch: false,
+                  },
+                },
+                {
+                  id: "music.compose.speedTestBtn",
+                  type: "button",
+                  enabledWhen: {
+                    kind: "and",
+                    conditions: [
+                      { kind: "falsy", stateKey: "isRunning" },
+                      { kind: "truthy", stateKey: "engineAvailable" },
+                    ],
+                  },
+                  props: {
+                    label: t("music.action.speedTest"),
+                    labelKey: "music.action.speedTest",
+                    variant: "secondary",
+                  },
+                  action: {
+                    actionId: "music.speedTest",
                     validateScreenBeforeDispatch: false,
                   },
                 },

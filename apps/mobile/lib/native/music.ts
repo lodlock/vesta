@@ -8,6 +8,7 @@ import type {
   MusicEngineState,
   MusicEnqueueResult,
   MusicFixAvailability,
+  MusicHeatInfo,
   MusicJobResult,
   MusicMelodyMidiResult,
   MusicMemoryEstimateResult,
@@ -18,7 +19,9 @@ import type {
   MusicRetagResult,
   MusicScoreCompareResult,
   MusicScoreDurationResult,
+  MusicScoreSourceResult,
   MusicSongDetailsResult,
+  MusicSongRecordMetaResult,
   MusicSongScoreResult,
   MusicSongTags,
   MusicSongTagsResult,
@@ -112,6 +115,18 @@ export interface LodnarbMusicNative {
   holdQueue?(hold: boolean): Promise<void>;
   checkQueue?(nowId: string | null): Promise<MusicCheckQueueResult | void>;
   getQueueState?(): Promise<MusicQueueState>;
+  speedTest?(
+    jobId: string,
+    backboneId: string,
+    device: string,
+    power: string,
+    npuSessions: string,
+    cpuThreads: number,
+  ): Promise<MusicStartResult>;
+  getHeatNow?(): Promise<MusicHeatInfo>;
+  describeScoreSource?(score: string, abc: string | null, lyrics: string): Promise<MusicScoreSourceResult>;
+  getSongRecordMeta?(libraryId: string): Promise<MusicSongRecordMetaResult>;
+  setRestingDim?(dim: boolean): Promise<void>;
   addListener?(eventName: string): void;
   removeListeners?(count: number): void;
 }

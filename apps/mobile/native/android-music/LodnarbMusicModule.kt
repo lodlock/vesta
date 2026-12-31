@@ -1,6 +1,12 @@
 package com.postcog.lodnarb
 
+import android.content.Intent
+import android.content.IntentFilter
 import android.net.Uri
+import android.os.BatteryManager
+import android.os.Handler
+import android.os.Looper
+import android.view.WindowManager
 import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
@@ -9,6 +15,7 @@ import com.facebook.react.bridge.ReactMethod
 import com.facebook.react.bridge.ReadableMap
 import com.facebook.react.bridge.WritableMap
 import com.facebook.react.modules.core.DeviceEventManagerModule
+import com.postcog.yue2.core.Samples
 import com.postcog.yue2.core.abc.AbcException
 import com.postcog.yue2.core.abc.AbcInputNormalizer
 import com.postcog.yue2.core.abc.MidiFile
@@ -31,6 +38,7 @@ import com.postcog.yue2.core.models.ModelAsset
 import com.postcog.yue2.core.models.ModelManifest
 import com.postcog.yue2.core.preflight.AbcInLyricsCheck
 import com.postcog.yue2.core.preflight.ScoreDuration
+import com.postcog.yue2.core.preflight.ScoreSourceStatus
 import com.postcog.yue2.core.preflight.SongPreflight
 import com.postcog.yue2.core.protocol.Cot
 import com.postcog.yue2.core.protocol.SongRequest
@@ -56,6 +64,20 @@ class LodnarbMusicModule(reactContext: ReactApplicationContext) : ReactContextBa
 
     private val studio: Yue2Studio by lazy { LodnarbMusicHost.getOrCreate(reactApplicationContext) }
     private val worker = Executors.newSingleThreadExecutor { Thread(it, "lodnarb-music-bridge") }
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    /**
+     * Runs `Yue2Studio` calls that interact with its main-thread queue tick (`checkQueue`,
+     * `generate`, `resume`, `enqueue`, `holdQueue`, `speedTest`) strictly on the Android main
+     * thread and answers the promise from there (Brief 079 D2 follow-up #1).
+     */
+    private fun runOnMainThread(block: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            block()
+        } else {
+            mainHandler.post(block)
+        }
+    }
 
     @Volatile private var currentJobId: String? = null
     @Volatile private var trackedJobId: String? = null
@@ -256,39 +278,207 @@ class LodnarbMusicModule(reactContext: ReactApplicationContext) : ReactContextBa
             return
         }
 
-        // Reset any previous job's tracking BEFORE starting or failing validation, so a failed start
-        // can never cause cleanup to delete an earlier completed song.
-        trackedJobId = null
-        trackedLibraryId = null
-        trackedBeforeDirs = null
-        trackedJobSucceeded = false
+        runOnMainThread {
+            // Reset any previous job's tracking BEFORE starting or failing validation, so a failed start
+            // can never cause cleanup to delete an earlier completed song.
+            trackedJobId = null
+            trackedLibraryId = null
+            trackedBeforeDirs = null
+            trackedJobSucceeded = false
 
-        val beforeDirs = studio.outputs.listFiles()?.map { it.name }?.toSet()
-        currentJobId = jobId
-        currentRequestedDevice = device
-        currentSecrets = Triple(style, lyrics, abc)
-        currentStartedAt = System.currentTimeMillis()
-        currentFinishedAt = null
+            val beforeDirs = studio.outputs.listFiles()?.map { it.name }?.toSet()
+            currentJobId = jobId
+            currentRequestedDevice = device
+            currentSecrets = Triple(style, lyrics, abc)
+            currentStartedAt = System.currentTimeMillis()
+            currentFinishedAt = null
 
-        val refusal = LodnarbMusicHost.withAdmission(jobId, maxChecks = 1) {
-            studio.generate(songRequest, options, backbone, ModelManifest.VAE_F32)
+            val refusal = LodnarbMusicHost.withAdmission(jobId, maxChecks = 1) {
+                studio.generate(songRequest, options, backbone, ModelManifest.VAE_F32)
+            }
+            if (refusal != null) {
+                val code = MusicBridgeCore.mapRefusalErrorCode(refusal)
+                promise.resolve(startErrorMap(jobId, code, MusicBridgeCore.redactSongText(refusal, style, lyrics, abc)))
+                return@runOnMainThread
+            }
+
+            // Bind tracking strictly to THIS accepted jobId (null beforeDirs if listFiles() failed).
+            trackedJobId = jobId
+            trackedBeforeDirs = beforeDirs
+            trackedLibraryId = null
+            trackedJobSucceeded = false
+
+            promise.resolve(Arguments.createMap().apply {
+                putBoolean("ok", true)
+                putString("jobId", jobId)
+            })
         }
-        if (refusal != null) {
-            val code = MusicBridgeCore.mapRefusalErrorCode(refusal)
-            promise.resolve(startErrorMap(jobId, code, MusicBridgeCore.redactSongText(refusal, style, lyrics, abc)))
+    }
+
+    /** Quick speed test (5 s, 8 steps, HeatMode.FULL, speedTest=true — not saved in library). */
+    @ReactMethod
+    fun speedTest(
+        jobId: String,
+        backboneId: String,
+        device: String,
+        power: String,
+        npuSessions: String,
+        cpuThreads: Int,
+        promise: Promise,
+    ) {
+        val backbone = ModelManifest.BACKBONES.firstOrNull { it.id == backboneId }
+        if (backbone == null) {
+            promise.resolve(startErrorMap(jobId, "unknown_model", "Unknown model id"))
             return
         }
+        val req = SongRequest(Samples.STYLE, Samples.LYRICS, Cot.FULL, abc = Samples.ABC)
+        val opt = try {
+            EngineOptions(
+                durationSeconds = 5.0,
+                steps = 8,
+                outputFormat = "mp3",
+                cpuThreads = cpuThreads,
+                device = ComputeDevice.fromWire(device),
+                powerMode = NpuPowerMode.fromWire(power),
+                npuSessions = NpuSessions.fromWire(npuSessions),
+                heat = HeatMode.FULL,
+            )
+        } catch (_: IllegalArgumentException) {
+            promise.resolve(startErrorMap(jobId, "invalid_request", "Invalid speed test settings."))
+            return
+        }
+        runOnMainThread {
+            trackedJobId = null
+            trackedLibraryId = null
+            trackedBeforeDirs = null
+            trackedJobSucceeded = false
+            currentJobId = jobId
+            currentRequestedDevice = device
+            currentSecrets = Triple(Samples.STYLE, Samples.LYRICS, Samples.ABC)
+            currentStartedAt = System.currentTimeMillis()
+            currentFinishedAt = null
+            val refusal = LodnarbMusicHost.withAdmission(jobId, maxChecks = 1) {
+                studio.generate(req, opt, backbone, ModelManifest.VAE_F32, speedTest = true)
+            }
+            if (refusal != null) {
+                val code = MusicBridgeCore.mapRefusalErrorCode(refusal)
+                promise.resolve(startErrorMap(jobId, code, MusicBridgeCore.redactSongText(refusal, Samples.STYLE, Samples.LYRICS, Samples.ABC)))
+                return@runOnMainThread
+            }
+            promise.resolve(Arguments.createMap().apply {
+                putBoolean("ok", true)
+                putString("jobId", jobId)
+            })
+        }
+    }
 
-        // Bind tracking strictly to THIS accepted jobId (null beforeDirs if listFiles() failed).
-        trackedJobId = jobId
-        trackedBeforeDirs = beforeDirs
-        trackedLibraryId = null
-        trackedJobSucceeded = false
+    @ReactMethod
+    fun getHeatNow(promise: Promise) {
+        try {
+            val (status, battery) = studio.heatNow()
+            val plugged = reactApplicationContext
+                .registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+                ?.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) ?: 0
+            promise.resolve(Arguments.createMap().apply {
+                putInt("thermalStatus", status)
+                putString("thermalLabel", MusicBridgeCore.thermalStatusLabel(status))
+                if (!battery.isNaN()) putDouble("batteryC", battery) else putNull("batteryC")
+                putBoolean("charging", plugged != 0)
+                putBoolean("cool", CoolDown.cool(status, battery))
+            })
+        } catch (_: Throwable) {
+            promise.resolve(Arguments.createMap().apply {
+                putInt("thermalStatus", 0)
+                putString("thermalLabel", MusicBridgeCore.thermalStatusLabel(0))
+                putNull("batteryC")
+                putBoolean("charging", false)
+                putBoolean("cool", true)
+            })
+        }
+    }
 
-        promise.resolve(Arguments.createMap().apply {
-            putBoolean("ok", true)
-            putString("jobId", jobId)
-        })
+    @ReactMethod
+    fun describeScoreSource(score: String, abc: String?, lyrics: String?, promise: Promise) {
+        try {
+            val info = ScoreSourceStatus.describe(Cot.fromWire(score), abc, lyrics)
+            val normNote = if (!abc.isNullOrBlank()) {
+                val norm = AbcInputNormalizer.normalize(abc)
+                if (norm.wasModified) norm.describe() else null
+            } else {
+                null
+            }
+            promise.resolve(Arguments.createMap().apply {
+                putString("kind", info.kind.name)
+                putString("label", MusicBridgeCore.redactSongText(info.label, abc = abc, lyrics = lyrics))
+                putString("detail", MusicBridgeCore.redactSongText(info.detail, abc = abc, lyrics = lyrics))
+                putBoolean("abcInLyricsDetected", info.abcInLyricsDetected)
+                if (normNote != null) putString("normalizedNote", normNote) else putNull("normalizedNote")
+            })
+        } catch (_: Throwable) {
+            promise.resolve(Arguments.createMap().apply {
+                putString("kind", "NONE")
+                putString("label", "Score source: unavailable")
+                putString("detail", "")
+                putBoolean("abcInLyricsDetected", false)
+                putNull("normalizedNote")
+            })
+        }
+    }
+
+    @ReactMethod
+    fun setRestingDim(dim: Boolean, promise: Promise) {
+        runOnMainThread {
+            try {
+                val window = reactApplicationContext.currentActivity?.window
+                if (window != null) {
+                    val attrs = window.attributes
+                    attrs.screenBrightness = if (dim) 0.01f else WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+                    window.attributes = attrs
+                }
+            } catch (_: Throwable) {
+                // Non-fatal: brightness hint is best-effort.
+            }
+            promise.resolve(null)
+        }
+    }
+
+    @ReactMethod
+    fun getSongRecordMeta(libraryId: String, promise: Promise) {
+        worker.execute {
+            try {
+                val safeDir = MusicLibraryCleanup.resolveSafeSongDir(studio.outputs, libraryId)
+                if (safeDir == null) {
+                    promise.resolve(Arguments.createMap().apply { putBoolean("ok", false) })
+                    return@execute
+                }
+                val song = studio.library.list().firstOrNull { it.id == libraryId }
+                val base = studio.library.base(libraryId)
+                if (base == null && song?.info == null) {
+                    promise.resolve(Arguments.createMap().apply { putBoolean("ok", false) })
+                    return@execute
+                }
+                val backboneId = ModelManifest.BACKBONES
+                    .firstOrNull { it.fileName == song?.info?.backbone || it.id == song?.info?.backbone }
+                    ?.id
+                promise.resolve(Arguments.createMap().apply {
+                    putBoolean("ok", true)
+                    if (backboneId != null) putString("modelId", backboneId) else putNull("modelId")
+                    if (base != null) putDouble("seed", base.request.seed.toDouble()) else putNull("seed")
+                    if (song?.info?.steps != null && song.info!!.steps > 0) putInt("steps", song.info!!.steps) else putNull("steps")
+                    if (base != null) putString("score", base.request.cot.wire) else putNull("score")
+                    if (base?.request?.cfgScale != null) putDouble("guidance", base.request.cfgScale!!) else putNull("guidance")
+                    putInt("styleBytes", base?.request?.style?.toByteArray(Charsets.UTF_8)?.size ?: 0)
+                    putInt("lyricsBytes", base?.request?.lyrics?.toByteArray(Charsets.UTF_8)?.size ?: 0)
+                    putInt("abcBytes", base?.request?.abc?.toByteArray(Charsets.UTF_8)?.size ?: 0)
+                    if (song?.info?.endedItself != null) putBoolean("endedItself", song.info!!.endedItself) else putNull("endedItself")
+                    putDouble("restedSeconds", song?.info?.restedSeconds ?: 0.0)
+                    putBoolean("scoreGenerated", song?.info?.scoreGenerated == true)
+                    putBoolean("speedTest", song?.info?.speedTest == true)
+                })
+            } catch (_: Throwable) {
+                promise.resolve(Arguments.createMap().apply { putBoolean("ok", false) })
+            }
+        }
     }
 
     @ReactMethod
@@ -444,35 +634,37 @@ class LodnarbMusicModule(reactContext: ReactApplicationContext) : ReactContextBa
             promise.resolve(startErrorMap(jobId, "invalid_request", "This song's score has no instrumental outro to play again."))
             return
         }
-        val model = ModelManifest.BACKBONES.firstOrNull { it.fileName == song?.info?.backbone }
-            ?: ModelManifest.BACKBONES.first()
-        trackedJobId = null
-        trackedLibraryId = null
-        trackedBeforeDirs = null
-        trackedJobSucceeded = false
-        val beforeDirs = studio.outputs.listFiles()?.map { it.name }?.toSet()
-        currentJobId = jobId
-        currentRequestedDevice = device
-        currentSecrets = Triple(base.request.style, base.request.lyrics, base.request.abc)
-        currentStartedAt = System.currentTimeMillis()
-        currentFinishedAt = null
-        val fix = SongFix(base.tokens, newEnding, (System.currentTimeMillis() / 1000 % 100_000).toInt())
-        val refusal = LodnarbMusicHost.withAdmission(jobId, maxChecks = 1) {
-            studio.generate(base.request, opt, model, ModelManifest.VAE_F32, fix = fix, versionOf = libraryId)
+        runOnMainThread {
+            val model = ModelManifest.BACKBONES.firstOrNull { it.fileName == song?.info?.backbone }
+                ?: ModelManifest.BACKBONES.first()
+            trackedJobId = null
+            trackedLibraryId = null
+            trackedBeforeDirs = null
+            trackedJobSucceeded = false
+            val beforeDirs = studio.outputs.listFiles()?.map { it.name }?.toSet()
+            currentJobId = jobId
+            currentRequestedDevice = device
+            currentSecrets = Triple(base.request.style, base.request.lyrics, base.request.abc)
+            currentStartedAt = System.currentTimeMillis()
+            currentFinishedAt = null
+            val fix = SongFix(base.tokens, newEnding, (System.currentTimeMillis() / 1000 % 100_000).toInt())
+            val refusal = LodnarbMusicHost.withAdmission(jobId, maxChecks = 1) {
+                studio.generate(base.request, opt, model, ModelManifest.VAE_F32, fix = fix, versionOf = libraryId)
+            }
+            if (refusal != null) {
+                val code = MusicBridgeCore.mapRefusalErrorCode(refusal)
+                promise.resolve(startErrorMap(jobId, code, MusicBridgeCore.redactSongText(refusal, base.request.style, base.request.lyrics, base.request.abc)))
+                return@runOnMainThread
+            }
+            trackedJobId = jobId
+            trackedBeforeDirs = beforeDirs
+            trackedLibraryId = null
+            trackedJobSucceeded = false
+            promise.resolve(Arguments.createMap().apply {
+                putBoolean("ok", true)
+                putString("jobId", jobId)
+            })
         }
-        if (refusal != null) {
-            val code = MusicBridgeCore.mapRefusalErrorCode(refusal)
-            promise.resolve(startErrorMap(jobId, code, MusicBridgeCore.redactSongText(refusal, base.request.style, base.request.lyrics, base.request.abc)))
-            return
-        }
-        trackedJobId = jobId
-        trackedBeforeDirs = beforeDirs
-        trackedLibraryId = null
-        trackedJobSucceeded = false
-        promise.resolve(Arguments.createMap().apply {
-            putBoolean("ok", true)
-            putString("jobId", jobId)
-        })
     }
 
     @ReactMethod
@@ -521,34 +713,36 @@ class LodnarbMusicModule(reactContext: ReactApplicationContext) : ReactContextBa
             promise.resolve(startErrorMap(jobId, "not_found", "This song can no longer be continued."))
             return
         }
-        val unfinished = studio.library.unfinished().firstOrNull { it.id == libraryId }
-        if (unfinished == null) {
-            promise.resolve(startErrorMap(jobId, "not_found", "This song can no longer be continued."))
-            return
+        runOnMainThread {
+            val unfinished = studio.library.unfinished().firstOrNull { it.id == libraryId }
+            if (unfinished == null) {
+                promise.resolve(startErrorMap(jobId, "not_found", "This song can no longer be continued."))
+                return@runOnMainThread
+            }
+            trackedJobId = null
+            trackedLibraryId = libraryId
+            trackedBeforeDirs = null
+            trackedJobSucceeded = false
+            currentJobId = jobId
+            currentRequestedDevice = unfinished.job.options.device.wire
+            currentSecrets = Triple(unfinished.job.request.style, unfinished.job.request.lyrics, unfinished.job.request.abc)
+            currentStartedAt = System.currentTimeMillis()
+            currentFinishedAt = null
+            val refusal = LodnarbMusicHost.withAdmission(jobId, maxChecks = 1) {
+                studio.resume(libraryId, HeatMode.fromWire(heat))
+            }
+            if (refusal != null) {
+                val code = MusicBridgeCore.mapRefusalErrorCode(refusal)
+                promise.resolve(startErrorMap(jobId, code, MusicBridgeCore.redactSongText(refusal, unfinished.job.request.style, unfinished.job.request.lyrics, unfinished.job.request.abc)))
+                return@runOnMainThread
+            }
+            trackedJobId = jobId
+            trackedLibraryId = libraryId
+            promise.resolve(Arguments.createMap().apply {
+                putBoolean("ok", true)
+                putString("jobId", jobId)
+            })
         }
-        trackedJobId = null
-        trackedLibraryId = libraryId
-        trackedBeforeDirs = null
-        trackedJobSucceeded = false
-        currentJobId = jobId
-        currentRequestedDevice = unfinished.job.options.device.wire
-        currentSecrets = Triple(unfinished.job.request.style, unfinished.job.request.lyrics, unfinished.job.request.abc)
-        currentStartedAt = System.currentTimeMillis()
-        currentFinishedAt = null
-        val refusal = LodnarbMusicHost.withAdmission(jobId, maxChecks = 1) {
-            studio.resume(libraryId, HeatMode.fromWire(heat))
-        }
-        if (refusal != null) {
-            val code = MusicBridgeCore.mapRefusalErrorCode(refusal)
-            promise.resolve(startErrorMap(jobId, code, MusicBridgeCore.redactSongText(refusal, unfinished.job.request.style, unfinished.job.request.lyrics, unfinished.job.request.abc)))
-            return
-        }
-        trackedJobId = jobId
-        trackedLibraryId = libraryId
-        promise.resolve(Arguments.createMap().apply {
-            putBoolean("ok", true)
-            putString("jobId", jobId)
-        })
     }
 
     @ReactMethod
@@ -631,23 +825,25 @@ class LodnarbMusicModule(reactContext: ReactApplicationContext) : ReactContextBa
             })
             return
         }
-        val err = LodnarbMusicHost.withSuppressedAdmitEvent {
-            studio.enqueue(songRequest, options, backbone)
-        }
-        if (err != null) {
+        runOnMainThread {
+            val err = LodnarbMusicHost.withSuppressedAdmitEvent {
+                studio.enqueue(songRequest, options, backbone)
+            }
+            if (err != null) {
+                promise.resolve(Arguments.createMap().apply {
+                    putBoolean("ok", false)
+                    putNull("id")
+                    putString("errorMessage", MusicBridgeCore.redactSongText(err, validated.style, validated.lyrics, validated.abc))
+                })
+                return@runOnMainThread
+            }
+            val newestId = studio.library.queued().lastOrNull()?.first
             promise.resolve(Arguments.createMap().apply {
-                putBoolean("ok", false)
-                putNull("id")
-                putString("errorMessage", MusicBridgeCore.redactSongText(err, validated.style, validated.lyrics, validated.abc))
+                putBoolean("ok", true)
+                if (newestId != null) putString("id", newestId) else putNull("id")
+                putNull("errorMessage")
             })
-            return
         }
-        val newestId = studio.library.queued().lastOrNull()?.first
-        promise.resolve(Arguments.createMap().apply {
-            putBoolean("ok", true)
-            if (newestId != null) putString("id", newestId) else putNull("id")
-            putNull("errorMessage")
-        })
     }
 
     @ReactMethod
@@ -723,24 +919,26 @@ class LodnarbMusicModule(reactContext: ReactApplicationContext) : ReactContextBa
         }
         val model = ModelManifest.BACKBONES.firstOrNull { it.fileName == song?.info?.backbone }
             ?: ModelManifest.BACKBONES.first()
-        val fix = SongFix(base.tokens, newEnding, (System.currentTimeMillis() / 1000 % 100_000).toInt())
-        val err = LodnarbMusicHost.withSuppressedAdmitEvent {
-            studio.enqueue(base.request, opt, model, fix = fix, versionOf = libraryId)
-        }
-        if (err != null) {
+        runOnMainThread {
+            val fix = SongFix(base.tokens, newEnding, (System.currentTimeMillis() / 1000 % 100_000).toInt())
+            val err = LodnarbMusicHost.withSuppressedAdmitEvent {
+                studio.enqueue(base.request, opt, model, fix = fix, versionOf = libraryId)
+            }
+            if (err != null) {
+                promise.resolve(Arguments.createMap().apply {
+                    putBoolean("ok", false)
+                    putNull("id")
+                    putString("errorMessage", MusicBridgeCore.redactSongText(err, base.request.style, base.request.lyrics, base.request.abc))
+                })
+                return@runOnMainThread
+            }
+            val newestId = studio.library.queued().lastOrNull()?.first
             promise.resolve(Arguments.createMap().apply {
-                putBoolean("ok", false)
-                putNull("id")
-                putString("errorMessage", MusicBridgeCore.redactSongText(err, base.request.style, base.request.lyrics, base.request.abc))
+                putBoolean("ok", true)
+                if (newestId != null) putString("id", newestId) else putNull("id")
+                putNull("errorMessage")
             })
-            return
         }
-        val newestId = studio.library.queued().lastOrNull()?.first
-        promise.resolve(Arguments.createMap().apply {
-            putBoolean("ok", true)
-            if (newestId != null) putString("id", newestId) else putNull("id")
-            putNull("errorMessage")
-        })
     }
 
     @ReactMethod
@@ -762,64 +960,68 @@ class LodnarbMusicModule(reactContext: ReactApplicationContext) : ReactContextBa
 
     @ReactMethod
     fun holdQueue(hold: Boolean, promise: Promise) {
-        studio.holdQueue(hold)
-        promise.resolve(null)
+        runOnMainThread {
+            studio.holdQueue(hold)
+            promise.resolve(null)
+        }
     }
 
     @ReactMethod
     fun checkQueue(nowId: String?, promise: Promise) {
-        val cleanNow = nowId?.takeIf { it.isNotBlank() }
-        val queueBefore = studio.library.queued()
-        val candidate = cleanNow?.let { n -> queueBefore.firstOrNull { it.first == n } } ?: queueBefore.firstOrNull()
-        if (candidate == null) {
-            LodnarbMusicHost.closeAdmission()
-            promise.resolve(buildCheckQueueResult(started = false, jobId = null))
-            return
-        }
-        val candidateId = candidate.first
-        val candidateJob = candidate.second
-        val prevJobId = currentJobId
-        val prevDevice = currentRequestedDevice
-        val prevSecrets = currentSecrets
-        val prevStartedAt = currentStartedAt
-        val prevFinishedAt = currentFinishedAt
-        val prevTrackedJobId = trackedJobId
-        val prevTrackedLibraryId = trackedLibraryId
-        val prevTrackedBeforeDirs = trackedBeforeDirs
-        val prevTrackedJobSucceeded = trackedJobSucceeded
-
-        val beforeDirs = studio.outputs.listFiles()?.map { it.name }?.toSet()
-        currentJobId = candidateId
-        currentRequestedDevice = candidateJob.options.device.wire
-        currentSecrets = Triple(candidateJob.request.style, candidateJob.request.lyrics, candidateJob.request.abc)
-        currentStartedAt = System.currentTimeMillis()
-        currentFinishedAt = null
-        trackedJobId = candidateId
-        trackedLibraryId = null
-        trackedBeforeDirs = beforeDirs
-        trackedJobSucceeded = false
-
-        val started = try {
-            LodnarbMusicHost.withAdmission(candidateId, maxChecks = 2) {
-                studio.checkQueue(cleanNow)
+        runOnMainThread {
+            val cleanNow = nowId?.takeIf { it.isNotBlank() }
+            val queueBefore = studio.library.queued()
+            val candidate = cleanNow?.let { n -> queueBefore.firstOrNull { it.first == n } } ?: queueBefore.firstOrNull()
+            if (candidate == null) {
+                LodnarbMusicHost.closeAdmission()
+                promise.resolve(buildCheckQueueResult(started = false, jobId = null))
+                return@runOnMainThread
             }
-            studio.generationRunning && studio.library.queued().none { it.first == candidateId }
-        } catch (_: Throwable) {
-            false
+            val candidateId = candidate.first
+            val candidateJob = candidate.second
+            val prevJobId = currentJobId
+            val prevDevice = currentRequestedDevice
+            val prevSecrets = currentSecrets
+            val prevStartedAt = currentStartedAt
+            val prevFinishedAt = currentFinishedAt
+            val prevTrackedJobId = trackedJobId
+            val prevTrackedLibraryId = trackedLibraryId
+            val prevTrackedBeforeDirs = trackedBeforeDirs
+            val prevTrackedJobSucceeded = trackedJobSucceeded
+
+            val beforeDirs = studio.outputs.listFiles()?.map { it.name }?.toSet()
+            currentJobId = candidateId
+            currentRequestedDevice = candidateJob.options.device.wire
+            currentSecrets = Triple(candidateJob.request.style, candidateJob.request.lyrics, candidateJob.request.abc)
+            currentStartedAt = System.currentTimeMillis()
+            currentFinishedAt = null
+            trackedJobId = candidateId
+            trackedLibraryId = null
+            trackedBeforeDirs = beforeDirs
+            trackedJobSucceeded = false
+
+            val started = try {
+                LodnarbMusicHost.withAdmission(candidateId, maxChecks = 2) {
+                    studio.checkQueue(cleanNow)
+                }
+                studio.generationRunning && studio.library.queued().none { it.first == candidateId }
+            } catch (_: Throwable) {
+                false
+            }
+            if (!started) {
+                LodnarbMusicHost.closeAdmission()
+                currentJobId = prevJobId
+                currentRequestedDevice = prevDevice
+                currentSecrets = prevSecrets
+                currentStartedAt = prevStartedAt
+                currentFinishedAt = prevFinishedAt
+                trackedJobId = prevTrackedJobId
+                trackedLibraryId = prevTrackedLibraryId
+                trackedBeforeDirs = prevTrackedBeforeDirs
+                trackedJobSucceeded = prevTrackedJobSucceeded
+            }
+            promise.resolve(buildCheckQueueResult(started = started, jobId = if (started) candidateId else null))
         }
-        if (!started) {
-            LodnarbMusicHost.closeAdmission()
-            currentJobId = prevJobId
-            currentRequestedDevice = prevDevice
-            currentSecrets = prevSecrets
-            currentStartedAt = prevStartedAt
-            currentFinishedAt = prevFinishedAt
-            trackedJobId = prevTrackedJobId
-            trackedLibraryId = prevTrackedLibraryId
-            trackedBeforeDirs = prevTrackedBeforeDirs
-            trackedJobSucceeded = prevTrackedJobSucceeded
-        }
-        promise.resolve(buildCheckQueueResult(started = started, jobId = if (started) candidateId else null))
     }
 
     private fun buildCheckQueueResult(started: Boolean, jobId: String?): WritableMap = Arguments.createMap().apply {
@@ -923,6 +1125,8 @@ class LodnarbMusicModule(reactContext: ReactApplicationContext) : ReactContextBa
             putDouble("restedSeconds", res.restedSeconds)
             putDouble("fadedSeconds", res.fadedSeconds)
             putBoolean("scoreGenerated", res.scoreGenerated)
+            val secrets = currentSecrets
+            putString("timingSummary", MusicBridgeCore.redactSongText(res.timingSummary, secrets?.first, secrets?.second, secrets?.third))
             putArray("faults", Arguments.createArray().apply {
                 res.faults.forEach { fault ->
                     pushMap(Arguments.createMap().apply {
@@ -937,6 +1141,12 @@ class LodnarbMusicModule(reactContext: ReactApplicationContext) : ReactContextBa
     @ReactMethod
     fun measureScoreDuration(abc: String, promise: Promise) {
         val res = ScoreDuration.resolveFromAbc(abc)
+        val normNote = if (abc.isNotBlank()) {
+            val norm = AbcInputNormalizer.normalize(abc)
+            if (norm.wasModified) norm.describe() else null
+        } else {
+            null
+        }
         promise.resolve(Arguments.createMap().apply {
             putBoolean("ok", res.ok)
             if (res.nominalSeconds != null) putDouble("nominalSeconds", res.nominalSeconds!!) else putNull("nominalSeconds")
@@ -945,6 +1155,7 @@ class LodnarbMusicModule(reactContext: ReactApplicationContext) : ReactContextBa
             if (res.bpm != null) putInt("bpm", res.bpm!!) else putNull("bpm")
             putBoolean("clampedToLimit", res.clampedToLimit)
             if (res.scoreSha256 != null) putString("scoreSha256", res.scoreSha256) else putNull("scoreSha256")
+            if (normNote != null) putString("normalizedNote", normNote) else putNull("normalizedNote")
             val err = res.errorMessage?.let { MusicBridgeCore.redactSongText(it, abc = abc) }
             if (err != null) putString("errorMessage", err) else putNull("errorMessage")
             putString("infoMessage", MusicBridgeCore.redactSongText(res.infoMessage, abc = abc))

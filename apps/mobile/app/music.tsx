@@ -30,7 +30,7 @@ import {
 } from "../components/music/MusicComponents";
 import { formatBytes } from "../lib/models/format";
 import { isRequiredModelSetInstalled } from "../lib/music/fake-engine";
-import { useMusicAddonStore } from "../lib/music/store";
+import { checkStartWarnings, useMusicAddonStore } from "../lib/music/store";
 import {
   MUSIC_ACTION_PREFIX,
   MUSIC_SCREEN_COMPOSE,
@@ -126,6 +126,10 @@ export default function MusicScreen() {
   const durationStatusText = useMusicAddonStore((s) => s.durationStatusText);
   const memoryEstimateText = useMusicAddonStore((s) => s.memoryEstimateText);
   const preflightText = useMusicAddonStore((s) => s.preflightText);
+  const heatStatusText = useMusicAddonStore((s) => s.heatStatusText);
+  const scoreSourceText = useMusicAddonStore((s) => s.scoreSourceText);
+  const abcInLyricsDetected = useMusicAddonStore((s) => s.abcInLyricsDetected);
+  const hasPreviousAbc = useMusicAddonStore((s) => s.previousAbc !== null);
   const modelsStatusText = useMusicAddonStore((s) => s.modelsStatusText);
   const songsStatusText = useMusicAddonStore((s) => s.songsStatusText);
   const isFakeEngine = useMusicAddonStore((s) => s.isFakeEngine);
@@ -146,7 +150,13 @@ export default function MusicScreen() {
   useEffect(() => {
     if (!loaded) {
       void hydrate();
+    } else {
+      void useMusicAddonStore.getState().refreshHeat();
+      void useMusicAddonStore.getState().refreshScoreSource();
     }
+    return () => {
+      void useMusicAddonStore.getState().updateRestingDim(false);
+    };
   }, [loaded, hydrate]);
 
   const onRequestRename = useCallback((song: MusicSongRecord) => {
@@ -217,7 +227,87 @@ export default function MusicScreen() {
 
   const handlers = useMemo<Record<string, ActionHandler>>(
     () => ({
-      "music.generate": () => useMusicAddonStore.getState().generate(),
+      "music.generate": async () => {
+        const store = useMusicAddonStore.getState();
+        const heat = await store.refreshHeat();
+        const { device, power, seconds } = store.config.settings;
+        const warnings = checkStartWarnings({ heat, device, power, seconds });
+        const proceedHotCheck = (): Promise<void> => {
+          if (!warnings.hotStart) {
+            return store.generate().then(() => undefined);
+          }
+          return new Promise<void>((resolve) => {
+            Alert.alert(
+              t("music.warning.hotTitle"),
+              t("music.warning.hotBody", { thermal: heat.thermalLabel }),
+              [
+                { text: t("music.action.cancelLabel"), style: "cancel", onPress: () => resolve() },
+                {
+                  text: t("music.warning.hotQueue"),
+                  onPress: () => {
+                    void store.addToQueue().finally(resolve);
+                  },
+                },
+                {
+                  text: t("music.warning.hotStartAnyway"),
+                  onPress: () => {
+                    void store.generate().finally(resolve);
+                  },
+                },
+              ],
+              { cancelable: true, onDismiss: () => resolve() },
+            );
+          });
+        };
+        if (warnings.chargingLongBurst) {
+          return new Promise<void>((resolve) => {
+            Alert.alert(
+              t("music.warning.chargingBurstTitle"),
+              t("music.warning.chargingBurstBody"),
+              [
+                { text: t("music.action.cancelLabel"), style: "cancel", onPress: () => resolve() },
+                {
+                  text: t("music.warning.useSustained"),
+                  onPress: () => {
+                    void store
+                      .updateSetting("power", "sustained_high_performance")
+                      .then(() => proceedHotCheck())
+                      .finally(resolve);
+                  },
+                },
+                {
+                  text: t("music.warning.startOnBurst"),
+                  onPress: () => {
+                    void proceedHotCheck().finally(resolve);
+                  },
+                },
+              ],
+              { cancelable: true, onDismiss: () => resolve() },
+            );
+          });
+        }
+        return proceedHotCheck();
+      },
+      "music.speedTest": () => useMusicAddonStore.getState().runSpeedTest(),
+      "music.abc.moveFromLyrics": () =>
+        new Promise<void>((resolve) => {
+          Alert.alert(
+            t("music.scoreSource.abcInLyricsTitle"),
+            t("music.scoreSource.abcInLyricsBody"),
+            [
+              { text: t("music.action.cancelLabel"), style: "cancel", onPress: () => resolve() },
+              { text: t("music.scoreSource.keepInLyrics"), onPress: () => resolve() },
+              {
+                text: t("music.scoreSource.moveToScore"),
+                onPress: () => {
+                  void useMusicAddonStore.getState().moveAbcFromLyricsToScore().finally(resolve);
+                },
+              },
+            ],
+            { cancelable: true, onDismiss: () => resolve() },
+          );
+        }),
+      "music.abc.restorePrevious": () => useMusicAddonStore.getState().restorePreviousAbc(),
       "music.queue.add": () => useMusicAddonStore.getState().addToQueue(),
       "music.queue.hold": ({ staticParams }) => {
         const hold = staticParams?.hold;
@@ -505,6 +595,10 @@ export default function MusicScreen() {
       durationStatusText,
       memoryEstimateText,
       preflightText,
+      heatStatusText,
+      scoreSourceText,
+      abcInLyricsDetected,
+      hasPreviousAbc,
       isFakeEngine,
       engineAvailable,
       isRunning,
@@ -526,6 +620,10 @@ export default function MusicScreen() {
       durationStatusText,
       memoryEstimateText,
       preflightText,
+      heatStatusText,
+      scoreSourceText,
+      abcInLyricsDetected,
+      hasPreviousAbc,
       isFakeEngine,
       engineAvailable,
       isRunning,
@@ -585,7 +683,13 @@ export default function MusicScreen() {
   }
 
   return (
-    <View style={styles.root} testID="music-page">
+    <View
+      style={styles.root}
+      testID="music-page"
+      onTouchStart={() => {
+        void useMusicAddonStore.getState().noteScreenTouch();
+      }}
+    >
       <View style={styles.tabBar} accessibilityRole="tablist">
         {tabs.map((tab) => {
           const selected = activeScreenId === tab.id;

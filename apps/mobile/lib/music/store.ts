@@ -32,6 +32,7 @@ import type {
   MusicEngineError,
   MusicEngineState,
   MusicFixAvailability,
+  MusicHeatInfo,
   MusicMelodyMidiResult,
   MusicMemoryEstimateResult,
   MusicModelsSnapshot,
@@ -486,8 +487,70 @@ export function formatMusicSongMeta(song: MusicSongRecord): string {
     duration: formatDuration(song.durationSeconds),
     size: formatBytes(song.sizeBytes),
     device: formatMusicDevice(song.deviceUsed),
-    seed: song.seed,
+    seed: song.seed >= 0 ? song.seed : t("music.songs.seedUnknown"),
   });
+}
+
+const LONG_SONG_CHARGING_BURST_SECONDS = 90;
+const RESTING_DIM_DELAY_MS = 20_000;
+
+/** Checks YuE2's two pre-start heat warnings (the user may still continue). */
+export function checkStartWarnings(args: {
+  heat: Pick<MusicHeatInfo, "thermalStatus" | "charging" | "cool">;
+  device: string;
+  power: string;
+  seconds: number;
+}): { hotStart: boolean; chargingLongBurst: boolean } {
+  return {
+    hotStart: args.heat.thermalStatus >= 2,
+    chargingLongBurst:
+      args.device !== "cpu" &&
+      args.power === "burst" &&
+      args.seconds >= LONG_SONG_CHARGING_BURST_SECONDS &&
+      args.heat.charging,
+  };
+}
+
+function formatHeatNowText(info: MusicHeatInfo): string {
+  const charging = info.charging ? t("music.heat.charging") : "";
+  if (info.batteryC !== null && Number.isFinite(info.batteryC)) {
+    return t("music.heat.now", {
+      thermal: info.thermalLabel,
+      battery: info.batteryC.toFixed(1),
+      charging,
+    });
+  }
+  return t("music.heat.nowNoBattery", {
+    thermal: info.thermalLabel,
+    charging,
+  });
+}
+
+function formatCompletionSummary(params: {
+  deviceUsed: "npu" | "cpu";
+  truncated?: boolean;
+  restedSeconds?: number;
+  fadedSeconds?: number;
+  timingSummary?: string;
+}): string {
+  const parts: string[] = [t("music.status.completed", { device: formatMusicDevice(params.deviceUsed) })];
+  if (params.truncated === true) {
+    const fade = params.fadedSeconds ?? 0;
+    parts.push(
+      fade > 0
+        ? t("music.status.cutAtCapFade", { seconds: Math.round(fade) })
+        : t("music.status.cutAtCap"),
+    );
+  } else if (params.truncated === false) {
+    parts.push(t("music.status.endedItself"));
+  }
+  const rested = params.restedSeconds ?? 0;
+  if (rested >= 1) {
+    parts.push(t("music.status.heatRested", { seconds: Math.round(rested) }));
+  }
+  const base = parts.join(" ");
+  const timing = params.timingSummary?.trim();
+  return timing ? `${base}\n${timing}` : base;
 }
 
 const OPTIONAL_NUMERIC_SETTING_KEYS = new Set([
@@ -577,6 +640,13 @@ let queueToken: ChatSuspendToken | null = null;
 let queueJobId: string | null = null;
 let admitChain: Promise<unknown> = Promise.resolve();
 const pendingQueuedMeta = new Map<string, MusicQueuedItem>();
+let screenDimmed = false;
+let lastScreenTouchAt = 0;
+
+/** Test helper: simulates losing in-memory queued metadata across an app restart. */
+export function clearPendingQueuedMetaForTests(): void {
+  pendingQueuedMeta.clear();
+}
 
 function isCheckQueueResult(val: unknown): val is MusicCheckQueueResult {
   return typeof val === "object" && val !== null && "started" in val;
@@ -623,17 +693,43 @@ async function handleQueuedJobFinished(engineState: MusicEngineState): Promise<v
     const res = await deps.engine.result(finishedJobId).catch(() => null);
     if (res) {
       const createdAt = Date.now();
-      const s = useMusicAddonStore.getState().config.settings;
       const savedTexts = await deps.songTextStore.get(finishedJobId).catch(() => null);
+      // Never fall back to today's live Create settings or a wrong seed (Brief 079 D2 follow-up #2):
+      // when in-memory metadata is missing (e.g. after app restart), read YuE2's own library record
+      // first, and otherwise mark seed as unknown (-1).
+      const libMeta =
+        !meta && deps.engine.getSongRecordMeta
+          ? await deps.engine.getSongRecordMeta(res.libraryId ?? finishedJobId).catch(() => null)
+          : null;
+      const resolvedModel = meta?.modelId ?? (libMeta?.ok ? libMeta.modelId : null) ?? "yue2-3b-q5_k_m";
       const modelId = (
-        meta && MUSIC_BACKBONE_IDS.includes(meta.modelId as MusicBackboneId)
-          ? meta.modelId
-          : s.model
+        MUSIC_BACKBONE_IDS.includes(resolvedModel as MusicBackboneId)
+          ? resolvedModel
+          : "yue2-3b-q5_k_m"
       ) as MusicBackboneId;
+      const rawScore = meta?.score ?? (libMeta?.ok ? libMeta.score : null);
       const score: MusicScoreMode =
-        meta && (meta.score === "full" || meta.score === "melody" || meta.score === "off")
-          ? meta.score
-          : s.score;
+        rawScore === "full" || rawScore === "melody" || rawScore === "off"
+          ? rawScore
+          : "full";
+      const resolvedSeed =
+        meta?.seed !== undefined
+          ? meta.seed
+          : libMeta?.ok && typeof libMeta.seed === "number" && libMeta.seed >= 0
+            ? libMeta.seed
+            : -1;
+      const resolvedSteps =
+        meta?.steps !== undefined
+          ? meta.steps
+          : libMeta?.ok && typeof libMeta.steps === "number" && libMeta.steps > 0
+            ? libMeta.steps
+            : 0;
+      const resolvedGuidance =
+        meta !== null
+          ? (meta.guidance ?? null)
+          : libMeta?.ok
+            ? (libMeta.guidance ?? null)
+            : null;
       await persistCompletedSongRecord(
         {
           songStore: deps.songStore,
@@ -646,13 +742,22 @@ async function handleQueuedJobFinished(engineState: MusicEngineState): Promise<v
           result: res,
           createdAt,
           modelId,
-          seed: meta?.seed ?? s.seed ?? 0,
-          steps: meta?.steps ?? s.steps,
+          seed: resolvedSeed,
+          steps: resolvedSteps,
           score,
-          guidance: meta ? (meta.guidance ?? null) : s.guidance,
-          styleBytes: meta?.styleBytes ?? (savedTexts ? new TextEncoder().encode(savedTexts.style).length : 0),
-          lyricsBytes: meta?.lyricsBytes ?? (savedTexts ? new TextEncoder().encode(savedTexts.lyrics).length : 0),
-          abcBytes: meta?.abcBytes ?? (savedTexts ? new TextEncoder().encode(savedTexts.abc).length : 0),
+          guidance: resolvedGuidance,
+          styleBytes:
+            meta?.styleBytes ??
+            (libMeta?.ok && typeof libMeta.styleBytes === "number" ? libMeta.styleBytes : undefined) ??
+            (savedTexts ? new TextEncoder().encode(savedTexts.style).length : 0),
+          lyricsBytes:
+            meta?.lyricsBytes ??
+            (libMeta?.ok && typeof libMeta.lyricsBytes === "number" ? libMeta.lyricsBytes : undefined) ??
+            (savedTexts ? new TextEncoder().encode(savedTexts.lyrics).length : 0),
+          abcBytes:
+            meta?.abcBytes ??
+            (libMeta?.ok && typeof libMeta.abcBytes === "number" ? libMeta.abcBytes : undefined) ??
+            (savedTexts ? new TextEncoder().encode(savedTexts.abc).length : 0),
           // Texts saved at enqueue time are preserved; if missing (opted out or deleted), scrub disk.
           keepSongTexts: savedTexts !== null,
           texts: savedTexts,
@@ -738,6 +843,11 @@ export interface MusicStoreState {
   durationStatusText: string;
   memoryEstimateText: string;
   preflightText: string;
+  heatNow: MusicHeatInfo | null;
+  heatStatusText: string;
+  scoreSourceText: string;
+  abcInLyricsDetected: boolean;
+  previousAbc: string | null;
   lastRestedSeconds: number;
   modelsStatusText: string;
   songsStatusText: string;
@@ -755,6 +865,13 @@ export interface MusicStoreState {
   useScoreLength: () => Promise<void>;
   estimateMemory: () => Promise<void>;
   checkSong: () => Promise<MusicPreflightResult | null>;
+  refreshHeat: () => Promise<MusicHeatInfo>;
+  refreshScoreSource: () => Promise<void>;
+  moveAbcFromLyricsToScore: () => Promise<void>;
+  restorePreviousAbc: () => void;
+  runSpeedTest: () => Promise<MusicRunOutcome>;
+  updateRestingDim: (resting: boolean, nowMs?: number) => Promise<void>;
+  noteScreenTouch: (nowMs?: number) => Promise<void>;
   restoreDefaults: () => Promise<void>;
   generate: () => Promise<MusicRunOutcome>;
   pause: () => Promise<void>;
@@ -857,6 +974,7 @@ function attachSubscriptions(): void {
             : prev.statusText,
           statusTone: running ? "running" : prev.statusTone,
         }));
+        void useMusicAddonStore.getState().updateRestingDim(running && Boolean(engineState.heat));
         if (
           queueToken !== null &&
           queueJobId !== null &&
@@ -974,6 +1092,8 @@ export function resetMusicDependenciesForTests(): void {
   queueJobId = null;
   admitChain = Promise.resolve();
   pendingQueuedMeta.clear();
+  screenDimmed = false;
+  lastScreenTouchAt = 0;
   resetMusicRecoveryForTests();
   useMusicAddonStore.setState({
     loaded: false,
@@ -998,6 +1118,11 @@ export function resetMusicDependenciesForTests(): void {
     durationStatusText: "",
     memoryEstimateText: "",
     preflightText: "",
+    heatNow: null,
+    heatStatusText: "",
+    scoreSourceText: "",
+    abcInLyricsDetected: false,
+    previousAbc: null,
     lastRestedSeconds: 0,
     modelsStatusText: "",
     songsStatusText: "",
@@ -1032,6 +1157,11 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
   durationStatusText: "",
   memoryEstimateText: "",
   preflightText: "",
+  heatNow: null,
+  heatStatusText: "",
+  scoreSourceText: "",
+  abcInLyricsDetected: false,
+  previousAbc: null,
   lastRestedSeconds: 0,
   modelsStatusText: "",
   songsStatusText: "",
@@ -1117,6 +1247,8 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
         // Do not overwrite live song status/tone if a song is running while hydrate finishes.
         ...(controller.currentJobId || get().isRunning ? {} : { statusText, statusTone }),
       });
+      void get().refreshHeat();
+      void get().refreshScoreSource();
     })();
     let tracked!: Promise<void>;
     tracked = run.finally(() => {
@@ -1151,6 +1283,9 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
     const statusPatch = key === "model" ? modelChoiceStatusPatch(prevState, settings.model) : {};
     set({ config: next, fieldErrors, ...statusPatch });
     await persistConfig(next);
+    if (key === "score") {
+      void get().refreshScoreSource();
+    }
   },
 
   updateField: (key, value) => {
@@ -1166,9 +1301,13 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
           fieldErrors,
           durationStatusText: t("music.duration.stale", { seconds: prevState.config.settings.seconds }),
         });
+        void get().refreshScoreSource();
         return;
       }
       set({ draft: nextDraft, fieldErrors });
+      if (key === "abc" || key === "lyrics") {
+        void get().refreshScoreSource();
+      }
       return;
     }
     const prevState = get();
@@ -1247,13 +1386,14 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
     }
     const nextSettings: MusicSettings = { ...latest.config.settings, seconds: res.suggestedCapSeconds };
     const nextConfig: MusicAddonConfig = { ...latest.config, settings: nextSettings };
+    const normSuffix = res.normalizedNote ? ` (${res.normalizedNote})` : "";
     set({
       config: nextConfig,
       durationSource: "score",
       durationBoundAbc: abc,
       lastScoreNominalSeconds: res.nominalSeconds,
       lastScoreCapSeconds: res.suggestedCapSeconds,
-      durationStatusText: t("music.duration.fromScore", { info: res.infoMessage }),
+      durationStatusText: `${t("music.duration.fromScore", { info: res.infoMessage })}${normSuffix}`,
     });
     await persistConfig(nextConfig).catch(() => {});
   },
@@ -1319,6 +1459,159 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
         : {}),
     });
     return pf;
+  },
+
+  refreshHeat: async () => {
+    const fallback: MusicHeatInfo = {
+      thermalStatus: 0,
+      thermalLabel: "no heat",
+      batteryC: null,
+      charging: false,
+      cool: true,
+    };
+    const info = deps.engine.getHeatNow
+      ? await deps.engine.getHeatNow().catch(() => fallback)
+      : fallback;
+    set({ heatNow: info, heatStatusText: formatHeatNowText(info) });
+    return info;
+  },
+
+  refreshScoreSource: async () => {
+    const { config, draft } = get();
+    if (!deps.engine.describeScoreSource) {
+      set({ scoreSourceText: "", abcInLyricsDetected: false });
+      return;
+    }
+    const reqKey = JSON.stringify({ score: config.settings.score, abc: draft.abc, lyrics: draft.lyrics });
+    const res = await deps.engine.describeScoreSource(config.settings.score, draft.abc, draft.lyrics).catch(() => null);
+    const latest = get();
+    const latestKey = JSON.stringify({
+      score: latest.config.settings.score,
+      abc: latest.draft.abc,
+      lyrics: latest.draft.lyrics,
+    });
+    if (latestKey !== reqKey || !res) return;
+    const text = res.detail ? `${res.label}\n${res.detail}` : res.label;
+    set({
+      scoreSourceText: text,
+      abcInLyricsDetected: res.abcInLyricsDetected,
+    });
+  },
+
+  moveAbcFromLyricsToScore: async () => {
+    const { draft, config } = get();
+    const pasted = draft.lyrics;
+    if (!pasted.trim()) return;
+    const previousAbc = draft.abc.trim().length > 0 ? draft.abc : null;
+    const nextScore: MusicScoreMode =
+      config.settings.score === "off"
+        ? (/"[A-G][^"]*"/.test(pasted) ? "full" : "melody")
+        : config.settings.score;
+    const nextConfig: MusicAddonConfig = {
+      ...config,
+      settings: { ...config.settings, score: nextScore },
+    };
+    set({
+      config: nextConfig,
+      draft: { ...draft, abc: pasted, lyrics: "" },
+      previousAbc,
+      abcInLyricsDetected: false,
+      statusText: t("music.scoreSource.moved"),
+      statusTone: "success",
+    });
+    await persistConfig(nextConfig).catch(() => {});
+    await get().refreshScoreSource();
+  },
+
+  restorePreviousAbc: () => {
+    const prev = get().previousAbc;
+    if (prev === null) return;
+    set((s) => ({
+      draft: { ...s.draft, abc: prev },
+      previousAbc: null,
+      statusText: t("music.scoreSource.restored"),
+      statusTone: "idle",
+    }));
+    void get().refreshScoreSource();
+  },
+
+  runSpeedTest: async () => {
+    const { config, engineAvailable, models } = get();
+    if (!engineAvailable) {
+      set({ statusText: t("music.addons.engineMissing"), statusTone: "warning" });
+      return {
+        kind: "failed",
+        jobId: "",
+        error: { code: "engine_failed", detail: t("music.addons.engineMissing") },
+        restoreError: null,
+      };
+    }
+    if (!isRequiredModelSetInstalled(models.models, config.settings.model)) {
+      const missingText = formatMissingModelsStatus(models.models, config.settings.model);
+      lastMissingStatusText = missingText;
+      set({ statusText: missingText, statusTone: "warning" });
+      return { kind: "failed", jobId: "", error: { code: "model_missing" }, restoreError: null };
+    }
+    set({
+      fieldErrors: {},
+      isRunning: true,
+      statusText: t("music.status.suspending"),
+      statusTone: "running",
+      progressText: t("music.status.suspending"),
+    });
+    const outcome = await controller.runManagedJob(
+      config.settings,
+      (jobId) =>
+        deps.engine.speedTest
+          ? deps.engine.speedTest(
+              jobId,
+              config.settings.model,
+              config.settings.device,
+              config.settings.power,
+              config.settings.npuSessions,
+              config.settings.cpuThreads,
+            )
+          : Promise.resolve({ ok: false, jobId, error: { code: "engine_failed" as const, detail: t("music.addons.engineMissing") } }),
+      { skipSaveRecord: true },
+    );
+    if (outcome.kind === "completed") {
+      const done = t("music.status.speedTestDone", { device: formatMusicDevice(outcome.deviceUsed) });
+      const timing = outcome.timingSummary?.trim();
+      set({
+        isRunning: false,
+        isPausable: false,
+        progressText: "",
+        statusTone: outcome.restoreError ? "warning" : "success",
+        statusText: timing ? `${done}\n${timing}` : done,
+      });
+    } else if (outcome.kind === "failed") {
+      set({
+        isRunning: false,
+        isPausable: false,
+        progressText: "",
+        statusTone: "danger",
+        statusText: formatEngineError(outcome.error),
+      });
+    } else {
+      set({ isRunning: false, isPausable: false, progressText: "" });
+    }
+    void get().updateRestingDim(false);
+    return outcome;
+  },
+
+  updateRestingDim: async (resting, nowMs = Date.now()) => {
+    const shouldDim = resting && nowMs - lastScreenTouchAt >= RESTING_DIM_DELAY_MS;
+    if (shouldDim === screenDimmed) return;
+    screenDimmed = shouldDim;
+    await deps.engine.setRestingDim?.(shouldDim).catch(() => undefined);
+  },
+
+  noteScreenTouch: async (nowMs = Date.now()) => {
+    lastScreenTouchAt = nowMs;
+    if (screenDimmed) {
+      screenDimmed = false;
+      await deps.engine.setRestingDim?.(false).catch(() => undefined);
+    }
   },
 
   restoreDefaults: async () => {
@@ -1441,13 +1734,17 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
     if (outcome.kind === "completed") {
       const songs = await deps.songStore.list().catch(() => get().songs);
       const rested = outcome.restedSeconds ?? 0;
-      const doneText = t("music.status.completed", { device: formatMusicDevice(outcome.deviceUsed) });
-      const completedBase = rested >= 1
-        ? `${doneText} ${t("music.status.heatRested", { seconds: Math.round(rested) })}`
-        : doneText;
+      const completedBase = formatCompletionSummary({
+        deviceUsed: outcome.deviceUsed,
+        truncated: outcome.truncated,
+        restedSeconds: rested,
+        fadedSeconds: outcome.fadedSeconds,
+        timingSummary: outcome.timingSummary,
+      });
       const base = outcome.saveError
         ? t("music.status.songSaveFailed", { status: completedBase, reason: outcome.saveError })
         : completedBase;
+      void get().updateRestingDim(false);
       set({
         isRunning: false,
         isHashing: false,
@@ -1965,8 +2262,8 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
       { label: "Length", value: formatDuration(song.durationSeconds) },
       { label: "Model", value: song.modelId },
       { label: "Ran on", value: formatMusicDevice(song.deviceUsed) },
-      { label: "Flow steps", value: String(song.steps) },
-      { label: "Seed", value: String(song.seed) },
+      { label: "Flow steps", value: song.steps > 0 ? String(song.steps) : t("music.songs.seedUnknown") },
+      { label: "Seed", value: song.seed >= 0 ? String(song.seed) : t("music.songs.seedUnknown") },
       { label: "Mode", value: song.score },
     ];
     if (song.guidance !== null) items.push({ label: "Guidance", value: String(song.guidance) });

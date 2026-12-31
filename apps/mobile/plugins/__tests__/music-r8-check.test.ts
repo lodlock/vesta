@@ -32,6 +32,9 @@ const PART_A_CLASSES = [
   "com/postcog/yue2/core/engine/SongFix.class",
   "com/postcog/yue2/core/engine/EndingPlan.class",
   "com/postcog/yue2/core/engine/SectionCheck.class",
+  "com/postcog/yue2/core/preflight/ScoreSourceStatus.class",
+  "com/postcog/yue2/core/abc/AbcInputNormalizer.class",
+  "com/postcog/yue2/core/Samples.class",
 ];
 
 describe("Music R8 keep rules check (Brief 079 Part A)", () => {
@@ -85,6 +88,12 @@ describe("Music R8 keep rules check (Brief 079 Part A)", () => {
       "removeQueued",
       "holdQueue",
       "checkQueue",
+      "ScoreSourceStatus",
+      "AbcInputNormalizer",
+      "Samples",
+      "timingSummary",
+      "heatNow",
+      "speedTest",
     ]) {
       expect(kt).toContain(symbol);
     }

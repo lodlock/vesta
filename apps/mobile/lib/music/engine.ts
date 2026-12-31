@@ -115,7 +115,43 @@ export interface MusicJobResult {
   fadedSeconds?: number;
   /** True when the model wrote its own score instead of using a supplied ABC score. */
   scoreGenerated?: boolean;
+  /** Human-readable timing breakdown from YuE2 EngineResult.timingSummary. */
+  timingSummary?: string;
   faults: MusicFault[];
+}
+
+export interface MusicHeatInfo {
+  thermalStatus: number;
+  thermalLabel: string;
+  batteryC: number | null;
+  charging: boolean;
+  cool: boolean;
+}
+
+export type MusicScoreSourceKind = "SUPPLIED" | "INVALID_SUPPLIED" | "MODEL_GENERATED" | "NONE";
+
+export interface MusicScoreSourceResult {
+  kind: MusicScoreSourceKind;
+  label: string;
+  detail: string;
+  abcInLyricsDetected: boolean;
+  normalizedNote: string | null;
+}
+
+export interface MusicSongRecordMetaResult {
+  ok: boolean;
+  modelId?: string | null;
+  seed?: number | null;
+  steps?: number | null;
+  score?: string | null;
+  guidance?: number | null;
+  styleBytes?: number;
+  lyricsBytes?: number;
+  abcBytes?: number;
+  endedItself?: boolean | null;
+  restedSeconds?: number;
+  scoreGenerated?: boolean;
+  speedTest?: boolean;
 }
 
 export interface MusicScoreDurationResult {
@@ -126,6 +162,7 @@ export interface MusicScoreDurationResult {
   bpm: number | null;
   clampedToLimit: boolean;
   scoreSha256: string | null;
+  normalizedNote?: string | null;
   errorMessage: string | null;
   infoMessage: string;
 }
@@ -387,6 +424,18 @@ export interface MusicEngine {
   holdQueue?(hold: boolean): Promise<void>;
   checkQueue?(nowId?: string | null): Promise<MusicCheckQueueResult | void>;
   getQueueState?(): Promise<MusicQueueState>;
+  speedTest?(
+    jobId: string,
+    backboneId: string,
+    device: string,
+    power: string,
+    npuSessions: string,
+    cpuThreads: number,
+  ): Promise<MusicStartResult>;
+  getHeatNow?(): Promise<MusicHeatInfo>;
+  describeScoreSource?(score: string, abc: string | null, lyrics: string): Promise<MusicScoreSourceResult>;
+  getSongRecordMeta?(libraryId: string): Promise<MusicSongRecordMetaResult>;
+  setRestingDim?(dim: boolean): Promise<void>;
   readonly models: MusicModelsApi;
   subscribe?(listener: (state: MusicEngineState) => void): () => void;
   subscribeModels?(listener: (snapshot: MusicModelsSnapshot) => void): () => void;

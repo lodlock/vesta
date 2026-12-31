@@ -21,6 +21,7 @@ import type {
   MusicEngineState,
   MusicEnqueueResult,
   MusicFixAvailability,
+  MusicHeatInfo,
   MusicJobResult,
   MusicMelodyMidiResult,
   MusicMemoryEstimateResult,
@@ -36,6 +37,8 @@ import type {
   MusicRetagResult,
   MusicScoreCompareResult,
   MusicScoreDurationResult,
+  MusicScoreSourceResult,
+  MusicSongRecordMetaResult,
   MusicSongTags,
   MusicSongTagsResult,
   MusicStartResult,
@@ -887,6 +890,117 @@ export class FakeMusicEngine implements MusicEngine {
       cool: this.queueCool,
     };
   }
+
+  async speedTest(
+    jobId: string,
+    backboneId: string,
+    device: string,
+    power: string,
+    npuSessions: string,
+    cpuThreads: number,
+  ): Promise<MusicStartResult> {
+    const req: MusicJobRequest = {
+      jobId,
+      model: (MUSIC_BACKBONE_IDS.includes(backboneId as MusicBackboneId) ? backboneId : "yue2-3b-q5_k_m") as MusicBackboneId,
+      score: "full",
+      adherenceMode: "creative",
+      seconds: 5,
+      seed: 0,
+      lmSeed: null,
+      steps: 8,
+      guidance: null,
+      abcSampling: null,
+      semanticSampling: null,
+      format: "mp3",
+      device: device as MusicJobRequest["device"],
+      power: power as MusicJobRequest["power"],
+      npuSessions: npuSessions as MusicJobRequest["npuSessions"],
+      cpuThreads,
+      heat: "full",
+      endWithScore: false,
+      faults: "ask",
+      style: "speed test",
+      lyrics: "[Verse]\ntest",
+      abc: null,
+    };
+    return this.start(req);
+  }
+
+  async getHeatNow(): Promise<MusicHeatInfo> {
+    return {
+      thermalStatus: this.queueCool ? 0 : 2,
+      thermalLabel: this.queueCool ? "no heat" : "moderate",
+      batteryC: this.queueCool ? 29.5 : 37.5,
+      charging: false,
+      cool: this.queueCool,
+    };
+  }
+
+  async describeScoreSource(
+    score: string,
+    abc: string | null,
+    lyrics: string,
+  ): Promise<MusicScoreSourceResult> {
+    const abcRaw = abc?.trim() ?? "";
+    const abcInLyricsDetected = looksLikeAbcText(lyrics);
+    if (abcRaw.length > 0) {
+      if (score === "off") {
+        return {
+          kind: "INVALID_SUPPLIED",
+          label: "Score source: invalid (ABC supplied with score off)",
+          detail: "Switch score mode to full or melody, or clear the score.",
+          abcInLyricsDetected,
+          normalizedNote: null,
+        };
+      }
+      const hadCrlf = abcRaw.includes("\r");
+      const normalized = abcRaw.replace(/\r\n?/g, "\n");
+      const parsed = parseSimpleNativeAbc(normalized);
+      if (!parsed) {
+        return {
+          kind: "INVALID_SUPPLIED",
+          label: "Score source: invalid supplied ABC",
+          detail: "Not valid native YuE2 ABC.",
+          abcInLyricsDetected,
+          normalizedNote: hadCrlf ? "normalized line endings" : null,
+        };
+      }
+      const normNote = hadCrlf ? "normalized line endings" : null;
+      return {
+        kind: "SUPPLIED",
+        label: "Score source: supplied native score (bypasses score generation)",
+        detail: `${parsed.measureCount} bars, ${parsed.nominalSeconds.toFixed(1)} s, ${parsed.bpm} BPM${normNote ? ` · normalized: ${normNote}` : ""}`,
+        abcInLyricsDetected,
+        normalizedNote: normNote,
+      };
+    }
+    if (score === "off") {
+      return {
+        kind: "NONE",
+        label: "Score source: no score (straight to audio)",
+        detail: abcInLyricsDetected
+          ? "ABC detected in Lyrics will be read as lyrics text only."
+          : "No ABC supplied and score writing is off.",
+        abcInLyricsDetected,
+        normalizedNote: null,
+      };
+    }
+    return {
+      kind: "MODEL_GENERATED",
+      label: `Score source: model-generated (${score} mode — no ABC supplied)`,
+      detail: abcInLyricsDetected
+        ? "ABC notation is in Lyrics, not the score field: YuE2 will write its own score."
+        : "YuE2 will write its own score before generating audio.",
+      abcInLyricsDetected,
+      normalizedNote: null,
+    };
+  }
+
+  async getSongRecordMeta(_libraryId: string): Promise<MusicSongRecordMetaResult> {
+    return { ok: false };
+  }
+
+  async setRestingDim(_dim: boolean): Promise<void> {}
 
   private scheduleAutoRun(request: MusicJobRequest): void {
     const steps: MusicProgress[] = [

@@ -247,4 +247,24 @@ class MusicBridgeCoreTest {
         assertFalse(gate.isOpen)
         assertEquals(MusicBridgeCore.OneShotAdmission.DEFAULT_ADMIT_REASON, gate.admit())
     }
+
+    @Test fun `Part F thermal labels and pre-start heat warnings match YuE2`() {
+        assertEquals("no heat", MusicBridgeCore.thermalStatusLabel(0))
+        assertEquals("light", MusicBridgeCore.thermalStatusLabel(1))
+        assertEquals("moderate", MusicBridgeCore.thermalStatusLabel(2))
+        assertEquals("severe", MusicBridgeCore.thermalStatusLabel(3))
+        assertEquals("status 9", MusicBridgeCore.thermalStatusLabel(9))
+
+        assertFalse(MusicBridgeCore.shouldWarnHotStart(0))
+        assertFalse(MusicBridgeCore.shouldWarnHotStart(1))
+        assertTrue(MusicBridgeCore.shouldWarnHotStart(2))
+        assertTrue(MusicBridgeCore.shouldWarnHotStart(3))
+
+        assertTrue(MusicBridgeCore.shouldWarnChargingLongBurst("npu", "burst", 90.0, true))
+        assertTrue(MusicBridgeCore.shouldWarnChargingLongBurst("auto", "burst", 120.0, true))
+        assertFalse(MusicBridgeCore.shouldWarnChargingLongBurst("cpu", "burst", 180.0, true))
+        assertFalse(MusicBridgeCore.shouldWarnChargingLongBurst("npu", "sustained_high_performance", 180.0, true))
+        assertFalse(MusicBridgeCore.shouldWarnChargingLongBurst("npu", "burst", 60.0, true))
+        assertFalse(MusicBridgeCore.shouldWarnChargingLongBurst("npu", "burst", 180.0, false))
+    }
 }

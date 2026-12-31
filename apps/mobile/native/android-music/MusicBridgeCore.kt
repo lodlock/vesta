@@ -170,6 +170,27 @@ internal object MusicBridgeCore {
         chatBusy: Boolean,
     ): Boolean = hasQueued && !running && !chatBusy && (forceStart || (!held && isCool))
 
+    /** Android PowerManager thermal status labels matching YuE2 Lab. */
+    private val THERMAL_LABELS = listOf(
+        "no heat",
+        "light",
+        "moderate",
+        "severe",
+        "critical",
+        "emergency",
+        "shutdown",
+    )
+
+    fun thermalStatusLabel(status: Int): String =
+        THERMAL_LABELS.getOrElse(status) { "status $status" }
+
+    /** True when the phone is hot enough (moderate+) to warn before starting a song. */
+    fun shouldWarnHotStart(thermalStatus: Int): Boolean = thermalStatus >= 2
+
+    /** True when a long (>= 90 s) NPU Burst song is started while charging. */
+    fun shouldWarnChargingLongBurst(device: String, power: String, seconds: Double, charging: Boolean): Boolean =
+        device != "cpu" && power == "burst" && seconds >= 90.0 && charging
+
     /** True only when the next queued song can start immediately without restoring chat in between. */
     fun shouldKeepChatSuspendedAfterSong(
         hasMoreQueued: Boolean,
