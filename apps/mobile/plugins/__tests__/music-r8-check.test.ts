@@ -2,8 +2,8 @@
 // verifies that every YuE2 class/function used by LodnarbMusicModule is directly referenced
 // from the kept bridge class (no reflection) and present in the pinned yue2.aar when available.
 
-import { execFileSync } from "child_process";
 import fs from "fs";
+import JSZip from "jszip";
 import path from "path";
 
 const MOBILE_ROOT = path.resolve(__dirname, "../..");
@@ -65,23 +65,12 @@ describe("Music R8 keep rules check (Brief 079 Part A)", () => {
     }
   });
 
-  it("finds every Part A class in the pinned yue2.aar when present locally", () => {
+  it("finds every Part A class in the pinned yue2.aar when present locally", async () => {
     const aar = AAR_CANDIDATES.find((p) => fs.existsSync(p));
     if (!aar) return;
-    const out = execFileSync(
-      "python3",
-      [
-        "-c",
-        `import zipfile, io, sys
-with zipfile.ZipFile(sys.argv[1]) as z:
-    with zipfile.ZipFile(io.BytesIO(z.read("classes.jar"))) as j:
-        for name in j.namelist():
-            print(name)`,
-        aar,
-      ],
-      { encoding: "utf8", maxBuffer: 10 * 1024 * 1024 },
-    );
-    const entries = new Set(out.split(/\r?\n/).filter(Boolean));
+    const outer = await JSZip.loadAsync(fs.readFileSync(aar));
+    const jar = await JSZip.loadAsync(await outer.file("classes.jar")!.async("nodebuffer"));
+    const entries = new Set(Object.keys(jar.files));
     for (const cls of PART_A_CLASSES) {
       expect(entries.has(cls)).toBe(true);
     }
