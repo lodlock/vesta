@@ -348,6 +348,13 @@ export const MUSIC_UI_TEMPLATE: PostCogUiDefinition = {
         labelKey: `music.field.heat.${v}`,
       })),
     },
+    dimWhileResting: {
+      type: "boolean",
+      required: false,
+      default: DEFAULT_MUSIC_SETTINGS.dimWhileResting,
+      labelKey: "music.field.dimWhileResting",
+      label: t("music.field.dimWhileResting"),
+    },
     endWithScore: {
       type: "boolean",
       required: false,
@@ -574,16 +581,6 @@ export const MUSIC_UI_TEMPLATE: PostCogUiDefinition = {
               },
             },
             {
-              id: "music.compose.scoreSlowNotice",
-              type: "text",
-              visibility: { kind: "truthy", stateKey: "scoreWritesOwn" },
-              styleRefs: { tone: "warning" },
-              props: {
-                text: t("music.compose.scoreSlowNotice"),
-                textKey: "music.compose.scoreSlowNotice",
-              },
-            },
-            {
               id: "music.field.adherenceMode",
               type: "select",
               field: { stateKey: "adherenceMode" },
@@ -608,6 +605,15 @@ export const MUSIC_UI_TEMPLATE: PostCogUiDefinition = {
               props: {
                 label: t("music.field.heat"),
                 labelKey: "music.field.heat",
+              },
+            },
+            {
+              id: "music.field.dimWhileResting",
+              type: "toggle",
+              field: { stateKey: "dimWhileResting" },
+              props: {
+                label: t("music.field.dimWhileResting"),
+                labelKey: "music.field.dimWhileResting",
               },
             },
             {
@@ -948,6 +954,15 @@ export const MUSIC_UI_TEMPLATE: PostCogUiDefinition = {
               },
             },
             {
+              id: "music.compose.semSamplingPresetNote",
+              type: "text",
+              visibility: { kind: "truthy", stateKey: "semSamplingPresetNoteText" },
+              styleRefs: { tone: "secondary" },
+              props: {
+                textBinding: "semSamplingPresetNoteText",
+              },
+            },
+            {
               id: "music.compose.semSamplingRow1",
               type: "hstack",
               styleRefs: { gap: "sm" },
@@ -961,7 +976,7 @@ export const MUSIC_UI_TEMPLATE: PostCogUiDefinition = {
                     label: t("music.field.samplingTemp"),
                     labelKey: "music.field.samplingTemp",
                     placeholder: String(MUSIC_SAMPLING_DEFAULTS.semanticCreative.temperature),
-                    helperText: t("music.field.samplingTempHelper", { def: MUSIC_SAMPLING_DEFAULTS.semanticCreative.temperature }),
+                    helperText: t("music.field.samplingPresetHelper"),
                   },
                 },
                 {
@@ -972,7 +987,7 @@ export const MUSIC_UI_TEMPLATE: PostCogUiDefinition = {
                     label: t("music.field.samplingTopP"),
                     labelKey: "music.field.samplingTopP",
                     placeholder: String(MUSIC_SAMPLING_DEFAULTS.semanticCreative.topP),
-                    helperText: t("music.field.samplingTopPHelper", { def: MUSIC_SAMPLING_DEFAULTS.semanticCreative.topP }),
+                    helperText: t("music.field.samplingPresetHelper"),
                   },
                 },
               ],
@@ -991,7 +1006,7 @@ export const MUSIC_UI_TEMPLATE: PostCogUiDefinition = {
                     label: t("music.field.samplingTopK"),
                     labelKey: "music.field.samplingTopK",
                     placeholder: String(MUSIC_SAMPLING_DEFAULTS.semanticCreative.topK),
-                    helperText: t("music.field.samplingTopKHelper", { def: MUSIC_SAMPLING_DEFAULTS.semanticCreative.topK }),
+                    helperText: t("music.field.samplingPresetHelper"),
                   },
                 },
                 {
@@ -1002,7 +1017,7 @@ export const MUSIC_UI_TEMPLATE: PostCogUiDefinition = {
                     label: t("music.field.samplingRepPenalty"),
                     labelKey: "music.field.samplingRepPenalty",
                     placeholder: String(MUSIC_SAMPLING_DEFAULTS.semanticCreative.repetitionPenalty),
-                    helperText: t("music.field.samplingRepPenaltyHelper", { def: MUSIC_SAMPLING_DEFAULTS.semanticCreative.repetitionPenalty }),
+                    helperText: t("music.field.samplingPresetHelper"),
                   },
                 },
                 {
@@ -1013,7 +1028,7 @@ export const MUSIC_UI_TEMPLATE: PostCogUiDefinition = {
                     label: t("music.field.samplingPenaltyWindow"),
                     labelKey: "music.field.samplingPenaltyWindow",
                     placeholder: String(MUSIC_SAMPLING_DEFAULTS.semanticCreative.penaltyWindow),
-                    helperText: t("music.field.samplingPenaltyWindowHelper", { def: MUSIC_SAMPLING_DEFAULTS.semanticCreative.penaltyWindow }),
+                    helperText: t("music.field.samplingPresetHelper"),
                   },
                 },
               ],

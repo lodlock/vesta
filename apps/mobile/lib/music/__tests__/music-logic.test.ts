@@ -62,6 +62,7 @@ describe("music settings and validation", () => {
       endWithScore: true,
       faults: "ask",
       keepSongTexts: true,
+      dimWhileResting: true,
     });
   });
 

@@ -205,7 +205,7 @@ describe("Brief 079 Part A: Music Create settings & YuE2 parity", () => {
       temperature: 0.55,
     });
     expect(req.semanticSampling).toEqual({
-      ...samplingDefaults?.semanticCreative,
+      ...samplingDefaults?.semanticFidelity,
       temperature: 0.85,
       topK: 40,
     });
@@ -352,37 +352,16 @@ describe("Brief 079 Part A: Music Create settings & YuE2 parity", () => {
     expect(serializedEvents).not.toContain("not valid native abc");
   });
 
-  it("A7: shows the slow score notice only when score is full or melody and ABC is empty", async () => {
-    expect((EN as Record<string, string>)["music.compose.scoreSlowNotice"]).toBe(
-      "Writing the score is slow at the moment. Off is much quicker.",
-    );
+  it("A7: removes outdated slow-score notice and keeps advanced sampling collapsed by default", async () => {
+    expect((EN as Record<string, string>)["music.compose.scoreSlowNotice"]).toBeUndefined();
+    expect(findNode(MUSIC_UI_TEMPLATE, "music.compose.scoreSlowNotice")).toBeNull();
 
     let tree!: ReactTestRenderer;
     await act(async () => {
       tree = renderer.create(<MusicScreen />);
       await Promise.resolve();
     });
-    expect(collectText(tree)).toContain("Writing the score is slow at the moment. Off is much quicker.");
-
-    await act(async () => {
-      useMusicAddonStore.getState().updateField("score", "melody");
-    });
-    expect(collectText(tree)).toContain("Writing the score is slow at the moment. Off is much quicker.");
-
-    await act(async () => {
-      useMusicAddonStore.getState().updateField("abc", VALID_ABC);
-    });
     expect(collectText(tree)).not.toContain("Writing the score is slow at the moment. Off is much quicker.");
-
-    await act(async () => {
-      useMusicAddonStore.getState().updateField("abc", "");
-      useMusicAddonStore.getState().updateField("score", "off");
-    });
-    expect(collectText(tree)).not.toContain("Writing the score is slow at the moment. Off is much quicker.");
-
-    const noticeNode = findNode(MUSIC_UI_TEMPLATE, "music.compose.scoreSlowNotice");
-    expect(noticeNode).not.toBeNull();
-    expect(noticeNode?.visibility).toEqual({ kind: "truthy", stateKey: "scoreWritesOwn" });
 
     const samplingPanel = findNode(MUSIC_UI_TEMPLATE, "music.compose.samplingPanel");
     expect(samplingPanel).not.toBeNull();
@@ -474,7 +453,7 @@ describe("Brief 079 Part A: Music Create settings & YuE2 parity", () => {
       temperature: 0.65,
     });
     expect(sent.semanticSampling).toEqual({
-      ...MusicTypes.MUSIC_SAMPLING_DEFAULTS.semanticCreative,
+      ...MusicTypes.MUSIC_SAMPLING_DEFAULTS.semanticFidelity,
       temperature: 0.45,
     });
 

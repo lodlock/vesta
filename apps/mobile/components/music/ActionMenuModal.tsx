@@ -66,8 +66,9 @@ export function ActionMenuModal(props: {
   closeLabel: string;
   colors: ActionMenuColors;
   testID?: string;
+  onTouch?: () => void;
 }) {
-  const { visible, title, items, onClose, closeLabel, colors, testID } = props;
+  const { visible, title, items, onClose, closeLabel, colors, testID, onTouch } = props;
   if (!visible) return null;
 
   return (
@@ -75,6 +76,7 @@ export function ActionMenuModal(props: {
       <Pressable
         style={[styles.backdrop, { backgroundColor: colors.overlay }]}
         onPress={onClose}
+        onTouchStart={onTouch}
         accessibilityRole="button"
         accessibilityLabel={closeLabel}
       >
@@ -82,6 +84,7 @@ export function ActionMenuModal(props: {
           style={[styles.sheet, { backgroundColor: colors.surface, borderColor: colors.border }]}
           testID={testID ?? "action-menu-modal"}
           onStartShouldSetResponder={() => true}
+          onTouchStart={onTouch}
         >
           <Text style={[styles.title, { color: colors.textPrimary }]} numberOfLines={2}>
             {title}

@@ -448,10 +448,12 @@ describe("Brief 079 Part F and D2 follow-ups", () => {
     await useMusicAddonStore.getState().hydrate();
 
     const store = useMusicAddonStore.getState() as unknown as {
+      setMusicPageFocused: (focused: boolean, nowMs?: number) => Promise<void>;
       updateRestingDim: (resting: boolean, nowMs?: number) => Promise<void>;
       noteScreenTouch: (nowMs?: number) => Promise<void>;
     };
     expect(typeof store.updateRestingDim).toBe("function");
+    await store.setMusicPageFocused(true, 1_000);
     await store.noteScreenTouch(1_000);
     await store.updateRestingDim(true, 10_000); // only 9 s since touch -> stay lit
     expect(setRestingDim).not.toHaveBeenCalledWith(true);

@@ -4,6 +4,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Alert,
+  AppState,
   Modal,
   Pressable,
   ScrollView,
@@ -12,7 +13,7 @@ import {
   TextInput,
   View,
 } from "react-native";
-import { useRouter } from "expo-router";
+import { useFocusEffect, useRouter } from "expo-router";
 import { createDefaultComponentRegistry } from "@postcog/components-react-native";
 import {
   createDispatchGuard,
@@ -41,7 +42,7 @@ import {
 } from "../lib/music/template";
 import type { MusicAbcConvertResult, MusicSongTags } from "../lib/music/engine";
 import { LODNARB_PTE_THEME } from "../lib/music/theme";
-import type { MusicModelId, MusicSongRecord } from "../lib/music/types";
+import { semanticSamplingPresetForMode, type MusicModelId, type MusicSongRecord } from "../lib/music/types";
 import { t } from "../lib/strings";
 import { colors, radii, spacing, typography } from "../lib/theme";
 
@@ -165,6 +166,24 @@ export default function MusicScreen() {
       void useMusicAddonStore.getState().updateRestingDim(false);
     };
   }, [loaded, hydrate]);
+
+  useFocusEffect(
+    useCallback(() => {
+      void useMusicAddonStore.getState().setMusicPageFocused(true);
+      return () => {
+        void useMusicAddonStore.getState().setMusicPageFocused(false);
+      };
+    }, []),
+  );
+
+  useEffect(() => {
+    void useMusicAddonStore.getState().setAppForeground(AppState.currentState === "active");
+    if (typeof AppState?.addEventListener !== "function") return;
+    const sub = AppState.addEventListener("change", (next) => {
+      void useMusicAddonStore.getState().setAppForeground(next === "active");
+    });
+    return () => sub.remove();
+  }, []);
 
   const onRequestRename = useCallback((song: MusicSongRecord) => {
     setRenameTarget(song);
@@ -645,6 +664,7 @@ export default function MusicScreen() {
       npuSessions: settings.npuSessions,
       cpuThreads: settings.cpuThreads,
       heat: settings.heat,
+      dimWhileResting: settings.dimWhileResting,
       endWithScore: settings.endWithScore,
       faults: settings.faults,
       keepSongTexts: settings.keepSongTexts,
@@ -657,8 +677,14 @@ export default function MusicScreen() {
     [isRunning, engineAvailable, models, settings.model],
   );
 
-  const scoreWritesOwn =
-    (settings.score === "full" || settings.score === "melody") && draft.abc.trim().length === 0;
+  const activeSemPreset = semanticSamplingPresetForMode(settings.adherenceMode);
+  const semSamplingPresetNoteText = t("music.compose.semSamplingPresetNote", {
+    temp: activeSemPreset.temperature,
+    topP: activeSemPreset.topP,
+    topK: activeSemPreset.topK,
+    rep: activeSemPreset.repetitionPenalty,
+    win: activeSemPreset.penaltyWindow,
+  });
   const adherenceNoteText =
     settings.adherenceMode === "score_fidelity"
       ? t("music.field.adherenceNote.scoreFidelity")
@@ -671,8 +697,8 @@ export default function MusicScreen() {
       statusText,
       statusTone,
       progressText,
-      scoreWritesOwn,
       adherenceNoteText,
+      semSamplingPresetNoteText,
       durationStatusText,
       memoryEstimateText,
       preflightText,
@@ -696,8 +722,8 @@ export default function MusicScreen() {
       statusText,
       statusTone,
       progressText,
-      scoreWritesOwn,
       adherenceNoteText,
+      semSamplingPresetNoteText,
       durationStatusText,
       memoryEstimateText,
       preflightText,
@@ -814,7 +840,12 @@ export default function MusicScreen() {
         animationType="fade"
         onRequestClose={() => setRenameTarget(null)}
       >
-        <View style={styles.modalBackdrop}>
+        <View
+          style={styles.modalBackdrop}
+          onTouchStart={() => {
+            void useMusicAddonStore.getState().noteScreenTouch();
+          }}
+        >
           <View style={styles.modalCard}>
             <Text style={styles.modalTitle}>{t("music.songs.renameTitle")}</Text>
             <TextInput
@@ -856,7 +887,12 @@ export default function MusicScreen() {
         animationType="fade"
         onRequestClose={() => setTextModal(null)}
       >
-        <View style={styles.modalBackdrop}>
+        <View
+          style={styles.modalBackdrop}
+          onTouchStart={() => {
+            void useMusicAddonStore.getState().noteScreenTouch();
+          }}
+        >
           <View style={[styles.modalCard, styles.tallModalCard]}>
             <Text style={styles.modalTitle}>{textModal?.title ?? ""}</Text>
             {textModal?.copyable ? (
@@ -988,7 +1024,12 @@ export default function MusicScreen() {
           setTagsDraft(null);
         }}
       >
-        <View style={styles.modalBackdrop}>
+        <View
+          style={styles.modalBackdrop}
+          onTouchStart={() => {
+            void useMusicAddonStore.getState().noteScreenTouch();
+          }}
+        >
           <View style={[styles.modalCard, styles.tallModalCard]}>
             <Text style={styles.modalTitle}>{t("music.songs.tagsTitle")}</Text>
             <Text style={styles.modalNoteText}>{t("music.songs.tagsNote")}</Text>
@@ -1100,7 +1141,12 @@ export default function MusicScreen() {
         animationType="fade"
         onRequestClose={() => setConverterOpen(false)}
       >
-        <View style={styles.modalBackdrop}>
+        <View
+          style={styles.modalBackdrop}
+          onTouchStart={() => {
+            void useMusicAddonStore.getState().noteScreenTouch();
+          }}
+        >
           <View style={[styles.modalCard, styles.tallModalCard]}>
             <Text style={styles.modalTitle}>{t("music.converter.title")}</Text>
             <Text style={styles.modalNoteText}>{t("music.converter.intro")}</Text>

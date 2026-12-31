@@ -191,6 +191,7 @@ export interface MusicSettings {
   npuSessions: MusicNpuSessions;
   cpuThreads: number;
   heat: MusicHeatMode;
+  dimWhileResting: boolean;
   endWithScore: boolean;
   faults: MusicFaultMode;
   /** Keep style, lyrics, and ABC on-device only (excluded from backup/logs/reports). */
@@ -241,6 +242,7 @@ export const DEFAULT_MUSIC_SETTINGS: Readonly<MusicSettings> = {
   npuSessions: "auto",
   cpuThreads: 8,
   heat: "ease",
+  dimWhileResting: true,
   endWithScore: true,
   faults: "ask",
   keepSongTexts: true,
@@ -273,6 +275,7 @@ export interface MusicJobRequest
     MusicSettings,
     | "seed"
     | "keepSongTexts"
+    | "dimWhileResting"
     | "abcTemp"
     | "abcTopP"
     | "abcTopK"
@@ -353,7 +356,7 @@ function parseFiniteNumber(raw: unknown): number | null {
 }
 
 export function validateMusicInput(
-  settings: Omit<MusicSettings, "keepSongTexts">,
+  settings: Omit<MusicSettings, "keepSongTexts" | "dimWhileResting">,
   draft: MusicDraft,
 ): MusicValidationError[] {
   const errors: MusicValidationError[] = [];
@@ -567,6 +570,10 @@ export function parseMusicSettings(raw: unknown): MusicSettings {
         ? cpuThreads
         : DEFAULT_MUSIC_SETTINGS.cpuThreads,
     heat: isOneOf(src.heat, MUSIC_HEAT_MODES) ? src.heat : DEFAULT_MUSIC_SETTINGS.heat,
+    dimWhileResting:
+      typeof src.dimWhileResting === "boolean"
+        ? src.dimWhileResting
+        : DEFAULT_MUSIC_SETTINGS.dimWhileResting,
     endWithScore: typeof src.endWithScore === "boolean" ? src.endWithScore : DEFAULT_MUSIC_SETTINGS.endWithScore,
     faults: isOneOf(src.faults, MUSIC_FAULT_MODES) ? src.faults : DEFAULT_MUSIC_SETTINGS.faults,
     keepSongTexts: typeof src.keepSongTexts === "boolean" ? src.keepSongTexts : DEFAULT_MUSIC_SETTINGS.keepSongTexts,
@@ -615,6 +622,15 @@ export function resolveSamplingOverride(
   };
 }
 
+/** Returns the base semantic sampling defaults for the selected score adherence preset. */
+export function semanticSamplingPresetForMode(
+  mode: MusicAdherenceMode,
+): Readonly<MusicResolvedSampling> {
+  if (mode === "score_fidelity") return MUSIC_SAMPLING_DEFAULTS.semanticFidelity;
+  if (mode === "guided") return MUSIC_SAMPLING_DEFAULTS.semanticGuided;
+  return MUSIC_SAMPLING_DEFAULTS.semanticCreative;
+}
+
 export function buildMusicJobRequest(
   jobId: string,
   settings: MusicSettings,
@@ -625,6 +641,7 @@ export function buildMusicJobRequest(
   const {
     seed,
     keepSongTexts: _keepSongTexts,
+    dimWhileResting: _dimWhileResting,
     abcTemp,
     abcTopP,
     abcTopK,
@@ -654,6 +671,7 @@ export function buildMusicJobRequest(
     },
     MUSIC_SAMPLING_DEFAULTS.abc,
   );
+  const presetSemantic = semanticSamplingPresetForMode(settings.adherenceMode);
   const customSemantic = resolveSamplingOverride(
     {
       temperature: semTemp,
@@ -662,15 +680,11 @@ export function buildMusicJobRequest(
       repetitionPenalty: semRepPenalty,
       penaltyWindow: semPenaltyWindow,
     },
-    MUSIC_SAMPLING_DEFAULTS.semanticCreative,
+    presetSemantic,
   );
   const semanticSampling =
     customSemantic ??
-    (settings.adherenceMode === "score_fidelity"
-      ? { ...MUSIC_SAMPLING_DEFAULTS.semanticFidelity }
-      : settings.adherenceMode === "guided"
-        ? { ...MUSIC_SAMPLING_DEFAULTS.semanticGuided }
-        : null);
+    (settings.adherenceMode === "creative" ? null : { ...presetSemantic });
   return {
     jobId,
     ...rest,

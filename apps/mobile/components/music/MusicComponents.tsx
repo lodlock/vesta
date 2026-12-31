@@ -787,6 +787,9 @@ export function createMusicSongsComponent(
           onClose={() => setMenuSongId(null)}
           closeLabel={t("music.songs.close")}
           testID="music-song-action-menu"
+          onTouch={() => {
+            void useMusicAddonStore.getState().noteScreenTouch();
+          }}
           colors={{
             surface: c.surface,
             surfaceMuted: c.surfaceMuted,
@@ -805,6 +808,9 @@ export function createMusicSongsComponent(
           onClose={() => setMenuQueueId(null)}
           closeLabel={t("music.songs.close")}
           testID="music-queue-action-menu"
+          onTouch={() => {
+            void useMusicAddonStore.getState().noteScreenTouch();
+          }}
           colors={{
             surface: c.surface,
             surfaceMuted: c.surfaceMuted,

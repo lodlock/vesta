@@ -530,6 +530,17 @@ function formatHeatNowText(info: MusicHeatInfo): string {
   });
 }
 
+function formatRestoreStatus(
+  base: string,
+  err: string | null,
+  kind?: import("./chat-suspender").ChatRestoreErrorKind | null,
+): string {
+  if (!err) return base;
+  if (kind === "no_room") return t("music.status.restoreNoRoom", { status: base });
+  if (kind === "restore_refused") return t("music.status.restoreRefused", { status: base });
+  return t("music.status.restoreWarning", { status: base, reason: err });
+}
+
 function formatCompletionSummary(params: {
   deviceUsed: "npu" | "cpu";
   truncated?: boolean;
@@ -646,6 +657,8 @@ let admitChain: Promise<unknown> = Promise.resolve();
 const pendingQueuedMeta = new Map<string, MusicQueuedItem>();
 let screenDimmed = false;
 let lastScreenTouchAt = 0;
+let musicPageFocused = false;
+let appForeground = true;
 
 /** Test helper: simulates losing in-memory queued metadata across an app restart. */
 export function clearPendingQueuedMetaForTests(): void {
@@ -882,6 +895,8 @@ export interface MusicStoreState {
   applyConvertedAbc: (abc: string, suggestedCot?: string | null) => Promise<void>;
   updateRestingDim: (resting: boolean, nowMs?: number) => Promise<void>;
   noteScreenTouch: (nowMs?: number) => Promise<void>;
+  setMusicPageFocused: (focused: boolean, nowMs?: number) => Promise<void>;
+  setAppForeground: (foreground: boolean, nowMs?: number) => Promise<void>;
   restoreDefaults: () => Promise<void>;
   generate: () => Promise<MusicRunOutcome>;
   pause: () => Promise<void>;
@@ -1104,6 +1119,8 @@ export function resetMusicDependenciesForTests(): void {
   pendingQueuedMeta.clear();
   screenDimmed = false;
   lastScreenTouchAt = 0;
+  musicPageFocused = false;
+  appForeground = true;
   resetMusicRecoveryForTests();
   useMusicAddonStore.setState({
     loaded: false,
@@ -1152,10 +1169,12 @@ async function runTranscription(
 ): Promise<string | null> {
   const { config, engineAvailable, models } = get();
   if (!engineAvailable || !deps.engine.transcribe) {
+    void get().updateRestingDim(false);
     set({ statusText: t("music.addons.engineMissing"), statusTone: "warning" });
     return null;
   }
   if (!areTranscriberModelsInstalled(models.models)) {
+    void get().updateRestingDim(false);
     set({ statusText: t("music.status.transcribeMissingModels"), statusTone: "warning" });
     return null;
   }
@@ -1171,24 +1190,87 @@ async function runTranscription(
     (jobId) => deps.engine.transcribe!(uri, jobId, config.settings.cpuThreads),
     { skipSaveRecord: true },
   );
-  if (outcome.kind === "completed" && outcome.transcriptionScore) {
+  void get().updateRestingDim(false);
+  if (outcome.kind === "completed") {
+    if (outcome.transcriptionScore) {
+      const base = t("music.status.transcribeDone");
+      set({
+        isRunning: false,
+        isPausable: false,
+        progressText: "",
+        lastTranscribedScore: outcome.transcriptionScore,
+        statusTone: outcome.restoreError ? "warning" : "success",
+        statusText: formatRestoreStatus(base, outcome.restoreError, outcome.restoreErrorKind),
+      });
+      return outcome.transcriptionScore;
+    }
+    const base = t("music.status.transcribeNoScore");
     set({
       isRunning: false,
       isPausable: false,
       progressText: "",
-      lastTranscribedScore: outcome.transcriptionScore,
-      statusTone: outcome.restoreError ? "warning" : "success",
-      statusText: t("music.status.transcribeDone"),
+      statusTone: "warning",
+      statusText: formatRestoreStatus(base, outcome.restoreError, outcome.restoreErrorKind),
     });
-    return outcome.transcriptionScore;
+    return null;
   }
-  if (outcome.kind === "failed") {
+  if (outcome.kind === "paused") {
+    const base = t("music.status.paused");
+    set({
+      isRunning: false,
+      isPausable: false,
+      progressText: "",
+      statusTone: outcome.restoreError ? "warning" : "idle",
+      statusText: formatRestoreStatus(base, outcome.restoreError, outcome.restoreErrorKind),
+    });
+    return null;
+  }
+  if (outcome.kind === "cancelled") {
+    const base = t("music.status.cancelled");
+    set({
+      isRunning: false,
+      isPausable: false,
+      progressText: "",
+      statusTone: outcome.restoreError ? "warning" : "idle",
+      statusText: formatRestoreStatus(base, outcome.restoreError, outcome.restoreErrorKind),
+    });
+    return null;
+  }
+  if (outcome.kind === "suspend_cancelled") {
+    set({
+      isRunning: false,
+      isPausable: false,
+      progressText: "",
+      statusTone: "idle",
+      statusText: t("music.status.hashCancelled"),
+    });
+    return null;
+  }
+  if (outcome.kind === "suspend_failed") {
     set({
       isRunning: false,
       isPausable: false,
       progressText: "",
       statusTone: "danger",
-      statusText: formatEngineError(outcome.error),
+      statusText: t("music.status.suspendFailed", { reason: outcome.error }),
+    });
+    return null;
+  }
+  if (outcome.kind === "busy") {
+    set({
+      statusText: t("music.status.busy"),
+      statusTone: "warning",
+    });
+    return null;
+  }
+  if (outcome.kind === "failed") {
+    const base = formatEngineError(outcome.error);
+    set({
+      isRunning: false,
+      isPausable: false,
+      progressText: "",
+      statusTone: "danger",
+      statusText: formatRestoreStatus(base, outcome.restoreError, outcome.restoreErrorKind),
     });
     return null;
   }
@@ -1348,6 +1430,9 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
     await persistConfig(next);
     if (key === "score") {
       void get().refreshScoreSource();
+    }
+    if (key === "dimWhileResting" && !settings.dimWhileResting) {
+      void get().updateRestingDim(false);
     }
   },
 
@@ -1637,15 +1722,54 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
           : Promise.resolve({ ok: false, jobId, error: { code: "engine_failed" as const, detail: t("music.addons.engineMissing") } }),
       { skipSaveRecord: true },
     );
+    void get().updateRestingDim(false);
     if (outcome.kind === "completed") {
       const done = t("music.status.speedTestDone", { device: formatMusicDevice(outcome.deviceUsed) });
       const timing = outcome.timingSummary?.trim();
+      const base = timing ? `${done}\n${timing}` : done;
       set({
         isRunning: false,
         isPausable: false,
         progressText: "",
         statusTone: outcome.restoreError ? "warning" : "success",
-        statusText: timing ? `${done}\n${timing}` : done,
+        statusText: formatRestoreStatus(base, outcome.restoreError, outcome.restoreErrorKind),
+      });
+    } else if (outcome.kind === "paused") {
+      set({
+        isRunning: false,
+        isPausable: false,
+        progressText: "",
+        statusTone: outcome.restoreError ? "warning" : "idle",
+        statusText: formatRestoreStatus(t("music.status.paused"), outcome.restoreError, outcome.restoreErrorKind),
+      });
+    } else if (outcome.kind === "cancelled") {
+      set({
+        isRunning: false,
+        isPausable: false,
+        progressText: "",
+        statusTone: outcome.restoreError ? "warning" : "idle",
+        statusText: formatRestoreStatus(t("music.status.cancelled"), outcome.restoreError, outcome.restoreErrorKind),
+      });
+    } else if (outcome.kind === "suspend_cancelled") {
+      set({
+        isRunning: false,
+        isPausable: false,
+        progressText: "",
+        statusTone: "idle",
+        statusText: t("music.status.hashCancelled"),
+      });
+    } else if (outcome.kind === "suspend_failed") {
+      set({
+        isRunning: false,
+        isPausable: false,
+        progressText: "",
+        statusTone: "danger",
+        statusText: t("music.status.suspendFailed", { reason: outcome.error }),
+      });
+    } else if (outcome.kind === "busy") {
+      set({
+        statusText: t("music.status.busy"),
+        statusTone: "warning",
       });
     } else if (outcome.kind === "failed") {
       set({
@@ -1653,12 +1777,11 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
         isPausable: false,
         progressText: "",
         statusTone: "danger",
-        statusText: formatEngineError(outcome.error),
+        statusText: formatRestoreStatus(formatEngineError(outcome.error), outcome.restoreError, outcome.restoreErrorKind),
       });
     } else {
       set({ isRunning: false, isPausable: false, progressText: "" });
     }
-    void get().updateRestingDim(false);
     return outcome;
   },
 
@@ -1726,7 +1849,23 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
   },
 
   updateRestingDim: async (resting, nowMs = Date.now()) => {
-    const shouldDim = resting && nowMs - lastScreenTouchAt >= RESTING_DIM_DELAY_MS;
+    const allowed =
+      resting &&
+      musicPageFocused &&
+      appForeground &&
+      get().config.settings.dimWhileResting;
+    if (!allowed) {
+      if (screenDimmed) {
+        screenDimmed = false;
+        await deps.engine.setRestingDim?.(false).catch(() => undefined);
+      }
+      return;
+    }
+    if (lastScreenTouchAt === 0) {
+      lastScreenTouchAt = nowMs;
+      return;
+    }
+    const shouldDim = nowMs - lastScreenTouchAt >= RESTING_DIM_DELAY_MS;
     if (shouldDim === screenDimmed) return;
     screenDimmed = shouldDim;
     await deps.engine.setRestingDim?.(shouldDim).catch(() => undefined);
@@ -1734,6 +1873,30 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
 
   noteScreenTouch: async (nowMs = Date.now()) => {
     lastScreenTouchAt = nowMs;
+    if (screenDimmed) {
+      screenDimmed = false;
+      await deps.engine.setRestingDim?.(false).catch(() => undefined);
+    }
+  },
+
+  setMusicPageFocused: async (focused, nowMs = Date.now()) => {
+    musicPageFocused = focused;
+    if (focused) {
+      lastScreenTouchAt = nowMs;
+      return;
+    }
+    if (screenDimmed) {
+      screenDimmed = false;
+      await deps.engine.setRestingDim?.(false).catch(() => undefined);
+    }
+  },
+
+  setAppForeground: async (foreground, nowMs = Date.now()) => {
+    appForeground = foreground;
+    if (foreground) {
+      lastScreenTouchAt = nowMs;
+      return;
+    }
     if (screenDimmed) {
       screenDimmed = false;
       await deps.engine.setRestingDim?.(false).catch(() => undefined);
@@ -1846,6 +2009,7 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
     });
 
     const outcome = await controller.run(effectiveSettings, draft);
+    void get().updateRestingDim(false);
     if (outcome.kind !== "suspend_failed" && outcome.kind !== "suspend_cancelled" && outcome.kind !== "busy" && outcome.kind !== "validation_failed" && outcome.restoreErrorKind === "no_room") {
       allowMusicRecoveryRetry();
     }
@@ -1973,6 +2137,7 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
           : Promise.resolve({ ok: false, jobId, error: { code: "engine_failed" as const, detail: t("music.addons.engineMissing") } }),
       { isResume: true },
     );
+    void get().updateRestingDim(false);
     const unfinishedSongs = (await deps.engine.listUnfinished?.().catch(() => [])) ?? [];
     const formatRestore = (base: string, err: string | null, kind?: import("./chat-suspender").ChatRestoreErrorKind | null): string => {
       if (!err) return base;
@@ -2087,6 +2252,7 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
             )
           : Promise.resolve({ ok: false, jobId, error: { code: "engine_failed" as const, detail: t("music.addons.engineMissing") } }),
     );
+    void get().updateRestingDim(false);
     const formatRestore = (base: string, err: string | null, kind?: import("./chat-suspender").ChatRestoreErrorKind | null): string => {
       if (!err) return base;
       if (kind === "no_room") return t("music.status.restoreNoRoom", { status: base });
