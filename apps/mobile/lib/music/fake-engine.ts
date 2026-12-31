@@ -19,6 +19,7 @@ import type {
   MusicEngine,
   MusicEngineError,
   MusicEngineState,
+  MusicFixAvailability,
   MusicJobResult,
   MusicMelodyMidiResult,
   MusicMemoryEstimateResult,
@@ -36,6 +37,7 @@ import type {
   MusicSongTagsResult,
   MusicStartResult,
   MusicStripChordsResult,
+  MusicUnfinishedSong,
 } from "./engine";
 import { sanitizeMusicMessage } from "./privacy";
 
@@ -97,6 +99,8 @@ export class FakeMusicEngine implements MusicEngine {
   private activeRequest: MusicJobRequest | null = null;
   private results = new Map<string, MusicJobResult>();
   private songTagsById = new Map<string, MusicSongTags>();
+  private fixAvailabilityById = new Map<string, MusicFixAvailability>();
+  private unfinishedMap = new Map<string, MusicUnfinishedSong>();
   private stateListeners = new Set<(state: MusicEngineState) => void>();
   private modelListeners = new Set<(snapshot: MusicModelsSnapshot) => void>();
   private modelStates = new Map<MusicModelId, MusicModelState>();
@@ -192,6 +196,28 @@ export class FakeMusicEngine implements MusicEngine {
     this.emitModels();
   }
 
+  setFixAvailability(libraryId: string, info: MusicFixAvailability): void {
+    this.fixAvailabilityById.set(libraryId, info);
+  }
+
+  addUnfinishedForTest(id: string): void {
+    this.unfinishedMap.set(id, {
+      id,
+      seconds: 60,
+      musicSeconds: 18,
+      musicDone: false,
+      soundSteps: 0,
+      steps: 32,
+      hasCheckpoint: true,
+      modelId: "yue2-3b-q5_k_m",
+      format: "mp3",
+      score: "full",
+      isFix: false,
+      newEnding: false,
+      progressText: "18 s of music written",
+    });
+  }
+
   setProgress(stage: MusicProgress["stage"], done: number | null, total: number | null): void {
     if (this.currentState.status !== "running") return;
     this.updateState({ progress: makeProgress(stage, done, total) });
@@ -199,9 +225,10 @@ export class FakeMusicEngine implements MusicEngine {
 
   completeActiveJob(overrides: Partial<MusicJobResult> = {}): void {
     const req = this.activeRequest;
-    if (!req || this.currentState.status === "completed" || this.currentState.status === "cancelled" || this.currentState.status === "failed") {
+    if (!req || this.currentState.status === "completed" || this.currentState.status === "cancelled" || this.currentState.status === "paused" || this.currentState.status === "failed") {
       return;
     }
+    this.unfinishedMap.delete(req.jobId);
     const deviceUsed: "npu" | "cpu" =
       overrides.deviceUsed ??
       (this.simulateSilentCpuFallback
@@ -238,9 +265,10 @@ export class FakeMusicEngine implements MusicEngine {
 
   failActiveJob(error: MusicEngineError): void {
     const req = this.activeRequest;
-    if (!req || this.currentState.status === "completed" || this.currentState.status === "cancelled" || this.currentState.status === "failed") {
+    if (!req || this.currentState.status === "completed" || this.currentState.status === "cancelled" || this.currentState.status === "paused" || this.currentState.status === "failed") {
       return;
     }
+    this.unfinishedMap.delete(req.jobId);
     const safeError: MusicEngineError = {
       code: error.code,
       detail: error.detail ? sanitizeMusicMessage(error.detail, req) : undefined,
@@ -360,6 +388,8 @@ export class FakeMusicEngine implements MusicEngine {
       jobId: request.jobId,
       progress: makeProgress("start"),
       deviceUsed: this.simulateSilentCpuFallback ? "cpu" : request.device === "cpu" ? "cpu" : this.npuAvailable ? "npu" : "cpu",
+      pausable: true,
+      paused: false,
       error: null,
       startedAt: now,
       finishedAt: null,
@@ -568,6 +598,163 @@ export class FakeMusicEngine implements MusicEngine {
     };
     this.songTagsById.set(libraryId, cleaned);
     return { ok: true, title: cleaned.title, errorMessage: null };
+  }
+
+  async checkFix(libraryId: string): Promise<MusicFixAvailability> {
+    return (
+      this.fixAvailabilityById.get(libraryId) ?? {
+        canFix: false,
+        fixReason: "This song's music tokens were not kept or were deleted.",
+        canNewEnding: false,
+        newEndingReason: "This song's music tokens were not kept or were deleted.",
+        faults: [],
+      }
+    );
+  }
+
+  async startFix(
+    libraryId: string,
+    newEnding: boolean,
+    jobId: string,
+    _heat: string,
+    _npuSessions: string,
+    _power: string,
+    device: string,
+    _cpuThreads: number,
+  ): Promise<MusicStartResult> {
+    const info = await this.checkFix(libraryId);
+    if (newEnding && !info.canNewEnding) {
+      return { ok: false, jobId, error: { code: "invalid_request", detail: info.newEndingReason ?? undefined } };
+    }
+    if (!newEnding && !info.canFix) {
+      return { ok: false, jobId, error: { code: "invalid_request", detail: info.fixReason ?? undefined } };
+    }
+    if (this.currentState.status === "running" || this.currentState.status === "cancelling") {
+      return { ok: false, jobId, error: { code: "busy" } };
+    }
+    const req: MusicJobRequest = {
+      jobId,
+      model: "yue2-3b-q5_k_m",
+      score: "full",
+      adherenceMode: "creative",
+      seconds: 60,
+      seed: 1,
+      lmSeed: null,
+      steps: 32,
+      guidance: null,
+      abcSampling: null,
+      semanticSampling: null,
+      format: "mp3",
+      device: device === "cpu" ? "cpu" : device === "auto" ? "auto" : "npu",
+      power: "sustained_high_performance",
+      npuSessions: "auto",
+      cpuThreads: 8,
+      heat: "ease",
+      endWithScore: true,
+      faults: "ask",
+      style: "",
+      lyrics: "",
+      abc: null,
+    };
+    this.activeRequest = req;
+    this.currentState = {
+      status: "running",
+      jobId,
+      progress: makeProgress("semantic", 1, 2),
+      deviceUsed: device === "cpu" ? "cpu" : "npu",
+      pausable: true,
+      paused: false,
+      error: null,
+      startedAt: Date.now(),
+      finishedAt: null,
+    };
+    this.emitState();
+    return { ok: true, jobId };
+  }
+
+  async pause(jobId: string): Promise<void> {
+    const req = this.activeRequest;
+    if (!req || req.jobId !== jobId) return;
+    if (this.currentState.status !== "running") return;
+    this.dispose();
+    this.unfinishedMap.set(jobId, {
+      id: jobId,
+      seconds: req.seconds,
+      musicSeconds: Math.min(req.seconds, 12),
+      musicDone: false,
+      soundSteps: 0,
+      steps: req.steps,
+      hasCheckpoint: true,
+      modelId: req.model,
+      format: req.format,
+      score: req.score,
+      isFix: false,
+      newEnding: false,
+      progressText: `${Math.min(req.seconds, 12)} s of music written`,
+    });
+    this.activeRequest = null;
+    this.updateState({
+      status: "paused",
+      paused: true,
+      pausable: false,
+      progress: makeProgress("failed"),
+      error: { code: "cancelled" },
+      finishedAt: Date.now(),
+    });
+  }
+
+  async listUnfinished(): Promise<MusicUnfinishedSong[]> {
+    return Array.from(this.unfinishedMap.values());
+  }
+
+  async resume(libraryId: string, jobId: string, _heat: string): Promise<MusicStartResult> {
+    const u = this.unfinishedMap.get(libraryId);
+    if (!u) {
+      return { ok: false, jobId, error: { code: "not_found", detail: "This song can no longer be continued." } };
+    }
+    this.unfinishedMap.delete(libraryId);
+    const req: MusicJobRequest = {
+      jobId,
+      model: (MUSIC_BACKBONE_IDS.includes(u.modelId as MusicBackboneId) ? u.modelId : "yue2-3b-q5_k_m") as MusicBackboneId,
+      score: u.score === "off" || u.score === "melody" ? u.score : "full",
+      adherenceMode: "creative",
+      seconds: u.seconds,
+      seed: 1,
+      lmSeed: null,
+      steps: u.steps,
+      guidance: null,
+      abcSampling: null,
+      semanticSampling: null,
+      format: "mp3",
+      device: "npu",
+      power: "sustained_high_performance",
+      npuSessions: "auto",
+      cpuThreads: 8,
+      heat: "ease",
+      endWithScore: true,
+      faults: "ask",
+      style: "",
+      lyrics: "",
+      abc: null,
+    };
+    this.activeRequest = req;
+    this.currentState = {
+      status: "running",
+      jobId,
+      progress: makeProgress("semantic", 1, 2),
+      deviceUsed: "npu",
+      pausable: true,
+      paused: false,
+      error: null,
+      startedAt: Date.now(),
+      finishedAt: null,
+    };
+    this.emitState();
+    return { ok: true, jobId };
+  }
+
+  async deleteUnfinished(libraryId: string): Promise<boolean> {
+    return this.unfinishedMap.delete(libraryId);
   }
 
   private scheduleAutoRun(request: MusicJobRequest): void {

@@ -480,16 +480,20 @@ export function createMusicSongsComponent(
     onRequestLyrics?: (song: MusicSongRecord) => void;
     onRequestScore?: (song: MusicSongRecord) => void;
     onRequestEditTags?: (song: MusicSongRecord) => void;
+    onRequestFix?: (song: MusicSongRecord, newEnding: boolean) => void;
     extraMenuItems?: (song: MusicSongRecord) => ActionMenuItem[];
   },
 ): React.FC<PteComponentProps> {
   const MusicSongsView: React.FC<PteComponentProps> = ({ theme }) => {
     const songs = useMusicAddonStore((s) => s.songs);
+    const unfinishedSongs = useMusicAddonStore((s) => s.unfinishedSongs);
+    const fixInfoBySongId = useMusicAddonStore((s) => s.fixInfoBySongId);
     const playback = useMusicAddonStore((s) => s.playback);
+    const isRunning = useMusicAddonStore((s) => s.isRunning);
     const [menuSongId, setMenuSongId] = useState<string | null>(null);
     const c = theme.colors;
 
-    if (songs.length === 0) {
+    if (songs.length === 0 && unfinishedSongs.length === 0) {
       return (
         <Text style={[styles.meta, { color: c.textSecondary }]} testID="music-songs-empty">
           {t("music.songs.empty")}
@@ -498,12 +502,100 @@ export function createMusicSongsComponent(
     }
 
     const menuSong = menuSongId ? songs.find((s) => s.id === menuSongId) ?? null : null;
+    const fixInfo = menuSong ? fixInfoBySongId[menuSong.id] : undefined;
+    const fixExtra: ActionMenuItem[] =
+      menuSong && callbacks?.onRequestFix
+        ? [
+            {
+              id: "fix",
+              label: t("music.songs.fix"),
+              disabled: fixInfo ? !fixInfo.canFix : false,
+              disabledReason: fixInfo && !fixInfo.canFix ? (fixInfo.fixReason ?? undefined) : undefined,
+              testID: `music-song-fix-${menuSong.id}`,
+              onPress: () => callbacks.onRequestFix?.(menuSong, false),
+            },
+            {
+              id: "newEnding",
+              label: t("music.songs.newEnding"),
+              disabled: fixInfo ? !fixInfo.canNewEnding : false,
+              disabledReason:
+                fixInfo && !fixInfo.canNewEnding ? (fixInfo.newEndingReason ?? undefined) : undefined,
+              testID: `music-song-new-ending-${menuSong.id}`,
+              onPress: () => callbacks.onRequestFix?.(menuSong, true),
+            },
+          ]
+        : [];
+    const mergedCallbacks = callbacks
+      ? {
+          ...callbacks,
+          extraMenuItems: (song: MusicSongRecord) => [
+            ...fixExtra,
+            ...(callbacks.extraMenuItems?.(song) ?? []),
+          ],
+        }
+      : undefined;
     const menuItems = menuSong
-      ? buildSongMenuItems(menuSong, dispatchHostAction, onRequestRename, callbacks)
+      ? buildSongMenuItems(menuSong, dispatchHostAction, onRequestRename, mergedCallbacks)
       : [];
 
     return (
       <View style={styles.list} testID="music-songs-list">
+        {unfinishedSongs.map((u) => (
+          <View
+            key={`unfinished-${u.id}`}
+            style={[styles.card, { backgroundColor: c.surface, borderColor: c.border }]}
+            testID={`music-unfinished-${u.id}`}
+          >
+            <Text style={[styles.title, { color: c.textPrimary }]}>
+              {t("music.songs.unfinishedTitle")} · {u.id}
+            </Text>
+            <Text style={[styles.meta, { color: c.textSecondary }]}>{u.progressText}</Text>
+            <View style={styles.actions}>
+              <ActionButton
+                label={t("music.songs.continue")}
+                bg={c.accent}
+                fg={c.textOnAccent}
+                disabledBg={c.disabledSurface}
+                disabledFg={c.disabledText}
+                disabledBorder={c.disabledBorder}
+                disabled={isRunning}
+                testID={`music-unfinished-continue-${u.id}`}
+                onPress={() => {
+                  void dispatchHostAction({
+                    actionId: "music.unfinished.resume",
+                    staticParams: { libraryId: u.id },
+                    guardKey: `music.unfinished.${u.id}.resume`,
+                  });
+                }}
+              />
+              <ActionButton
+                label={t("music.action.deleteSong")}
+                bg={c.surface}
+                fg={c.danger}
+                disabledBg={c.disabledSurface}
+                disabledFg={c.disabledText}
+                disabledBorder={c.disabledBorder}
+                borderColor={c.danger}
+                testID={`music-unfinished-delete-${u.id}`}
+                onPress={() => {
+                  void dispatchHostAction({
+                    actionId: "music.unfinished.delete",
+                    staticParams: { libraryId: u.id },
+                    guardKey: `music.unfinished.${u.id}.delete`,
+                    confirmationRequired: {
+                      title: t("music.songs.deleteUnfinishedTitle"),
+                      titleKey: "music.songs.deleteUnfinishedTitle",
+                      message: t("music.songs.deleteUnfinishedMessage"),
+                      messageKey: "music.songs.deleteUnfinishedMessage",
+                      confirmLabel: t("music.action.deleteSong"),
+                      cancelLabel: t("music.action.cancelLabel"),
+                    },
+                  });
+                }}
+              />
+            </View>
+          </View>
+        ))}
         {songs.map((song) => {
           const isPlayingThis = playback.songId === song.id && playback.playing;
           return (
@@ -554,7 +646,10 @@ export function createMusicSongsComponent(
                     border: c.border,
                     textPrimary: c.textPrimary,
                   }}
-                  onPress={() => setMenuSongId(song.id)}
+                  onPress={() => {
+                    void useMusicAddonStore.getState().loadFixInfo(song);
+                    setMenuSongId(song.id);
+                  }}
                 />
               </View>
             </View>

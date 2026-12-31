@@ -187,4 +187,17 @@ class MusicBridgeCoreTest {
         assertTrue(MusicBridgeCore.validateTags("My Song", listOf("ARTIST"))!!.contains("field name"))
         assertEquals("Each field name can be used once.", MusicBridgeCore.validateTags("My Song", listOf("Mood", "mood")))
     }
+
+    @Test fun `formats Part C unfinished progress and preserves paused status`() {
+        assertEquals("paused", MusicBridgeCore.mapJobStatus(running = false, ok = false, stage = "cancelled", paused = true, requestedDevice = "npu", actualDevice = null))
+        assertEquals("cancelled", MusicBridgeCore.mapJobStatus(running = false, ok = false, stage = "cancelled", paused = false, requestedDevice = "npu", actualDevice = null))
+        assertEquals("completed", MusicBridgeCore.mapJobStatus(running = false, ok = true, stage = "done", paused = false, requestedDevice = "npu", actualDevice = "npu"))
+        assertEquals("failed", MusicBridgeCore.mapJobStatus(running = false, ok = true, stage = "done", paused = false, requestedDevice = "npu", actualDevice = "cpu"))
+        assertEquals("nothing_to_fix", MusicBridgeCore.mapResultErrorCode(false, "nothing_to_fix", "npu", null))
+        assertEquals("music written, sound step 12 of 32", MusicBridgeCore.formatUnfinishedProgress(60.0, true, 12, 32, true))
+        assertEquals("music written", MusicBridgeCore.formatUnfinishedProgress(60.0, true, 0, 32, true))
+        assertEquals("14 s of music written", MusicBridgeCore.formatUnfinishedProgress(14.2, false, 0, 32, true))
+        assertEquals("part of its score written", MusicBridgeCore.formatUnfinishedProgress(0.0, false, 0, 32, true))
+        assertEquals("stopped before any music was written", MusicBridgeCore.formatUnfinishedProgress(0.0, false, 0, 32, false))
+    }
 }

@@ -29,6 +29,9 @@ const PART_A_CLASSES = [
   "com/postcog/yue2/core/abc/NativeAbc.class",
   "com/postcog/yue2/core/abc/MidiFile.class",
   "com/postcog/yue2/core/abc/convert/ScoreComparison.class",
+  "com/postcog/yue2/core/engine/SongFix.class",
+  "com/postcog/yue2/core/engine/EndingPlan.class",
+  "com/postcog/yue2/core/engine/SectionCheck.class",
 ];
 
 describe("Music R8 keep rules check (Brief 079 Part A)", () => {
@@ -73,6 +76,11 @@ describe("Music R8 keep rules check (Brief 079 Part A)", () => {
       "stripChords",
       "retag",
       "validKey",
+      "SongFix",
+      "EndingPlan",
+      "pauseGeneration",
+      "unfinished",
+      "resume",
     ]) {
       expect(kt).toContain(symbol);
     }

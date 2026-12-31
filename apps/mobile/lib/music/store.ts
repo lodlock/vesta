@@ -29,6 +29,7 @@ import type {
   MusicEngine,
   MusicEngineError,
   MusicEngineState,
+  MusicFixAvailability,
   MusicMelodyMidiResult,
   MusicMemoryEstimateResult,
   MusicModelsSnapshot,
@@ -39,6 +40,7 @@ import type {
   MusicSongTags,
   MusicSongTagsResult,
   MusicStripChordsResult,
+  MusicUnfinishedSong,
 } from "./engine";
 import {
   FakeMusicEngine,
@@ -362,6 +364,7 @@ const ERROR_KEYS: Readonly<Record<MusicEngineError["code"], StringId>> = {
   unexpected_device_fallback: "music.error.unexpectedDeviceFallback",
   engine_failed: "music.error.engineFailed",
   cancelled: "music.error.cancelled",
+  nothing_to_fix: "music.error.nothingToFix",
   insufficient_space: "music.error.insufficientSpace",
   sha256_mismatch: "music.error.sha256Mismatch",
   unknown_model: "music.error.unknownModel",
@@ -560,6 +563,9 @@ export interface MusicStoreState {
   engineState: MusicEngineState;
   models: MusicModelsSnapshot;
   songs: MusicSongRecord[];
+  unfinishedSongs: MusicUnfinishedSong[];
+  fixInfoBySongId: Record<string, MusicFixAvailability>;
+  isPausable: boolean;
   playback: MusicPlaybackState;
   statusText: string;
   statusTone: MusicStatusTone;
@@ -590,7 +596,13 @@ export interface MusicStoreState {
   checkSong: () => Promise<MusicPreflightResult | null>;
   restoreDefaults: () => Promise<void>;
   generate: () => Promise<MusicRunOutcome>;
+  pause: () => Promise<void>;
   cancel: () => Promise<void>;
+  refreshUnfinished: () => Promise<void>;
+  resumeUnfinished: (libraryId: string) => Promise<MusicRunOutcome>;
+  deleteUnfinished: (libraryId: string) => Promise<void>;
+  loadFixInfo: (song: MusicSongRecord) => Promise<MusicFixAvailability>;
+  fixSong: (song: MusicSongRecord, newEnding: boolean) => Promise<MusicRunOutcome>;
   refreshModels: () => Promise<void>;
   downloadModel: (modelId: MusicModelId) => Promise<void>;
   resumeModel: (modelId: MusicModelId) => Promise<void>;
@@ -665,6 +677,7 @@ function attachSubscriptions(): void {
         useMusicAddonStore.setState((prev) => ({
           engineState,
           isRunning: running,
+          isPausable: running && Boolean(engineState.pausable) && !engineState.paused,
           progressText: running ? progressWithHeat : prev.progressText,
           statusText: running
             ? progressWithHeat || t("music.status.starting")
@@ -773,6 +786,9 @@ export function resetMusicDependenciesForTests(): void {
     engineState: IDLE_ENGINE,
     models: EMPTY_MODELS,
     songs: [],
+    unfinishedSongs: [],
+    fixInfoBySongId: {},
+    isPausable: false,
     playback: IDLE_PLAYBACK,
     statusText: t("music.status.idle"),
     statusTone: "idle",
@@ -803,6 +819,9 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
   engineState: IDLE_ENGINE,
   models: EMPTY_MODELS,
   songs: [],
+  unfinishedSongs: [],
+  fixInfoBySongId: {},
+  isPausable: false,
   playback: IDLE_PLAYBACK,
   statusText: t("music.status.idle"),
   statusTone: "idle",
@@ -829,10 +848,11 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
       attachSubscriptions();
       const raw = await getConfig(MUSIC_ADDON_CONFIG_KEY);
       const config = parseMusicAddonConfig(raw);
-      const [models, freeBytes, songs] = await Promise.all([
+      const [models, freeBytes, songs, unfinishedSongs] = await Promise.all([
         deps.engine.models.list().catch(() => EMPTY_MODELS.models),
         deps.engine.models.freeBytes().catch(() => null),
         deps.songStore.list().catch(() => []),
+        deps.engine.listUnfinished?.().catch(() => []) ?? Promise.resolve([]),
       ]);
       const available = deps.engine.isFake || createDefaultMusicEngine().available;
       const ready = isRequiredModelSetInstalled(models, config.settings.model);
@@ -889,6 +909,7 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
         config,
         models: { models, freeBytes, activeTransferId: null },
         songs,
+        unfinishedSongs,
         isFakeEngine: deps.engine.isFake || deps.suspender.isFake,
         isFakePlayer: deps.player.isFake,
         engineAvailable: available,
@@ -1235,6 +1256,18 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
         statusTone: outcome.restoreError || outcome.saveError ? "warning" : "success",
         statusText: formatRestoreStatus(base, outcome.restoreError, outcome.restoreErrorKind),
       });
+    } else if (outcome.kind === "paused") {
+      const unfinishedSongs = (await deps.engine.listUnfinished?.().catch(() => [])) ?? [];
+      const base = t("music.status.paused");
+      set({
+        isRunning: false,
+        isPausable: false,
+        isHashing: false,
+        unfinishedSongs,
+        progressText: "",
+        statusTone: outcome.restoreError ? "warning" : "idle",
+        statusText: formatRestoreStatus(base, outcome.restoreError, outcome.restoreErrorKind),
+      });
     } else if (outcome.kind === "cancelled") {
       const base = t("music.status.cancelled");
       set({
@@ -1276,6 +1309,187 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
       });
     }
 
+    return outcome;
+  },
+
+  pause: async () => {
+    set({ statusText: t("music.status.cancelling"), statusTone: "running", isPausable: false });
+    await controller.pause();
+  },
+
+  refreshUnfinished: async () => {
+    const unfinishedSongs = (await deps.engine.listUnfinished?.().catch(() => [])) ?? [];
+    set({ unfinishedSongs });
+  },
+
+  resumeUnfinished: async (libraryId) => {
+    const { config } = get();
+    set({
+      fieldErrors: {},
+      isRunning: true,
+      statusText: t("music.status.suspending"),
+      statusTone: "running",
+      progressText: t("music.status.suspending"),
+    });
+    const outcome = await controller.runManagedJob(
+      config.settings,
+      (jobId) =>
+        deps.engine.resume
+          ? deps.engine.resume(libraryId, jobId, config.settings.heat)
+          : Promise.resolve({ ok: false, jobId, error: { code: "engine_failed" as const, detail: t("music.addons.engineMissing") } }),
+      { isResume: true },
+    );
+    const unfinishedSongs = (await deps.engine.listUnfinished?.().catch(() => [])) ?? [];
+    const formatRestore = (base: string, err: string | null, kind?: import("./chat-suspender").ChatRestoreErrorKind | null): string => {
+      if (!err) return base;
+      if (kind === "no_room") return t("music.status.restoreNoRoom", { status: base });
+      if (kind === "restore_refused") return t("music.status.restoreRefused", { status: base });
+      return t("music.status.restoreWarning", { status: base, reason: err });
+    };
+    if (outcome.kind === "completed") {
+      const songs = await deps.songStore.list().catch(() => get().songs);
+      set({
+        isRunning: false,
+        isPausable: false,
+        songs,
+        unfinishedSongs,
+        progressText: "",
+        statusTone: outcome.restoreError ? "warning" : "success",
+        statusText: formatRestore(t("music.status.completed", { device: formatMusicDevice(outcome.deviceUsed) }), outcome.restoreError, outcome.restoreErrorKind),
+      });
+    } else if (outcome.kind === "paused") {
+      set({
+        isRunning: false,
+        isPausable: false,
+        unfinishedSongs,
+        progressText: "",
+        statusTone: outcome.restoreError ? "warning" : "idle",
+        statusText: formatRestore(t("music.status.paused"), outcome.restoreError, outcome.restoreErrorKind),
+      });
+    } else if (outcome.kind === "cancelled") {
+      set({
+        isRunning: false,
+        isPausable: false,
+        unfinishedSongs,
+        progressText: "",
+        statusTone: outcome.restoreError ? "warning" : "idle",
+        statusText: formatRestore(t("music.status.cancelled"), outcome.restoreError, outcome.restoreErrorKind),
+      });
+    } else if (outcome.kind === "failed") {
+      set({
+        isRunning: false,
+        isPausable: false,
+        unfinishedSongs,
+        progressText: "",
+        statusTone: outcome.error.code === "nothing_to_fix" ? "success" : "danger",
+        statusText: formatRestore(formatEngineError(outcome.error), outcome.restoreError, outcome.restoreErrorKind),
+      });
+    } else {
+      set({ isRunning: false, isPausable: false, unfinishedSongs, progressText: "" });
+    }
+    return outcome;
+  },
+
+  deleteUnfinished: async (libraryId) => {
+    await deps.engine.deleteUnfinished?.(libraryId).catch(() => false);
+    const unfinishedSongs = (await deps.engine.listUnfinished?.().catch(() => [])) ?? [];
+    set({ unfinishedSongs });
+  },
+
+  loadFixInfo: async (song) => {
+    const libraryId = extractSongLibraryId(song);
+    const info: MusicFixAvailability = deps.engine.checkFix
+      ? await deps.engine.checkFix(libraryId).catch(() => ({
+          canFix: false,
+          fixReason: t("music.songs.textsMissing"),
+          canNewEnding: false,
+          newEndingReason: t("music.songs.textsMissing"),
+          faults: [],
+        }))
+      : {
+          canFix: false,
+          fixReason: t("music.addons.engineMissing"),
+          canNewEnding: false,
+          newEndingReason: t("music.addons.engineMissing"),
+          faults: [],
+        };
+    set((s) => ({
+      fixInfoBySongId: { ...s.fixInfoBySongId, [song.id]: info },
+    }));
+    return info;
+  },
+
+  fixSong: async (song, newEnding) => {
+    const { config } = get();
+    const libraryId = extractSongLibraryId(song);
+    set({
+      fieldErrors: {},
+      isRunning: true,
+      statusText: t("music.songs.fixStarted"),
+      statusTone: "running",
+      progressText: t("music.songs.fixStarted"),
+    });
+    const outcome = await controller.runManagedJob(
+      config.settings,
+      (jobId) =>
+        deps.engine.startFix
+          ? deps.engine.startFix(
+              libraryId,
+              newEnding,
+              jobId,
+              config.settings.heat,
+              config.settings.npuSessions,
+              config.settings.power,
+              config.settings.device,
+              config.settings.cpuThreads,
+            )
+          : Promise.resolve({ ok: false, jobId, error: { code: "engine_failed" as const, detail: t("music.addons.engineMissing") } }),
+    );
+    const formatRestore = (base: string, err: string | null, kind?: import("./chat-suspender").ChatRestoreErrorKind | null): string => {
+      if (!err) return base;
+      if (kind === "no_room") return t("music.status.restoreNoRoom", { status: base });
+      if (kind === "restore_refused") return t("music.status.restoreRefused", { status: base });
+      return t("music.status.restoreWarning", { status: base, reason: err });
+    };
+    if (outcome.kind === "completed") {
+      const songs = await deps.songStore.list().catch(() => get().songs);
+      set({
+        isRunning: false,
+        isPausable: false,
+        songs,
+        progressText: "",
+        statusTone: outcome.restoreError ? "warning" : "success",
+        statusText: formatRestore(t("music.status.completed", { device: formatMusicDevice(outcome.deviceUsed) }), outcome.restoreError, outcome.restoreErrorKind),
+      });
+    } else if (outcome.kind === "paused") {
+      const unfinishedSongs = (await deps.engine.listUnfinished?.().catch(() => [])) ?? [];
+      set({
+        isRunning: false,
+        isPausable: false,
+        unfinishedSongs,
+        progressText: "",
+        statusTone: outcome.restoreError ? "warning" : "idle",
+        statusText: formatRestore(t("music.status.paused"), outcome.restoreError, outcome.restoreErrorKind),
+      });
+    } else if (outcome.kind === "failed" && outcome.error.code === "nothing_to_fix") {
+      set({
+        isRunning: false,
+        isPausable: false,
+        progressText: "",
+        statusTone: "success",
+        statusText: formatRestore(t("music.songs.fixNothing"), outcome.restoreError, outcome.restoreErrorKind),
+      });
+    } else if (outcome.kind === "failed") {
+      set({
+        isRunning: false,
+        isPausable: false,
+        progressText: "",
+        statusTone: "danger",
+        statusText: formatRestore(formatEngineError(outcome.error), outcome.restoreError, outcome.restoreErrorKind),
+      });
+    } else {
+      set({ isRunning: false, isPausable: false, progressText: "" });
+    }
     return outcome;
   },
 

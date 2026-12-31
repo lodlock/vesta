@@ -131,6 +131,7 @@ export default function MusicScreen() {
   const isFakeEngine = useMusicAddonStore((s) => s.isFakeEngine);
   const engineAvailable = useMusicAddonStore((s) => s.engineAvailable);
   const isRunning = useMusicAddonStore((s) => s.isRunning);
+  const isPausable = useMusicAddonStore((s) => s.isPausable);
   const hydrate = useMusicAddonStore((s) => s.hydrate);
   const updateField = useMusicAddonStore((s) => s.updateField);
 
@@ -200,10 +201,34 @@ export default function MusicScreen() {
     setActiveScreenId(id);
   }, []);
 
+  const onRequestFix = useCallback(
+    (song: MusicSongRecord, newEnding: boolean) => {
+      void useMusicAddonStore.getState().fixSong(song, newEnding).then(() => {
+        selectScreen(MUSIC_SCREEN_COMPOSE);
+      });
+    },
+    [selectScreen],
+  );
+
   const handlers = useMemo<Record<string, ActionHandler>>(
     () => ({
       "music.generate": () => useMusicAddonStore.getState().generate(),
+      "music.pause": () => useMusicAddonStore.getState().pause(),
       "music.cancel": () => useMusicAddonStore.getState().cancel(),
+      "music.unfinished.resume": ({ staticParams }) => {
+        const libraryId = staticParams?.libraryId;
+        if (typeof libraryId === "string") {
+          return useMusicAddonStore.getState().resumeUnfinished(libraryId).then(() => {
+            selectScreen(MUSIC_SCREEN_COMPOSE);
+          });
+        }
+      },
+      "music.unfinished.delete": ({ staticParams }) => {
+        const libraryId = staticParams?.libraryId;
+        if (typeof libraryId === "string") {
+          return useMusicAddonStore.getState().deleteUnfinished(libraryId);
+        }
+      },
       "music.duration.fromScore": () => useMusicAddonStore.getState().useScoreLength(),
       "music.memory.estimate": () => useMusicAddonStore.getState().estimateMemory(),
       "music.preflight.check": () => useMusicAddonStore.getState().checkSong(),
@@ -364,10 +389,11 @@ export default function MusicScreen() {
         onRequestLyrics,
         onRequestScore,
         onRequestEditTags,
+        onRequestFix,
       }),
     );
     return registry;
-  }, [dispatchHostAction, onRequestRename, onRequestDetails, onRequestLyrics, onRequestScore, onRequestEditTags]);
+  }, [dispatchHostAction, onRequestRename, onRequestDetails, onRequestLyrics, onRequestScore, onRequestEditTags, onRequestFix]);
 
   const onProblem = useCallback((problems: PteDiagnostic[], context?: HostedPageProblemContext) => {
     // Structural PTE diagnostics only: never state values, messages, style, lyrics, or ABC.
@@ -456,6 +482,7 @@ export default function MusicScreen() {
       isFakeEngine,
       engineAvailable,
       isRunning,
+      isPausable,
       modelsMissing,
       freeSpaceText:
         freeBytes !== null
@@ -476,6 +503,7 @@ export default function MusicScreen() {
       isFakeEngine,
       engineAvailable,
       isRunning,
+      isPausable,
       modelsMissing,
       freeBytes,
       modelsStatusText,

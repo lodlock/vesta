@@ -13,6 +13,7 @@ import {
 import type {
   MusicEngine,
   MusicEngineState,
+  MusicFixAvailability,
   MusicJobResult,
   MusicMelodyMidiResult,
   MusicMemoryEstimateResult,
@@ -31,6 +32,7 @@ import type {
   MusicSongTagsResult,
   MusicStartResult,
   MusicStripChordsResult,
+  MusicUnfinishedSong,
 } from "./engine";
 import { MUSIC_MODELS, type MusicJobRequest, type MusicModelId } from "./types";
 
@@ -267,6 +269,54 @@ export class NativeMusicEngine implements MusicEngine {
       return { ok: false, title: null, errorMessage: "Saving song tags is not available in this build." };
     }
     return this.native.retagSong(libraryId, tags);
+  }
+
+  async checkFix(libraryId: string): Promise<MusicFixAvailability> {
+    if (!this.native.checkFix) {
+      return {
+        canFix: false,
+        fixReason: "Fix is not available in this build.",
+        canNewEnding: false,
+        newEndingReason: "New ending is not available in this build.",
+        faults: [],
+      };
+    }
+    return this.native.checkFix(libraryId);
+  }
+
+  async startFix(
+    libraryId: string,
+    newEnding: boolean,
+    jobId: string,
+    heat: string,
+    npuSessions: string,
+    power: string,
+    device: string,
+    cpuThreads: number,
+  ): Promise<MusicStartResult> {
+    if (!this.native.startFix) {
+      return { ok: false, jobId, error: NOT_IN_BUILD_ERROR };
+    }
+    return this.native.startFix(libraryId, newEnding, jobId, heat, npuSessions, power, device, cpuThreads);
+  }
+
+  async pause(jobId: string): Promise<void> {
+    await this.native.pause?.(jobId);
+  }
+
+  async listUnfinished(): Promise<MusicUnfinishedSong[]> {
+    return (await this.native.listUnfinished?.()) ?? [];
+  }
+
+  async resume(libraryId: string, jobId: string, heat: string): Promise<MusicStartResult> {
+    if (!this.native.resume) {
+      return { ok: false, jobId, error: NOT_IN_BUILD_ERROR };
+    }
+    return this.native.resume(libraryId, jobId, heat);
+  }
+
+  async deleteUnfinished(libraryId: string): Promise<boolean> {
+    return (await this.native.deleteUnfinished?.(libraryId)) ?? false;
   }
 
   subscribe(listener: (state: MusicEngineState) => void): () => void {

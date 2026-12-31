@@ -14,6 +14,7 @@ export type MusicJobStatus =
   | "idle"
   | "running"
   | "cancelling"
+  | "paused"
   | "completed"
   | "cancelled"
   | "failed";
@@ -27,6 +28,7 @@ export type MusicErrorCode =
   | "unexpected_device_fallback"
   | "engine_failed"
   | "cancelled"
+  | "nothing_to_fix"
   | "insufficient_space"
   | "sha256_mismatch"
   | "unknown_model"
@@ -86,6 +88,8 @@ export interface MusicEngineState {
   heat?: string | null;
   /** Optional short status line from YuE2 statusLine(). */
   statusLine?: string | null;
+  paused?: boolean;
+  pausable?: boolean;
   error: MusicEngineError | null;
   startedAt: number | null;
   finishedAt: number | null;
@@ -226,6 +230,36 @@ export interface MusicRetagResult {
   errorMessage: string | null;
 }
 
+export interface MusicFixFault {
+  kind: string;
+  seconds: number;
+  description: string;
+}
+
+export interface MusicFixAvailability {
+  canFix: boolean;
+  fixReason: string | null;
+  canNewEnding: boolean;
+  newEndingReason: string | null;
+  faults: MusicFixFault[];
+}
+
+export interface MusicUnfinishedSong {
+  id: string;
+  seconds: number;
+  musicSeconds: number;
+  musicDone: boolean;
+  soundSteps: number;
+  steps: number;
+  hasCheckpoint: boolean;
+  modelId: string;
+  format: string;
+  score: string;
+  isFix: boolean;
+  newEnding: boolean;
+  progressText: string;
+}
+
 export interface MusicModelDownloadOptions {
   resume?: boolean;
 }
@@ -281,6 +315,21 @@ export interface MusicEngine {
   compareScores?(inputAbc: string, outputAbc: string): Promise<MusicScoreCompareResult>;
   getSongTags?(libraryId: string): Promise<MusicSongTagsResult>;
   retagSong?(libraryId: string, tags: MusicSongTags): Promise<MusicRetagResult>;
+  checkFix?(libraryId: string): Promise<MusicFixAvailability>;
+  startFix?(
+    libraryId: string,
+    newEnding: boolean,
+    jobId: string,
+    heat: string,
+    npuSessions: string,
+    power: string,
+    device: string,
+    cpuThreads: number,
+  ): Promise<MusicStartResult>;
+  pause?(jobId: string): Promise<void>;
+  listUnfinished?(): Promise<MusicUnfinishedSong[]>;
+  resume?(libraryId: string, jobId: string, heat: string): Promise<MusicStartResult>;
+  deleteUnfinished?(libraryId: string): Promise<boolean>;
   readonly models: MusicModelsApi;
   subscribe?(listener: (state: MusicEngineState) => void): () => void;
   subscribeModels?(listener: (snapshot: MusicModelsSnapshot) => void): () => void;

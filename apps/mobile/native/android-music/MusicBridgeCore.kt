@@ -124,8 +124,40 @@ internal object MusicBridgeCore {
             "request", "configure" -> "invalid_request"
             "busy" -> "busy"
             "memory" -> "engine_failed"
+            "nothing_to_fix" -> "nothing_to_fix"
             else -> "engine_failed"
         }
+    }
+
+    /** Computes LODNARB job status, preserving `"paused"` when a pause-requested job exits as cancelled. */
+    fun mapJobStatus(
+        running: Boolean,
+        ok: Boolean,
+        stage: String?,
+        paused: Boolean,
+        requestedDevice: String,
+        actualDevice: String?,
+    ): String = when {
+        running -> "running"
+        ok -> if (requestedDevice == "npu" && actualDevice != "npu") "failed" else "completed"
+        paused && stage?.equals("cancelled", ignoreCase = true) == true -> "paused"
+        stage?.equals("cancelled", ignoreCase = true) == true -> "cancelled"
+        else -> "failed"
+    }
+
+    /** Matches YuE2's EngineSections unfinished progress text without exposing song text. */
+    fun formatUnfinishedProgress(
+        musicSeconds: Double,
+        musicDone: Boolean,
+        soundSteps: Int,
+        totalSteps: Int,
+        hasCheckpoint: Boolean,
+    ): String = when {
+        soundSteps > 0 -> "music written, sound step $soundSteps of $totalSteps"
+        musicDone -> "music written"
+        musicSeconds > 0.0 -> "${musicSeconds.toInt()} s of music written"
+        hasCheckpoint -> "part of its score written"
+        else -> "stopped before any music was written"
     }
 
     /** Classifies a synchronous refusal string returned by `Yue2Studio.generate(...)`. */

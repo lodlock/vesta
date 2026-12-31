@@ -15,6 +15,7 @@ import com.postcog.yue2.core.abc.MidiFile
 import com.postcog.yue2.core.abc.NativeAbc
 import com.postcog.yue2.core.abc.convert.ScoreComparison
 import com.postcog.yue2.core.engine.ComputeDevice
+import com.postcog.yue2.core.engine.EndingPlan
 import com.postcog.yue2.core.engine.EngineOptions
 import com.postcog.yue2.core.engine.EngineRequest
 import com.postcog.yue2.core.engine.FaultMode
@@ -24,6 +25,7 @@ import com.postcog.yue2.core.engine.NpuPowerMode
 import com.postcog.yue2.core.engine.NpuSessions
 import com.postcog.yue2.core.engine.SamplingParams
 import com.postcog.yue2.core.engine.ScoreAdherenceMode
+import com.postcog.yue2.core.engine.SongFix
 import com.postcog.yue2.core.models.ModelAsset
 import com.postcog.yue2.core.models.ModelManifest
 import com.postcog.yue2.core.preflight.AbcInLyricsCheck
@@ -281,6 +283,266 @@ class LodnarbMusicModule(reactContext: ReactApplicationContext) : ReactContextBa
             studio.cancelGeneration()
         }
         promise.resolve(null)
+    }
+
+    @ReactMethod
+    fun pause(jobId: String, promise: Promise) {
+        if (currentJobId == null || currentJobId == jobId) {
+            studio.pauseGeneration()
+        }
+        promise.resolve(null)
+    }
+
+    @ReactMethod
+    fun checkFix(libraryId: String, promise: Promise) {
+        worker.execute {
+            try {
+                val safeDir = MusicLibraryCleanup.resolveSafeSongDir(studio.outputs, libraryId)
+                if (safeDir == null) {
+                    promise.resolve(Arguments.createMap().apply {
+                        putBoolean("canFix", false)
+                        putString("fixReason", "Song not found.")
+                        putBoolean("canNewEnding", false)
+                        putString("newEndingReason", "Song not found.")
+                        putArray("faults", Arguments.createArray())
+                    })
+                    return@execute
+                }
+                val song = studio.library.list().firstOrNull { it.id == libraryId }
+                val base = studio.library.base(libraryId)
+                val faultsArr = Arguments.createArray()
+                song?.info?.faults?.forEach { f ->
+                    faultsArr.pushMap(Arguments.createMap().apply {
+                        putString("kind", f.kind)
+                        putDouble("seconds", f.seconds)
+                        putString("description", f.describe())
+                    })
+                }
+                if (base == null || base.tokens.isBlank()) {
+                    val reason = "This song's music tokens were not kept or were deleted."
+                    promise.resolve(Arguments.createMap().apply {
+                        putBoolean("canFix", false)
+                        putString("fixReason", reason)
+                        putBoolean("canNewEnding", false)
+                        putString("newEndingReason", reason)
+                        putArray("faults", faultsArr)
+                    })
+                    return@execute
+                }
+                val score = try { NativeAbc.parse(base.request.abc.orEmpty()) } catch (_: AbcException) { null }
+                if (score == null) {
+                    val reason = "This song has no readable score to check against."
+                    promise.resolve(Arguments.createMap().apply {
+                        putBoolean("canFix", false)
+                        putString("fixReason", reason)
+                        putBoolean("canNewEnding", false)
+                        putString("newEndingReason", reason)
+                        putArray("faults", faultsArr)
+                    })
+                    return@execute
+                }
+                val duration = maxOf(
+                    base.durationSeconds ?: 0.0,
+                    SongPreflight.lengthCapForScore(score.nominalSeconds).toDouble(),
+                )
+                val opt = EngineOptions(
+                    durationSeconds = duration,
+                    steps = song?.info?.steps?.takeIf { it > 0 } ?: 32,
+                    endWithScore = true,
+                )
+                val plan = EndingPlan.of(base.request, opt)
+                val hasOutro = plan != null && plan.outroStartFrame > 0
+                promise.resolve(Arguments.createMap().apply {
+                    putBoolean("canFix", true)
+                    putNull("fixReason")
+                    putBoolean("canNewEnding", hasOutro)
+                    if (hasOutro) putNull("newEndingReason")
+                    else putString("newEndingReason", "This song's score has no instrumental outro to play again.")
+                    putArray("faults", faultsArr)
+                })
+            } catch (_: Throwable) {
+                val reason = "Could not inspect this song for fixing."
+                promise.resolve(Arguments.createMap().apply {
+                    putBoolean("canFix", false)
+                    putString("fixReason", reason)
+                    putBoolean("canNewEnding", false)
+                    putString("newEndingReason", reason)
+                    putArray("faults", Arguments.createArray())
+                })
+            }
+        }
+    }
+
+    @ReactMethod
+    fun startFix(
+        libraryId: String,
+        newEnding: Boolean,
+        jobId: String,
+        heat: String,
+        npuSessions: String,
+        power: String,
+        device: String,
+        cpuThreads: Int,
+        promise: Promise,
+    ) {
+        val safeDir = MusicLibraryCleanup.resolveSafeSongDir(studio.outputs, libraryId)
+        if (safeDir == null) {
+            promise.resolve(startErrorMap(jobId, "not_found", "Song not found."))
+            return
+        }
+        val song = studio.library.list().firstOrNull { it.id == libraryId }
+        val base = studio.library.base(libraryId)
+        if (base == null || base.tokens.isBlank()) {
+            promise.resolve(startErrorMap(jobId, "invalid_request", "This song's music tokens were not kept or were deleted."))
+            return
+        }
+        val score = try { NativeAbc.parse(base.request.abc.orEmpty()) } catch (_: AbcException) { null }
+        if (score == null) {
+            promise.resolve(startErrorMap(jobId, "invalid_request", "This song has no readable score to check against."))
+            return
+        }
+        val duration = maxOf(
+            base.durationSeconds ?: 0.0,
+            SongPreflight.lengthCapForScore(score.nominalSeconds).toDouble(),
+        )
+        val opt = try {
+            EngineOptions(
+                durationSeconds = duration,
+                steps = song?.info?.steps?.takeIf { it > 0 } ?: 32,
+                cpuThreads = cpuThreads,
+                device = ComputeDevice.fromWire(device),
+                powerMode = NpuPowerMode.fromWire(power),
+                npuSessions = NpuSessions.fromWire(npuSessions),
+                endWithScore = true,
+                heat = HeatMode.fromWire(heat),
+            )
+        } catch (e: IllegalArgumentException) {
+            promise.resolve(startErrorMap(jobId, "invalid_request", "Invalid engine settings for fix."))
+            return
+        }
+        val plan = EndingPlan.of(base.request, opt)
+        if (newEnding && (plan == null || plan.outroStartFrame == 0)) {
+            promise.resolve(startErrorMap(jobId, "invalid_request", "This song's score has no instrumental outro to play again."))
+            return
+        }
+        val model = ModelManifest.BACKBONES.firstOrNull { it.fileName == song?.info?.backbone }
+            ?: ModelManifest.BACKBONES.first()
+        trackedJobId = null
+        trackedLibraryId = null
+        trackedBeforeDirs = null
+        trackedJobSucceeded = false
+        val beforeDirs = studio.outputs.listFiles()?.map { it.name }?.toSet()
+        currentJobId = jobId
+        currentRequestedDevice = device
+        currentSecrets = Triple(base.request.style, base.request.lyrics, base.request.abc)
+        currentStartedAt = System.currentTimeMillis()
+        currentFinishedAt = null
+        val fix = SongFix(base.tokens, newEnding, (System.currentTimeMillis() / 1000 % 100_000).toInt())
+        val refusal = studio.generate(base.request, opt, model, ModelManifest.VAE_F32, fix = fix, versionOf = libraryId)
+        if (refusal != null) {
+            val code = MusicBridgeCore.mapRefusalErrorCode(refusal)
+            promise.resolve(startErrorMap(jobId, code, MusicBridgeCore.redactSongText(refusal, base.request.style, base.request.lyrics, base.request.abc)))
+            return
+        }
+        trackedJobId = jobId
+        trackedBeforeDirs = beforeDirs
+        trackedLibraryId = null
+        trackedJobSucceeded = false
+        promise.resolve(Arguments.createMap().apply {
+            putBoolean("ok", true)
+            putString("jobId", jobId)
+        })
+    }
+
+    @ReactMethod
+    fun listUnfinished(promise: Promise) {
+        worker.execute {
+            try {
+                val arr = Arguments.createArray()
+                for (u in studio.library.unfinished()) {
+                    val hasCkpt = studio.library.hasCheckpoint(u.id)
+                    arr.pushMap(Arguments.createMap().apply {
+                        putString("id", u.id)
+                        putDouble("seconds", u.job.options.durationSeconds)
+                        putDouble("musicSeconds", u.musicSeconds)
+                        putBoolean("musicDone", u.musicDone)
+                        putInt("soundSteps", u.soundSteps)
+                        putInt("steps", u.job.options.steps)
+                        putBoolean("hasCheckpoint", hasCkpt)
+                        putString("modelId", u.job.backbone)
+                        putString("format", u.job.options.outputFormat)
+                        putString("score", u.job.request.cot.wire)
+                        putBoolean("isFix", u.job.fix != null)
+                        putBoolean("newEnding", u.job.fix?.newEnding == true)
+                        putString(
+                            "progressText",
+                            MusicBridgeCore.formatUnfinishedProgress(
+                                u.musicSeconds,
+                                u.musicDone,
+                                u.soundSteps,
+                                u.job.options.steps,
+                                hasCkpt,
+                            ),
+                        )
+                    })
+                }
+                promise.resolve(arr)
+            } catch (_: Throwable) {
+                promise.resolve(Arguments.createArray())
+            }
+        }
+    }
+
+    @ReactMethod
+    fun resume(libraryId: String, jobId: String, heat: String, promise: Promise) {
+        val safeDir = MusicLibraryCleanup.resolveSafeSongDir(studio.outputs, libraryId)
+        if (safeDir == null) {
+            promise.resolve(startErrorMap(jobId, "not_found", "This song can no longer be continued."))
+            return
+        }
+        val unfinished = studio.library.unfinished().firstOrNull { it.id == libraryId }
+        if (unfinished == null) {
+            promise.resolve(startErrorMap(jobId, "not_found", "This song can no longer be continued."))
+            return
+        }
+        trackedJobId = null
+        trackedLibraryId = libraryId
+        trackedBeforeDirs = null
+        trackedJobSucceeded = false
+        currentJobId = jobId
+        currentRequestedDevice = unfinished.job.options.device.wire
+        currentSecrets = Triple(unfinished.job.request.style, unfinished.job.request.lyrics, unfinished.job.request.abc)
+        currentStartedAt = System.currentTimeMillis()
+        currentFinishedAt = null
+        val refusal = studio.resume(libraryId, HeatMode.fromWire(heat))
+        if (refusal != null) {
+            val code = MusicBridgeCore.mapRefusalErrorCode(refusal)
+            promise.resolve(startErrorMap(jobId, code, MusicBridgeCore.redactSongText(refusal, unfinished.job.request.style, unfinished.job.request.lyrics, unfinished.job.request.abc)))
+            return
+        }
+        trackedJobId = jobId
+        trackedLibraryId = libraryId
+        promise.resolve(Arguments.createMap().apply {
+            putBoolean("ok", true)
+            putString("jobId", jobId)
+        })
+    }
+
+    @ReactMethod
+    fun deleteUnfinished(libraryId: String, promise: Promise) {
+        worker.execute {
+            try {
+                val safeDir = MusicLibraryCleanup.resolveSafeSongDir(studio.outputs, libraryId)
+                if (safeDir == null) {
+                    promise.resolve(false)
+                    return@execute
+                }
+                val ok = try { studio.library.delete(libraryId) } catch (_: Throwable) { false }
+                promise.resolve(ok)
+            } catch (_: Throwable) {
+                promise.resolve(false)
+            }
+        }
     }
 
     @ReactMethod
@@ -1015,14 +1277,17 @@ class LodnarbMusicModule(reactContext: ReactApplicationContext) : ReactContextBa
         val deviceUsed = MusicBridgeCore.mapDeviceUsed(res?.device)
         val secrets = currentSecrets
 
-        val status = when {
-            snap.running -> "running"
-            res == null -> "idle"
-            res.ok -> {
-                if (currentRequestedDevice == "npu" && deviceUsed != "npu") "failed" else "completed"
-            }
-            res.stage?.equals("cancelled", ignoreCase = true) == true -> "cancelled"
-            else -> "failed"
+        val status = if (!snap.running && res == null) {
+            "idle"
+        } else {
+            MusicBridgeCore.mapJobStatus(
+                running = snap.running,
+                ok = res?.ok == true,
+                stage = res?.stage,
+                paused = gen?.paused == true,
+                requestedDevice = currentRequestedDevice,
+                actualDevice = deviceUsed,
+            )
         }
 
         if (!snap.running && res != null && currentFinishedAt == null) {
@@ -1043,6 +1308,8 @@ class LodnarbMusicModule(reactContext: ReactApplicationContext) : ReactContextBa
 
         return Arguments.createMap().apply {
             putString("status", status)
+            putBoolean("paused", gen?.paused == true)
+            putBoolean("pausable", gen?.pausable == true)
             if (jobId != null) putString("jobId", jobId) else putNull("jobId")
             if (gen != null) {
                 putMap("progress", Arguments.createMap().apply {

@@ -455,6 +455,25 @@ export const MUSIC_UI_TEMPLATE: PostCogUiDefinition = {
                   },
                 },
                 {
+                  id: "music.compose.pauseBtn",
+                  type: "button",
+                  enabledWhen: {
+                    kind: "and",
+                    conditions: [
+                      { kind: "truthy", stateKey: "isRunning" },
+                      { kind: "truthy", stateKey: "isPausable" },
+                    ],
+                  },
+                  props: {
+                    label: t("music.action.pauseJob"),
+                    labelKey: "music.action.pauseJob",
+                    variant: "secondary",
+                  },
+                  action: {
+                    actionId: "music.pause",
+                  },
+                },
+                {
                   id: "music.compose.cancelBtn",
                   type: "button",
                   enabledWhen: { kind: "truthy", stateKey: "isRunning" },

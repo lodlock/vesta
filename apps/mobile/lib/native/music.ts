@@ -5,6 +5,7 @@ import { NativeEventEmitter, NativeModules, Platform } from "react-native";
 import type {
   MusicEngineError,
   MusicEngineState,
+  MusicFixAvailability,
   MusicJobResult,
   MusicMelodyMidiResult,
   MusicMemoryEstimateResult,
@@ -20,6 +21,7 @@ import type {
   MusicSongTagsResult,
   MusicStartResult,
   MusicStripChordsResult,
+  MusicUnfinishedSong,
 } from "../music/engine";
 import type { MusicJobRequest, MusicModelId } from "../music/types";
 
@@ -78,6 +80,21 @@ export interface LodnarbMusicNative {
   compareScores?(inputAbc: string, outputAbc: string): Promise<MusicScoreCompareResult>;
   getSongTags?(libraryId: string): Promise<MusicSongTagsResult>;
   retagSong?(libraryId: string, tags: MusicSongTags): Promise<MusicRetagResult>;
+  checkFix?(libraryId: string): Promise<MusicFixAvailability>;
+  startFix?(
+    libraryId: string,
+    newEnding: boolean,
+    jobId: string,
+    heat: string,
+    npuSessions: string,
+    power: string,
+    device: string,
+    cpuThreads: number,
+  ): Promise<MusicStartResult>;
+  pause?(jobId: string): Promise<void>;
+  listUnfinished?(): Promise<MusicUnfinishedSong[]>;
+  resume?(libraryId: string, jobId: string, heat: string): Promise<MusicStartResult>;
+  deleteUnfinished?(libraryId: string): Promise<boolean>;
   addListener?(eventName: string): void;
   removeListeners?(count: number): void;
 }
