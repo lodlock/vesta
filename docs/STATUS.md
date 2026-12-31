@@ -8,13 +8,15 @@ changes it. Details belong in the document of the subsystem, faults in [BUGS.md]
 ## Where things stand
 
 - **Branch:** `trip-build` has everything. `main` is still the state of the original project.
-- **Test build after it:** 0.4.1.19528, made and signed on a PC from commit `94280d4`, not published. It adds the open
-  message field without a model (BUGS #177) and song names in local time (BUGS #179); both work on a phone.
+- **Newest test build:** 0.4.1.19678, made and signed on a PC from commit `036abbd`, not published. After 19055 it adds the
+  open message field without a model (BUGS #177), song names in local time (BUGS #179), the new song settings (score
+  adherence, sampling, length from the score, memory estimate, song check) and the YuE2 engine that writes scores on the
+  NPU (BUGS #178). On a phone: three songs made and played; 20 s takes 45 s without a score and 2 min 23 s with one.
 - **Last published app:** 0.4.1.19055, signed on GitHub (prerelease `apk-19055`, 30 December), from commit `69df33c`, profile
   `public`, official key, with music. SHA-256 `08346ca7d45de09b8e523278babf72bd883e62d7965ffed938d47f8616fb0418`.
   On a phone: a 20 s song was made to its end and played, another was cancelled, and the chat model came back both times
-  (its conversation checked after the finished song). Making a song takes 59 s without a
-  written score and 13 min with one (BUGS #178). Shaking the phone brings up the question; its three
+  (its conversation checked after the finished song). In that version a song takes 59 s without a
+  written score and 13 min with one. Shaking the phone brings up the question; its three
   buttons have no recorded result. The app before it is 0.4.1.18841, commit `cd36eb2` (no songs, BUGS #175); then
   0.4.1.18273, commit `3db1ed6`.
 - **Stored data:** version 26 (adds the `music_songs` table, metadata and byte counts only),
@@ -47,7 +49,8 @@ changes it. Details belong in the document of the subsystem, faults in [BUGS.md]
 
 ## Next steps, in this order
 
-1. The next published app, with BUGS #177 and #179. In YuE2-Android: songs that write their own score (BUGS #178).
+1. The next published app. GitHub can build it only when YuE2-Android's commit `d4ba331` is on GitHub, because
+   `music-source.json` names it. Before that: the changed sampling value that cancels "Guided" (BUGS #180).
 2. Faults that the owner reports from the phone. They come before everything else.
 3. The phone checks below, by the owner. Write each result into BUGS.md or the subsystem's document.
 4. Then new work: `DEVELOPMENT_INDEX.md`, and the "Open" table in [LIMITS.md](LIMITS.md).

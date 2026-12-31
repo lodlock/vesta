@@ -5147,20 +5147,36 @@ got the new notice. The banner for a chat with its own model was not looked at t
   this chat's own model, which loads with the next message or a tap. A message that no model can answer says so.
 
 ### 178. Songs that write their own score are slow
-**Status:** Open, cause known; belongs to YuE2-Android. Measured on a phone in 0.4.1.19055 (2026-12-30).
+**Status:** Fixed in YuE2-Android (commit `d4ba331`); measured on a phone in 0.4.1.19678 (2026-12-30).
 
-- The same 20 s song (Q5_K_M, same words and seed): 13 min 21 s with "Full score", 59 s with "Off (no ABC score)".
-  Full score: 1,621 score tokens at 409 ms, 500 music tokens at 232 ms. Off: no score, 500 music tokens at 84 ms.
-- A song that writes its score loads the whole output layer. The NPU driver refuses a part of a quantized tensor, so
-  that layer runs on the CPU at every token, in the music stage too. Without a score, or with a supplied one, only the
-  music rows are loaded and everything runs on the NPU (`yue2-lm-head-window.patch`).
-- Not tried: "Melody only"; a supplied score. Until it is fixed, "Off" is the quick setting.
+- The same 20 s song (Q5_K_M, same words and seed), before and after: 13 min 21 s and 2 min 23 s with "Full score", 59 s
+  and 45 s with "Off (no ABC score)". Score token 409 ms and 53 ms, music token after a score 232 ms and 61 ms, without
+  one 84 ms and 57 ms. The model wrote 1,621 score tokens before and 1,750 after, so the notes differ.
+- A song that writes its score loaded the whole output layer. The NPU driver refuses a part of a quantized tensor, so
+  that layer ran on the CPU at every token, in the music stage too. Now the score's rows and the music's rows are tensors
+  of their own, and all 127 matrix products run on the NPU.
+- Writing a score still takes most of the time. The notice in the form ("slow at the moment") is out of date.
 
 ### 179. A song's name had the time in UTC
 **Status:** Fixed; seen on a phone in 0.4.1.19528 (2026-12-30).
 
 - `defaultSongTitle` (`lib/music/songs.ts`) used the UTC date and hour, so the name could show another day than the
   phone. New songs get the phone's own time; songs that exist keep their names.
+
+### 180. Changing one music sampling value switches "Guided" off for the others
+**Status:** Open. Seen on a phone in 0.4.1.19678 (2026-12-30) and in the code.
+
+- With "Guided" or "Score fidelity", a changed value of the music sampling (Top-k 60, for example) makes all the others
+  fall back to the values of "Creative": `buildMusicJobRequest` (`lib/music/types.ts`) fills them from
+  `semanticCreative`. The song then runs with temperature 1 instead of 0.75. The form shows the "Creative" values as
+  defaults in every mode, and nothing says that the mode no longer counts.
+- With no changed value the mode's own values are used.
+
+### 181. A message names a "Convert ABC…" button that LODNARB does not have
+**Status:** Open, small. Seen on a phone in 0.4.1.19678 (2026-12-30).
+
+- "Use score length" with ordinary ABC says to convert it with "Convert ABC…" first. The text comes from YuE2, whose own
+  app has that button.
 
 ## Existing parked issues
 

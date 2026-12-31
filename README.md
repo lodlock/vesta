@@ -403,8 +403,9 @@ community and development builds all differ); see
 
 **Experimental or incomplete:**
 
-- **Music is new.** On a phone, 20 seconds of music took 1 minute with score planning
-  off, and 13 minutes when the model wrote a score first.
+- **Music is new.** On a phone, 20 seconds of music took 45 seconds with score planning
+  off, and 2 minutes 23 seconds when the model wrote a score first. In 0.4.1.19055 and
+  older, writing the score took 13 minutes.
 - **The coverage of Qualcomm bundles is narrow.** A QAIRT bundle is compiled for one chipset
   and does not run anywhere else, so that support depends on Qualcomm publishing
   an asset for your exact SoC. Devices other than the validated target are
