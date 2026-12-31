@@ -5144,14 +5144,15 @@ Download button was not on screen there.
 - A model chosen for this conversation only does not unlock the field at once: it loads after leaving the chat and
   coming back. The field and the banner in `app/(shell)/index.tsx` do not look at the conversation's own model.
 
-### 178. Songs are slow to make
-**Status:** Open, cause not known; measured on a phone in 0.4.1.19055 (2026-12-30).
+### 178. Songs that write their own score are slow
+**Status:** Open, cause known; belongs to YuE2-Android. Measured on a phone in 0.4.1.19055 (2026-12-30).
 
-- 20 s of audio with Q5_K_M and "Full score" took 13 min 21 s, all stages on the NPU, no heat warning: the score
-  11 min (1,621 tokens, 409 ms each), the music tokens 116 s (500, 232 ms each), sound shaping 14.5 s, decoding under 3 s.
-- YuE2-Android's own app recorded about 49 ms per music token with Q8_0 on a phone. Not the same model file or song, so
-  only a hint that something here is slower. One matrix product per token, the output layer, runs on the CPU.
-- Not tried: "Off (no ABC score)", which should skip the score stage; Q8_0; the same song in YuE2-Android's app.
+- The same 20 s song (Q5_K_M, same words and seed): 13 min 21 s with "Full score", 59 s with "Off (no ABC score)".
+  Full score: 1,621 score tokens at 409 ms, 500 music tokens at 232 ms. Off: no score, 500 music tokens at 84 ms.
+- A song that writes its score loads the whole output layer. The NPU driver refuses a part of a quantized tensor, so
+  that layer runs on the CPU at every token, in the music stage too. Without a score, or with a supplied one, only the
+  music rows are loaded and everything runs on the NPU (`yue2-lm-head-window.patch`).
+- Not tried: "Melody only"; a supplied score. Until it is fixed, "Off" is the quick setting.
 
 ### 179. A song's name has the time in UTC
 **Status:** Open; seen on a phone in 0.4.1.19055 (2026-12-30).

@@ -11,7 +11,8 @@ changes it. Details belong in the document of the subsystem, faults in [BUGS.md]
 - **Last app:** 0.4.1.19055, signed on GitHub (prerelease `apk-19055`, 30 December), from commit `69df33c`, profile
   `public`, official key, with music. SHA-256 `08346ca7d45de09b8e523278babf72bd883e62d7965ffed938d47f8616fb0418`.
   On a phone: a 20 s song was made to its end and played, another was cancelled, and the chat model came back both times
-  (its conversation checked after the finished song). Making a song is slow (BUGS #178). Shaking the phone brings up the question; its three
+  (its conversation checked after the finished song). Making a song takes 59 s without a
+  written score and 13 min with one (BUGS #178). Shaking the phone brings up the question; its three
   buttons have no recorded result. The app before it is 0.4.1.18841, commit `cd36eb2` (no songs, BUGS #175); then
   0.4.1.18273, commit `3db1ed6`.
 - **Stored data:** version 26 (adds the `music_songs` table, metadata and byte counts only),
@@ -44,8 +45,8 @@ changes it. Details belong in the document of the subsystem, faults in [BUGS.md]
 
 ## Next steps, in this order
 
-1. Songs: find out why they are slow (BUGS #178), starting with "Off (no ABC score)" on a phone. Then the locked chat
-   (BUGS #177) and the song's name (BUGS #179).
+1. The locked chat (BUGS #177) and the song's name (BUGS #179). In YuE2-Android: songs that write their own score
+   (BUGS #178).
 2. Faults that the owner reports from the phone. They come before everything else.
 3. The phone checks below, by the owner. Write each result into BUGS.md or the subsystem's document.
 4. Then new work: `DEVELOPMENT_INDEX.md`, and the "Open" table in [LIMITS.md](LIMITS.md).
