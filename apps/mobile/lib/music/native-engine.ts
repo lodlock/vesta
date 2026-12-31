@@ -155,7 +155,7 @@ export class NativeMusicEngine implements MusicEngine {
     return (
       (await this.native.cleanupCancelledJob?.(
         jobId ?? null,
-        options?.beforeDirs ?? null,
+        null,
         options?.savedAudioPaths ?? [],
       )) ?? false
     );
@@ -351,6 +351,22 @@ export class NativeMusicEngine implements MusicEngine {
 
   async removeQueued(libraryId: string): Promise<boolean> {
     return (await this.native.removeQueued?.(libraryId)) ?? false;
+  }
+
+  async removeQueuedDetailed(libraryId: string): Promise<{ ok: boolean; reason?: "not_queued" | "already_started" | "still_queued" | "failed" | null }> {
+    if (this.native.removeQueuedDetailed) {
+      const res = await this.native.removeQueuedDetailed(libraryId);
+      const reason =
+        res.reason === "not_queued" ||
+        res.reason === "already_started" ||
+        res.reason === "still_queued" ||
+        res.reason === "failed"
+          ? res.reason
+          : null;
+      return { ok: Boolean(res.ok), reason };
+    }
+    const ok = await this.removeQueued(libraryId);
+    return { ok, reason: ok ? null : "failed" };
   }
 
   async holdQueue(hold: boolean): Promise<void> {

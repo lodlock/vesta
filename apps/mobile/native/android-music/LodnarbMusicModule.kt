@@ -87,7 +87,6 @@ class LodnarbMusicModule(reactContext: ReactApplicationContext) : ReactContextBa
     @Volatile private var currentJobId: String? = null
     @Volatile private var trackedJobId: String? = null
     @Volatile private var trackedLibraryId: String? = null
-    @Volatile private var trackedBeforeDirs: Set<String>? = null
     @Volatile private var trackedJobSucceeded: Boolean = false
     @Volatile private var currentRequestedDevice: String = "npu"
     @Volatile private var currentSecrets: Triple<String, String, String?>? = null
@@ -288,10 +287,8 @@ class LodnarbMusicModule(reactContext: ReactApplicationContext) : ReactContextBa
             // can never cause cleanup to delete an earlier completed song.
             trackedJobId = null
             trackedLibraryId = null
-            trackedBeforeDirs = null
             trackedJobSucceeded = false
 
-            val beforeDirs = studio.outputs.listFiles()?.map { it.name }?.toSet()
             currentJobId = jobId
             currentRequestedDevice = device
             currentSecrets = Triple(style, lyrics, abc)
@@ -307,9 +304,8 @@ class LodnarbMusicModule(reactContext: ReactApplicationContext) : ReactContextBa
                 return@runOnMainThread
             }
 
-            // Bind tracking strictly to THIS accepted jobId (null beforeDirs if listFiles() failed).
+            // Bind tracking strictly to THIS accepted jobId; libraryId stays null unless known for certain.
             trackedJobId = jobId
-            trackedBeforeDirs = beforeDirs
             trackedLibraryId = null
             trackedJobSucceeded = false
 
@@ -355,7 +351,6 @@ class LodnarbMusicModule(reactContext: ReactApplicationContext) : ReactContextBa
         runOnMainThread {
             trackedJobId = null
             trackedLibraryId = null
-            trackedBeforeDirs = null
             trackedJobSucceeded = false
             currentJobId = jobId
             currentRequestedDevice = device
@@ -450,7 +445,6 @@ class LodnarbMusicModule(reactContext: ReactApplicationContext) : ReactContextBa
         runOnMainThread {
             trackedJobId = null
             trackedLibraryId = null
-            trackedBeforeDirs = null
             trackedJobSucceeded = false
             currentJobId = jobId
             currentRequestedDevice = "cpu"
@@ -758,9 +752,7 @@ class LodnarbMusicModule(reactContext: ReactApplicationContext) : ReactContextBa
                 ?: ModelManifest.BACKBONES.first()
             trackedJobId = null
             trackedLibraryId = null
-            trackedBeforeDirs = null
             trackedJobSucceeded = false
-            val beforeDirs = studio.outputs.listFiles()?.map { it.name }?.toSet()
             currentJobId = jobId
             currentRequestedDevice = device
             currentSecrets = Triple(base.request.style, base.request.lyrics, base.request.abc)
@@ -776,7 +768,6 @@ class LodnarbMusicModule(reactContext: ReactApplicationContext) : ReactContextBa
                 return@runOnMainThread
             }
             trackedJobId = jobId
-            trackedBeforeDirs = beforeDirs
             trackedLibraryId = null
             trackedJobSucceeded = false
             promise.resolve(Arguments.createMap().apply {
@@ -840,7 +831,6 @@ class LodnarbMusicModule(reactContext: ReactApplicationContext) : ReactContextBa
             }
             trackedJobId = null
             trackedLibraryId = libraryId
-            trackedBeforeDirs = null
             trackedJobSucceeded = false
             currentJobId = jobId
             currentRequestedDevice = unfinished.job.options.device.wire
@@ -1060,19 +1050,58 @@ class LodnarbMusicModule(reactContext: ReactApplicationContext) : ReactContextBa
         }
     }
 
+    private fun performRemoveQueued(libraryId: String): Pair<Boolean, String?> {
+        val safeDir = MusicLibraryCleanup.resolveSafeSongDir(studio.outputs, libraryId)
+            ?: return false to "not_queued"
+        val wasQueued = studio.library.queued().any { it.first == libraryId }
+        val runningThisSong =
+            currentJobId == libraryId ||
+                (trackedJobId == libraryId && !trackedJobSucceeded) ||
+                (studio.generationRunning && java.io.File(safeDir, "job.json").isFile)
+        if (!wasQueued) {
+            val outcome = MusicLibraryCleanup.evaluateRemoveQueued(
+                wasQueued = false,
+                stillQueued = false,
+                runningThisSong = runningThisSong,
+            )
+            return false to outcome.wire
+        }
+        studio.removeQueued(libraryId)
+        val stillQueued = studio.library.queued().any { it.first == libraryId }
+        val outcome = MusicLibraryCleanup.evaluateRemoveQueued(
+            wasQueued = true,
+            stillQueued = stillQueued,
+            runningThisSong = runningThisSong,
+        )
+        return (outcome == MusicLibraryCleanup.RemoveQueuedOutcome.REMOVED) to outcome.wire
+    }
+
     @ReactMethod
     fun removeQueued(libraryId: String, promise: Promise) {
         worker.execute {
             try {
-                val safeDir = MusicLibraryCleanup.resolveSafeSongDir(studio.outputs, libraryId)
-                if (safeDir == null) {
-                    promise.resolve(false)
-                    return@execute
-                }
-                studio.removeQueued(libraryId)
-                promise.resolve(true)
+                val (ok, _) = performRemoveQueued(libraryId)
+                promise.resolve(ok)
             } catch (_: Throwable) {
                 promise.resolve(false)
+            }
+        }
+    }
+
+    @ReactMethod
+    fun removeQueuedDetailed(libraryId: String, promise: Promise) {
+        worker.execute {
+            try {
+                val (ok, reason) = performRemoveQueued(libraryId)
+                promise.resolve(Arguments.createMap().apply {
+                    putBoolean("ok", ok)
+                    if (reason != null) putString("reason", reason) else putNull("reason")
+                })
+            } catch (_: Throwable) {
+                promise.resolve(Arguments.createMap().apply {
+                    putBoolean("ok", false)
+                    putString("reason", "failed")
+                })
             }
         }
     }
@@ -1105,18 +1134,15 @@ class LodnarbMusicModule(reactContext: ReactApplicationContext) : ReactContextBa
             val prevFinishedAt = currentFinishedAt
             val prevTrackedJobId = trackedJobId
             val prevTrackedLibraryId = trackedLibraryId
-            val prevTrackedBeforeDirs = trackedBeforeDirs
             val prevTrackedJobSucceeded = trackedJobSucceeded
 
-            val beforeDirs = studio.outputs.listFiles()?.map { it.name }?.toSet()
             currentJobId = candidateId
             currentRequestedDevice = candidateJob.options.device.wire
             currentSecrets = Triple(candidateJob.request.style, candidateJob.request.lyrics, candidateJob.request.abc)
             currentStartedAt = System.currentTimeMillis()
             currentFinishedAt = null
             trackedJobId = candidateId
-            trackedLibraryId = null
-            trackedBeforeDirs = beforeDirs
+            trackedLibraryId = candidateId
             trackedJobSucceeded = false
 
             val started = try {
@@ -1136,7 +1162,6 @@ class LodnarbMusicModule(reactContext: ReactApplicationContext) : ReactContextBa
                 currentFinishedAt = prevFinishedAt
                 trackedJobId = prevTrackedJobId
                 trackedLibraryId = prevTrackedLibraryId
-                trackedBeforeDirs = prevTrackedBeforeDirs
                 trackedJobSucceeded = prevTrackedJobSucceeded
             }
             promise.resolve(buildCheckQueueResult(started = started, jobId = if (started) candidateId else null))
@@ -1894,7 +1919,6 @@ class LodnarbMusicModule(reactContext: ReactApplicationContext) : ReactContextBa
         if (trackedJobId == jobId) {
             trackedJobSucceeded = true
             trackedLibraryId = null
-            trackedBeforeDirs = null
         }
         promise.resolve(null)
     }
@@ -1902,36 +1926,25 @@ class LodnarbMusicModule(reactContext: ReactApplicationContext) : ReactContextBa
     @ReactMethod
     fun cleanupCancelledJob(
         jobId: String?,
-        beforeDirs: com.facebook.react.bridge.ReadableArray?,
+        @Suppress("UNUSED_PARAMETER") beforeDirs: com.facebook.react.bridge.ReadableArray?,
         savedAudioPaths: com.facebook.react.bridge.ReadableArray?,
         promise: Promise,
     ) {
         worker.execute {
             try {
                 val reqId = jobId ?: ""
-                val explicitBefore: Set<String>? = beforeDirs?.let { arr ->
-                    val s = mutableSetOf<String>()
-                    for (i in 0 until arr.size()) {
-                        arr.getString(i)?.let { s.add(it) }
-                    }
-                    s
-                }
                 val savedPaths = mutableSetOf<String>()
                 if (savedAudioPaths != null) {
                     for (i in 0 until savedAudioPaths.size()) {
                         savedAudioPaths.getString(i)?.let { savedPaths.add(it) }
                     }
                 }
-                val afterDirs = studio.outputs.listFiles()?.map { it.name }?.toSet()
                 val targets = MusicLibraryCleanup.selectCleanupTargets(
                     outputsDir = studio.outputs,
                     requestedJobId = reqId,
                     trackedJobId = trackedJobId,
                     trackedLibraryId = trackedLibraryId,
-                    trackedBeforeDirs = trackedBeforeDirs,
                     trackedJobSucceeded = trackedJobSucceeded,
-                    explicitBeforeDirs = explicitBefore,
-                    afterDirs = afterDirs,
                     savedAudioPaths = savedPaths,
                 )
                 var removed = false
@@ -1944,7 +1957,6 @@ class LodnarbMusicModule(reactContext: ReactApplicationContext) : ReactContextBa
                 if (reqId.isNotBlank() && trackedJobId == reqId && !trackedJobSucceeded) {
                     trackedJobId = null
                     trackedLibraryId = null
-                    trackedBeforeDirs = null
                 }
                 promise.resolve(removed)
             } catch (_: Throwable) {
@@ -1993,7 +2005,6 @@ class LodnarbMusicModule(reactContext: ReactApplicationContext) : ReactContextBa
         }
         if (status == "completed" && jobId != null && trackedJobId == jobId) {
             trackedJobSucceeded = true
-            trackedBeforeDirs = null
         }
 
         val errCode = if (status == "failed" && res != null) {

@@ -1273,6 +1273,28 @@ export const MUSIC_UI_TEMPLATE: PostCogUiDefinition = {
       titleKey: "music.tab.songs",
       children: [
         {
+          id: "music.songs.unsavedWarning",
+          type: "text",
+          visibility: { kind: "truthy", stateKey: "unsavedWarningText" },
+          styleRefs: { tone: "warning" },
+          props: {
+            textBinding: "unsavedWarningText",
+          },
+        },
+        {
+          id: "music.songs.unsavedRetry",
+          type: "button",
+          visibility: { kind: "truthy", stateKey: "hasUnsavedSongs" },
+          props: {
+            label: t("music.songs.unsavedRetry"),
+            labelKey: "music.songs.unsavedRetry",
+            variant: "secondary",
+          },
+          action: {
+            actionId: "music.songs.retryUnsaved",
+          },
+        },
+        {
           id: "music.songs.statusText",
           type: "text",
           visibility: { kind: "truthy", stateKey: "songsStatusText" },

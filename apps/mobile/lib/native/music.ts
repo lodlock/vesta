@@ -114,6 +114,7 @@ export interface LodnarbMusicNative {
     cpuThreads: number,
   ): Promise<MusicEnqueueResult>;
   removeQueued?(libraryId: string): Promise<boolean>;
+  removeQueuedDetailed?(libraryId: string): Promise<{ ok: boolean; reason?: string | null }>;
   holdQueue?(hold: boolean): Promise<void>;
   checkQueue?(nowId: string | null): Promise<MusicCheckQueueResult | void>;
   getQueueState?(): Promise<MusicQueueState>;

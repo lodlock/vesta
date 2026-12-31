@@ -135,6 +135,7 @@ export default function MusicScreen() {
   const hasPreviousAbc = useMusicAddonStore((s) => s.previousAbc !== null);
   const modelsStatusText = useMusicAddonStore((s) => s.modelsStatusText);
   const songsStatusText = useMusicAddonStore((s) => s.songsStatusText);
+  const unsavedSongs = useMusicAddonStore((s) => s.unsavedSongs);
   const isFakeEngine = useMusicAddonStore((s) => s.isFakeEngine);
   const engineAvailable = useMusicAddonStore((s) => s.engineAvailable);
   const isRunning = useMusicAddonStore((s) => s.isRunning);
@@ -519,6 +520,7 @@ export default function MusicScreen() {
           return useMusicAddonStore.getState().deleteSong(songId);
         }
       },
+      "music.songs.retryUnsaved": () => useMusicAddonStore.getState().retryUnsavedSongs(),
       "music.texts.deleteAll": () => useMusicAddonStore.getState().deleteAllSongTexts(),
     }),
     [selectScreen],
@@ -726,6 +728,14 @@ export default function MusicScreen() {
           : t("music.models.freeSpaceUnknown"),
       modelsStatusText,
       songsStatusText,
+      hasUnsavedSongs: unsavedSongs.length > 0,
+      unsavedWarningText:
+        unsavedSongs.length > 0
+          ? t("music.songs.unsavedWarning", {
+              count: unsavedSongs.length,
+              reason: unsavedSongs[0].saveError,
+            })
+          : "",
     }),
     [
       statusText,
@@ -748,6 +758,7 @@ export default function MusicScreen() {
       freeBytes,
       modelsStatusText,
       songsStatusText,
+      unsavedSongs,
     ],
   );
 

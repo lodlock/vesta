@@ -140,13 +140,23 @@ internal object MusicLibraryCleanup {
         }
     }
 
-    /**
-     * Computes newly created job folders strictly from two successful directory listings.
-     * If either listing failed (`null`), returns an empty set so existing songs can never be deleted.
-     */
-    fun computeCancelledDiffTargets(before: Set<String>?, after: Set<String>?): Set<String> {
-        if (before == null || after == null) return emptySet()
-        return after - before
+    enum class RemoveQueuedOutcome(val wire: String?) {
+        REMOVED(null),
+        NOT_QUEUED("not_queued"),
+        ALREADY_STARTED("already_started"),
+        STILL_QUEUED("still_queued"),
+    }
+
+    /** Reports the real outcome of removing a queued song so callers never delete texts prematurely. */
+    fun evaluateRemoveQueued(
+        wasQueued: Boolean,
+        stillQueued: Boolean,
+        runningThisSong: Boolean,
+    ): RemoveQueuedOutcome = when {
+        !wasQueued && runningThisSong -> RemoveQueuedOutcome.ALREADY_STARTED
+        !wasQueued -> RemoveQueuedOutcome.NOT_QUEUED
+        stillQueued -> RemoveQueuedOutcome.STILL_QUEUED
+        else -> RemoveQueuedOutcome.REMOVED
     }
 
     /**
@@ -163,43 +173,27 @@ internal object MusicLibraryCleanup {
     }
 
     /**
-     * Resolves the exact folder names eligible for cleanup of `requestedJobId`.
-     * Strict safety rules (brief 054 §A):
-     * - Never deletes anything if `requestedJobId` is blank.
-     * - Never deletes anything if the tracked job is the same id and already succeeded.
-     * - Uses explicit `explicitBeforeDirs` (from the persisted marker after an OS kill) when given;
-     *   otherwise ONLY uses tracked native state when `trackedJobId == requestedJobId`.
-     * - If neither matches (or listings failed / are null), returns an empty set.
-     * - Excludes every folder referenced by `savedAudioPaths` and every folder that looks finished.
+     * Resolves the exact single folder eligible for cleanup of `requestedJobId`.
+     * Strict safety rules (brief 086 Q1/Q9):
+     * - Never deletes by comparing folder lists.
+     * - Deletes ONLY the one folder whose `trackedLibraryId` is known for certain to belong to
+     *   `requestedJobId` (`trackedJobId == requestedJobId` and not succeeded).
+     * - Unknown id -> returns an empty set (deletes nothing).
+     * - Excludes any folder referenced by `savedAudioPaths` and any folder that looks finished.
      */
     fun selectCleanupTargets(
         outputsDir: File,
         requestedJobId: String,
         trackedJobId: String?,
         trackedLibraryId: String?,
-        trackedBeforeDirs: Set<String>?,
         trackedJobSucceeded: Boolean,
-        explicitBeforeDirs: Set<String>?,
-        afterDirs: Set<String>?,
         savedAudioPaths: Set<String> = emptySet(),
     ): Set<String> {
         if (requestedJobId.isBlank()) return emptySet()
-        if (trackedJobId == requestedJobId && trackedJobSucceeded) return emptySet()
-
-        val candidates = linkedSetOf<String>()
-        if (explicitBeforeDirs != null) {
-            for (name in computeCancelledDiffTargets(explicitBeforeDirs, afterDirs)) {
-                candidates.add(name)
-            }
-        } else if (trackedJobId == requestedJobId) {
-            if (!trackedLibraryId.isNullOrBlank()) candidates.add(trackedLibraryId)
-            for (name in computeCancelledDiffTargets(trackedBeforeDirs, afterDirs)) {
-                candidates.add(name)
-            }
-        } else {
-            return emptySet()
-        }
-
+        if (trackedJobId != requestedJobId) return emptySet()
+        if (trackedJobSucceeded) return emptySet()
+        val id = trackedLibraryId?.takeIf { it.isNotBlank() } ?: return emptySet()
+        val dir = resolveSafeSongDir(outputsDir, id) ?: return emptySet()
         val savedDirs = savedAudioPaths.mapNotNull { raw ->
             try {
                 File(raw).parentFile?.canonicalFile
@@ -207,15 +201,9 @@ internal object MusicLibraryCleanup {
                 null
             }
         }.toSet()
-
-        val out = linkedSetOf<String>()
-        for (id in candidates) {
-            val dir = resolveSafeSongDir(outputsDir, id) ?: continue
-            if (dir in savedDirs) continue
-            if (looksLikeFinishedSong(dir)) continue
-            out.add(id)
-        }
-        return out
+        if (dir in savedDirs) return emptySet()
+        if (looksLikeFinishedSong(dir)) return emptySet()
+        return setOf(id)
     }
 
     /** Removes a cancelled or failed song's entire output folder, including job files and checkpoints. */

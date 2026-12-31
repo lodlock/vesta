@@ -367,6 +367,13 @@ export interface MusicEnqueueResult {
   errorMessage: string | null;
 }
 
+export type MusicRemoveQueuedReason = "not_queued" | "already_started" | "still_queued" | "failed";
+
+export interface MusicRemoveQueuedResult {
+  ok: boolean;
+  reason?: MusicRemoveQueuedReason | null;
+}
+
 export interface MusicModelDownloadOptions {
   resume?: boolean;
 }
@@ -448,6 +455,7 @@ export interface MusicEngine {
     cpuThreads: number,
   ): Promise<MusicEnqueueResult>;
   removeQueued?(libraryId: string): Promise<boolean>;
+  removeQueuedDetailed?(libraryId: string): Promise<MusicRemoveQueuedResult>;
   holdQueue?(hold: boolean): Promise<void>;
   checkQueue?(nowId?: string | null): Promise<MusicCheckQueueResult | void>;
   getQueueState?(): Promise<MusicQueueState>;

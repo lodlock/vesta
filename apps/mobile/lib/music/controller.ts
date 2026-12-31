@@ -45,8 +45,10 @@ export interface PersistSongInput {
   styleBytes: number;
   lyricsBytes: number;
   abcBytes: number;
-  /** When `true` and `texts` is provided, save into `songTextStore`. When `false`, scrub disk. */
+  /** When `true` and `texts` is provided, save into `songTextStore`. When `false`, scrub disk unless `scrubOnDisk` is explicitly set. */
   keepSongTexts: boolean;
+  /** Explicit override for disk text scrubbing. When `false`, never scrub even if `texts` could not be read/saved. */
+  scrubOnDisk?: boolean;
   texts?: MusicSongTexts | null;
   /** Draft used only to redact any error messages logged/returned. */
   redactDraft?: MusicDraft;
@@ -102,6 +104,7 @@ export async function persistCompletedSongRecord(
       fields: sanitizeMusicLogFields({ jobId: input.jobId, detail: saveError }, input.redactDraft),
     });
   }
+  const shouldScrubOnDisk = input.scrubOnDisk ?? !input.keepSongTexts;
   if (!saveError && input.keepSongTexts && input.texts && deps.songTextStore) {
     try {
       await deps.songTextStore.save(input.jobId, input.texts);
@@ -118,7 +121,7 @@ export async function persistCompletedSongRecord(
         ),
       });
     }
-  } else if (!input.keepSongTexts) {
+  } else if (shouldScrubOnDisk) {
     const libraryId = input.result.libraryId ?? extractSongLibraryId(song);
     await deps.engine.scrubSongTexts?.(libraryId).catch(() => false);
   }
@@ -368,7 +371,6 @@ export class MusicController {
 
     let token: ChatSuspendToken | null = null;
     let startedAt = this.now();
-    let beforeDirs: string[] | null = null;
     let engineStartAccepted = false;
     let engineConfirmedStopped = false;
     let jobCompleted = false;
@@ -388,7 +390,7 @@ export class MusicController {
       if (!engineStartAccepted || jobCompleted || !engineConfirmedStopped) return;
       const savedAudioPaths = await listSavedAudioPaths();
       await this.engine
-        .cleanupCancelledJob?.(jobId, { beforeDirs, savedAudioPaths })
+        .cleanupCancelledJob?.(jobId, { savedAudioPaths })
         .catch(() => false);
     };
 
@@ -474,11 +476,6 @@ export class MusicController {
         return outcome;
       }
 
-      beforeDirs = (await this.engine.snapshotOutputDirs?.().catch(() => null)) ?? null;
-      if (token && beforeDirs !== null) {
-        await this.onSongStart?.(jobId, token, startedAt, beforeDirs).catch(() => undefined);
-      }
-
       const start = await this.engine.start(request);
       if (!start.ok) {
         const safeErr: MusicEngineError = {
@@ -533,8 +530,7 @@ export class MusicController {
       }
 
       if (finalState.status === "failed") {
-        // v1 does not offer unfinished/failed songs: remove job files and checkpoints right away.
-        await cleanupThisJobIfSafe();
+        // Never delete failed songs (brief 086 Q9): keep any usable checkpoint under Unfinished.
         const safeErr: MusicEngineError = {
           code: finalState.error?.code ?? "engine_failed",
           detail: finalState.error?.detail ? sanitizeMusicMessage(finalState.error.detail, draft) : undefined,
@@ -735,7 +731,6 @@ export class MusicController {
     let jobCompleted = false;
     let engineStartAccepted = false;
     let engineConfirmedStopped = false;
-    let beforeDirs: string[] | null = null;
 
     const cleanupThisJobIfSafe = async () => {
       if (jobCompleted || !engineStartAccepted || options?.isResume) return;
@@ -744,7 +739,7 @@ export class MusicController {
         .then((list) => list.map((s) => s.filePath))
         .catch(() => []);
       await this.engine
-        .cleanupCancelledJob?.(jobId, { beforeDirs, savedAudioPaths })
+        .cleanupCancelledJob?.(jobId, { savedAudioPaths })
         .catch(() => false);
     };
 
@@ -773,11 +768,6 @@ export class MusicController {
       if (this.cancelRequested) {
         outcome = { kind: "cancelled", jobId, restoreError: null };
         return outcome;
-      }
-
-      beforeDirs = (await this.engine.snapshotOutputDirs?.().catch(() => null)) ?? null;
-      if (token && beforeDirs !== null && !options?.isResume) {
-        await this.onSongStart?.(jobId, token, startedAt, beforeDirs).catch(() => undefined);
       }
 
       const start = await startFn(jobId);
@@ -814,9 +804,7 @@ export class MusicController {
         return outcome;
       }
       if (finalState.status === "failed") {
-        if (finalState.error?.code !== "nothing_to_fix") {
-          await cleanupThisJobIfSafe();
-        }
+        // Never delete failed songs (brief 086 Q9): keep any usable checkpoint under Unfinished.
         outcome = {
           kind: "failed",
           jobId,
