@@ -5136,13 +5136,15 @@ Download button was not on screen there.
 - The "Open Models" button and the Seed field with its hint reach past the right edge of their cards.
 - The tab of the parked live figures is a blank white strip.
 
-### 177. The chat is locked when no model is selected, and says that there is none
-**Status:** Open; seen on a phone in 0.4.1.19055 (2026-12-30).
+### 177. The chat was locked when no model was selected, and said that there was none
+**Status:** Fixed; seen on a phone in 0.4.1.19528 (2026-12-30): with no model selected, a timer was set and a question
+got the new notice. The banner for a chat with its own model was not looked at there.
 
 - With models installed but none selected (an explicit "Unload" clears the selection, also for the next start), the chat
-  says "No model yet — tap to download one" and the message field is disabled.
-- A model chosen for this conversation only does not unlock the field at once: it loads after leaving the chat and
-  coming back. The field and the banner in `app/(shell)/index.tsx` do not look at the conversation's own model.
+  said "No model yet — tap to download one" and the message field was disabled. So timers and other requests that need
+  no model could not be typed either. A model chosen for this conversation did not unlock the field at once.
+- The field is never locked for want of a model. The banner tells three cases apart: none installed, none selected, and
+  this chat's own model, which loads with the next message or a tap. A message that no model can answer says so.
 
 ### 178. Songs that write their own score are slow
 **Status:** Open, cause known; belongs to YuE2-Android. Measured on a phone in 0.4.1.19055 (2026-12-30).
@@ -5154,10 +5156,11 @@ Download button was not on screen there.
   music rows are loaded and everything runs on the NPU (`yue2-lm-head-window.patch`).
 - Not tried: "Melody only"; a supplied score. Until it is fixed, "Off" is the quick setting.
 
-### 179. A song's name has the time in UTC
-**Status:** Open; seen on a phone in 0.4.1.19055 (2026-12-30).
+### 179. A song's name had the time in UTC
+**Status:** Fixed; seen on a phone in 0.4.1.19528 (2026-12-30).
 
-- `defaultSongTitle` (`lib/music/songs.ts`) uses the UTC date and hour, so the name can show another day than the phone.
+- `defaultSongTitle` (`lib/music/songs.ts`) used the UTC date and hour, so the name could show another day than the
+  phone. New songs get the phone's own time; songs that exist keep their names.
 
 ## Existing parked issues
 

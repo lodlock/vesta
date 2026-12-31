@@ -246,7 +246,7 @@ describe("a terminal pre-answer failure completes the turn", () => {
 
     expect(store().messages).toHaveLength(1);
     expect(store().messages[0].role).toBe("user");
-    expect(store().error).toBe("No model loaded");
+    expect(store().error).toBe("No model is loaded, so there is no answer. Choose a model in Models, then send your message again.");
   });
 });
 
