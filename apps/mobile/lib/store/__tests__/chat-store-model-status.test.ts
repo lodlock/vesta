@@ -1,6 +1,6 @@
 // `modelLoaded` is a MIRROR, not a source of truth.
 //
-// The chat screen's "No model yet — tap to download one" banner reads it, and
+// The chat screen's "No model yet" banner reads it, and
 // it showed while a model was loaded and answering: the flag is only refreshed
 // at a few call sites, so it drifts from the engine. The fix is that the chat
 // screen re-reads the authority on focus — so what these tests pin is the
@@ -9,7 +9,7 @@
 
 import { useChatStore } from "../chat-store";
 import { loadModel, isLoaded, getModelInfo } from "../../llm/llm-engine";
-import { getActiveModel } from "../../models/model-registry";
+import { getActiveModel, listInstalled } from "../../models/model-registry";
 import { acquireEngine, releaseEngine, __resetEngineOwnerForTests } from "../../llm/engine-owner";
 import * as FileSystem from "expo-file-system/legacy";
 
@@ -28,6 +28,7 @@ jest.mock("../../llm/llm-engine", () => ({
 jest.mock("../../models/model-registry", () => ({
   ensureLegacyMigration: jest.fn(async () => {}),
   getActiveModel: jest.fn(async () => null),
+  listInstalled: jest.fn(async () => []),
   setModelState: jest.fn(async () => {}),
   setModelThinkingCapability: jest.fn(async () => {}),
 }));
@@ -111,6 +112,24 @@ describe("updateModelStatus re-reads the engine", () => {
 });
 
 describe("ensureModelLoaded", () => {
+  it("tells a model that is not selected from none installed (#177)", async () => {
+    const listed = listInstalled as jest.MockedFunction<typeof listInstalled>;
+    const run = async () => {
+      await useChatStore.getState().ensureModelLoaded();
+      return useChatStore.getState().modelNotSelected;
+    };
+    listed.mockResolvedValueOnce([{ id: "m1", state: "ready" }] as never);
+    expect(await run()).toBe(true);
+    listed.mockResolvedValueOnce([{ id: "m1", state: "error" }] as never);
+    expect(await run()).toBe(false);
+    listed.mockRejectedValueOnce(new Error("database"));
+    expect(await run()).toBe(false);
+    listed.mockResolvedValue([{ id: "m1", state: "ready" }] as never);
+    mockActive.mockResolvedValue(activeModel);
+    expect(await run()).toBe(false);
+    expect(mockLoad).toHaveBeenCalledTimes(1);
+  });
+
   it("loads the active model and reflects it — the assistant-only launch case", async () => {
     // init({ loadModel: false }) leaves a selected model unloaded; entering
     // chat must load it rather than claim there is no model.

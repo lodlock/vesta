@@ -126,6 +126,7 @@ export default function ChatScreen() {
   const stopRequested = useChatStore((s) => s.stopRequested);
   const modelLoaded = useChatStore((s) => s.modelLoaded);
   const modelBlocked = useChatStore((s) => s.modelBlocked);
+  const modelNotSelected = useChatStore((s) => s.modelNotSelected);
   const modelLoadError = useChatStore((s) => s.modelLoadError);
   const modelLoading = useChatStore((s) => s.modelLoading);
   const modelResting = useChatStore((s) => s.modelResting);
@@ -187,6 +188,8 @@ export default function ChatScreen() {
   // A remote ChatGPT-plan thread needs no local model: the composer is usable and the
   // "no model" banner is not this conversation's problem.
   const remoteThread = threadRouting.kind === "chatgpt_plan";
+  // A local model of its own: it loads with the next message, whatever is selected for all chats.
+  const threadOwnModel = threadRouting.kind === "override";
   const [pickerOpen, setPickerOpen] = useState(false);
   // This conversation's writing mode. A remote thread sends its own prompt, so it has none.
   const storedWriting = useWritingModeStore((s) => s.byConversation[conversationId]) ?? null;
@@ -425,14 +428,16 @@ export default function ChatScreen() {
       {!modelLoaded && !modelLoading && !remoteThread && (
         <TouchableOpacity
           style={styles.banner}
-          onPress={() => modelResting ? void useChatStore.getState().ensureModelLoaded().catch(() => {}) : router.navigate("/models")}
+          onPress={() => modelResting || threadOwnModel ? void useChatStore.getState().ensureModelLoaded().catch(() => {}) : router.navigate("/models")}
           activeOpacity={0.8}
           testID="model-banner"
         >
           <Text style={styles.bannerText}>
             {modelResting
               ? t(modelResting === "cancelled" ? "chat.model.cancelled" : "chat.model.resting")
-              : modelBlocked ?? modelLoadError ?? "No model yet — tap to download one"}
+              : threadOwnModel
+                ? modelLoadError ?? t("chat.model.threadOwn")
+                : modelBlocked ?? modelLoadError ?? t(modelNotSelected ? "chat.model.notSelected" : "chat.model.none")}
           </Text>
         </TouchableOpacity>
       )}
@@ -593,7 +598,9 @@ export default function ChatScreen() {
         // stall-recovery prompt (`docs/BUGS.md` #71).
         canStop={responding}
         stopping={stopLine !== null}
-        disabled={!modelLoaded && !modelLoading && !modelResting && !remoteThread}
+        // Never locked for want of a model (#177): the deterministic layers need none, and a
+        // message that does need one loads this chat's model or says what is missing.
+        disabled={false}
         // The shell's bar is below the composer and clears the system inset itself. It is gone
         // while the keyboard is open, when the padding below spans to the window's edge.
         bottomInset={keyboardHeight > 0 ? undefined : 0}

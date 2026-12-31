@@ -10,6 +10,8 @@ const mockDismissNotice = jest.fn();
 const mockStopGenerating = jest.fn();
 const mockSubmitUserInput = jest.fn();
 const mockRetryPlanTurn = jest.fn();
+let mockInputDisabled: boolean | null = null;
+let mockRouting: Record<string, { kind: string }> = {};
 let mockHeaderRight: (() => React.ReactElement) | null = null;
 let mockLastPlanAction: ((action: string, msg: { id: string }) => void) | null = null;
 
@@ -24,6 +26,7 @@ const mockChatState = {
   modelLoading: false,
   modelResting: "resting" as "resting" | "cancelled" | null,
   modelBlocked: null as string | null,
+  modelNotSelected: false,
   modelLoadError: null as string | null,
   error: "Oops" as string | null,
   notice: null as string | null,
@@ -90,8 +93,8 @@ jest.mock("../../lib/store/writing-mode-store", () => ({
 }));
 jest.mock("../../lib/store/thread-routing-store", () => ({
   useThreadRoutingStore: Object.assign(
-    (selector: (s: unknown) => unknown) => selector({ byConversation: {} }),
-    { getState: () => ({ byConversation: {} }) },
+    (selector: (s: unknown) => unknown) => selector({ byConversation: mockRouting }),
+    { getState: () => ({ byConversation: mockRouting }) },
   ),
 }));
 jest.mock("../../lib/llm/load-progress", () => ({
@@ -130,7 +133,8 @@ jest.mock("../../components/ChatInput", () => {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const React = require("react") as typeof import("react");
   return {
-    ChatInput: React.forwardRef(function ChatInputMock() {
+    ChatInput: React.forwardRef(function ChatInputMock(props: { disabled: boolean }) {
+      mockInputDisabled = props.disabled;
       return null;
     }),
   };
@@ -170,6 +174,9 @@ describe("ChatScreen", () => {
     mockChatState.modelLoaded = false;
     mockChatState.modelLoading = false;
     mockChatState.modelResting = "resting";
+    mockChatState.modelNotSelected = false;
+    mockRouting = {};
+    mockInputDisabled = null;
     mockChatState.messages = [];
     mockChatState.error = "Oops";
     mockEnsureModelLoaded.mockResolvedValue(undefined);
@@ -199,6 +206,30 @@ describe("ChatScreen", () => {
     await press(headerTree, "chat-settings-header");
     expect(mockNavigate).toHaveBeenCalledWith("/settings");
     await act(async () => { headerTree.unmount(); });
+  });
+
+  // BUGS #177: the field was locked and the banner said that there was no model.
+  it.each([
+    ["nothing installed", false, {}, "No model yet", "/models"],
+    ["installed, none selected", true, {}, "No model is selected", "/models"],
+    ["this chat has its own model", true, { c1: { kind: "override" } }, "This chat's own model", null],
+  ] as const)("can be written in without a loaded model: %s", async (_name, notSelected, routing, text, opens) => {
+    mockChatState.modelResting = null;
+    mockChatState.modelNotSelected = notSelected;
+    mockRouting = routing;
+    await act(async () => { tree = renderer.create(<ChatScreen />); });
+    expect(mockInputDisabled).toBe(false);
+    const banner = tree.root.findAll((n) => n.props.testID === "model-banner")[0]!;
+    expect(banner.findAll((n) => typeof n.props.children === "string").map((n) => n.props.children).join()).toContain(text);
+
+    mockEnsureModelLoaded.mockClear();
+    await press(tree, "model-banner");
+    if (opens) {
+      expect(mockNavigate).toHaveBeenCalledWith(opens);
+      expect(mockEnsureModelLoaded).not.toHaveBeenCalled();
+    } else {
+      expect(mockEnsureModelLoaded).toHaveBeenCalledTimes(1);
+    }
   });
 
   it("handles failing ensureModelLoaded on banner tap and alerts on failed manage_usage link", async () => {

@@ -45,8 +45,8 @@ changes it. Details belong in the document of the subsystem, faults in [BUGS.md]
 
 ## Next steps, in this order
 
-1. The locked chat (BUGS #177) and the song's name (BUGS #179). In YuE2-Android: songs that write their own score
-   (BUGS #178).
+1. The next app, with the unlocked chat (BUGS #177) and song names in local time (BUGS #179): both are in the code.
+   In YuE2-Android: songs that write their own score (BUGS #178).
 2. Faults that the owner reports from the phone. They come before everything else.
 3. The phone checks below, by the owner. Write each result into BUGS.md or the subsystem's document.
 4. Then new work: `DEVELOPMENT_INDEX.md`, and the "Open" table in [LIMITS.md](LIMITS.md).

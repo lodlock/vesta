@@ -18,7 +18,7 @@ import {
 import { FakeChatEngineSuspender } from "../chat-suspender";
 import { FakeMusicEngine } from "../fake-engine";
 import { MusicController } from "../controller";
-import { InMemoryMusicSongStore } from "../songs";
+import { InMemoryMusicSongStore, defaultSongTitle } from "../songs";
 import { FakeMusicAudioPlayer, FakeMusicFilePicker, FakeMusicSharer } from "../audio-and-share";
 
 const VALID_DRAFT = {
@@ -26,6 +26,11 @@ const VALID_DRAFT = {
   lyrics: "Secret verse line that must never appear in logs",
   abc: "X:1\nT:Secret Tune\nM:4/4\nK:C\nCDEF|",
 };
+
+it("names a song by the phone's own date and time, not UTC (#179)", () => {
+  expect(defaultSongTitle(new Date(2026, 11, 30, 19, 44).getTime())).toBe("Song 2026-12-30 19:44");
+  expect(defaultSongTitle(new Date(2027, 0, 1, 0, 5).getTime())).toBe("Song 2027-01-01 00:05");
+});
 
 describe("music settings and validation", () => {
   it("keeps PackContract defaults with strict NPU device", () => {

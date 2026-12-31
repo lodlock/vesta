@@ -27,10 +27,11 @@ export function extractSongLibraryId(song: Pick<MusicSongRecord, "id" | "filePat
   return song.id;
 }
 
+/** The name a new song gets: the phone's own date and time (#179). */
 export function defaultSongTitle(createdAt: number): string {
   const d = new Date(createdAt);
   const pad = (n: number) => String(n).padStart(2, "0");
-  return `Song ${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`;
+  return `Song ${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
 interface SongRow {

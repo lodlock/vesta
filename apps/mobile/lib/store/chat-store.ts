@@ -84,6 +84,7 @@ import * as FileSystem from "expo-file-system/legacy";
 import {
   ensureLegacyMigration,
   getActiveModel,
+  listInstalled,
   setModelState,
 } from "../models/model-registry";
 import type { InstalledModel } from "../models/types";
@@ -228,6 +229,8 @@ interface ChatState {
   modelLoading: boolean;
   /** Why the selected model can never load in this app: its engine is not part of it. */
   modelBlocked: string | null;
+  /** Models are installed, but none is selected (an explicit Unload clears the selection). */
+  modelNotSelected: boolean;
   /** Why the selected model failed to load (shown on the chat banner). */
   modelLoadError: string | null;
   /** LODNARB unloaded the selected model to free memory. Null once a model is loaded. */
@@ -425,6 +428,14 @@ export const useChatStore = create<ChatState>((set, get) => {
   // Shared by `sendMessage` and `retryPlanTurn`, so a retried ChatGPT-plan turn goes through
   // exactly the same pipeline (deterministic layers, routing, persistence) as the original —
   // only without adding its user message a second time.
+  const anyModelReady = async (): Promise<boolean> => {
+    try {
+      return (await listInstalled()).some((m) => m.state === "ready");
+    } catch {
+      return false;
+    }
+  };
+
   /** The load behind `ensureModelLoaded`, which is its only caller. */
   const loadSelectedModel = async (): Promise<void> => {
     // Never load a chat model while a system owner (e.g. phone test or music generation) holds the engine.
@@ -435,6 +446,8 @@ export const useChatStore = create<ChatState>((set, get) => {
       if (currentEngineOwner()?.surface === "system") return;
       await ensureLegacyMigration();
       active = await getActiveModel();
+      // For the banner only: "none selected" is not "none installed" (#177). Unread counts as none installed.
+      set({ modelNotSelected: active === null && (await anyModelReady()) });
       if (active && !isLoaded()) {
         const musicStore = require("../music/store") as typeof import("../music/store");
         await musicStore.runMusicRecoveryBeforeChatLoad({
@@ -967,11 +980,13 @@ export const useChatStore = create<ChatState>((set, get) => {
           showPlanFailure(conversationId, response.planFailure, undefined, language, stillLive);
           return;
         }
+        // The orchestrator's fixed words for "nothing to generate with", in words that say what to do.
+        const shown = response.error === "No model loaded" ? t("chat.model.noAnswer") : response.error;
         set({
           isGenerating: false,
           generatingConversationId: null,
           streamingText: "",
-          error: response.error,
+          error: shown,
         });
         if (response.failure) {
           const failureMsg: Message = {
@@ -988,7 +1003,7 @@ export const useChatStore = create<ChatState>((set, get) => {
           if (failureClass !== "user-cancelled" && terminal !== "cancelled") {
             void captureFault({
               kind: "failedAnswer", code: failureClass ?? terminal, conversationId, messageId: failureMsg.id,
-              message: [reason, detail].filter(Boolean).join("\n"), shown: response.error,
+              message: [reason, detail].filter(Boolean).join("\n"), shown,
             });
           }
         }
@@ -1097,6 +1112,7 @@ export const useChatStore = create<ChatState>((set, get) => {
   // composer must work meanwhile, and "no model" would be a claim (#152).
   modelLoading: true,
   modelBlocked: null,
+  modelNotSelected: false,
   modelLoadError: null,
   modelResting: null,
   modelPath: null,

@@ -236,3 +236,10 @@ describe("two conversations, one active chat owner", () => {
     expect(useChatStore.getState().generatingConversationId).toBeNull();
   });
 });
+
+it("says what to do when no model is there to answer, and is free for the next message (#177)", async () => {
+  mockProcess.mockResolvedValueOnce({ type: "error", error: "No model loaded" });
+  await useChatStore.getState().sendMessage("Hello");
+  expect(useChatStore.getState().error).toContain("Choose a model in Models");
+  expect(useChatStore.getState().isGenerating).toBe(false);
+});
