@@ -81,6 +81,10 @@ describe("Music R8 keep rules check (Brief 079 Part A)", () => {
       "pauseGeneration",
       "unfinished",
       "resume",
+      "enqueue",
+      "removeQueued",
+      "holdQueue",
+      "checkQueue",
     ]) {
       expect(kt).toContain(symbol);
     }

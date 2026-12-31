@@ -5,6 +5,7 @@ import { NativeEventEmitter, NativeModules, Platform } from "react-native";
 import type {
   MusicEngineError,
   MusicEngineState,
+  MusicEnqueueResult,
   MusicFixAvailability,
   MusicJobResult,
   MusicMelodyMidiResult,
@@ -12,6 +13,7 @@ import type {
   MusicModelActionResult,
   MusicModelTransferStatus,
   MusicPreflightResult,
+  MusicQueueState,
   MusicRetagResult,
   MusicScoreCompareResult,
   MusicScoreDurationResult,
@@ -95,6 +97,11 @@ export interface LodnarbMusicNative {
   listUnfinished?(): Promise<MusicUnfinishedSong[]>;
   resume?(libraryId: string, jobId: string, heat: string): Promise<MusicStartResult>;
   deleteUnfinished?(libraryId: string): Promise<boolean>;
+  enqueue?(request: MusicJobRequest): Promise<MusicEnqueueResult>;
+  removeQueued?(libraryId: string): Promise<boolean>;
+  holdQueue?(hold: boolean): Promise<void>;
+  checkQueue?(nowId: string | null): Promise<void>;
+  getQueueState?(): Promise<MusicQueueState>;
   addListener?(eventName: string): void;
   removeListeners?(count: number): void;
 }

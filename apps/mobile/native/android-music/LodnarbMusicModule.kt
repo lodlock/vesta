@@ -15,6 +15,7 @@ import com.postcog.yue2.core.abc.MidiFile
 import com.postcog.yue2.core.abc.NativeAbc
 import com.postcog.yue2.core.abc.convert.ScoreComparison
 import com.postcog.yue2.core.engine.ComputeDevice
+import com.postcog.yue2.core.engine.CoolDown
 import com.postcog.yue2.core.engine.EndingPlan
 import com.postcog.yue2.core.engine.EngineOptions
 import com.postcog.yue2.core.engine.EngineRequest
@@ -541,6 +542,157 @@ class LodnarbMusicModule(reactContext: ReactApplicationContext) : ReactContextBa
                 promise.resolve(ok)
             } catch (_: Throwable) {
                 promise.resolve(false)
+            }
+        }
+    }
+
+    @ReactMethod
+    fun enqueue(requestMap: ReadableMap, promise: Promise) {
+        val validated = readValidatedRequest(requestMap)
+        val validationError = MusicBridgeCore.validateRequest(validated)
+        if (validationError != null) {
+            promise.resolve(Arguments.createMap().apply {
+                putBoolean("ok", false)
+                putNull("id")
+                putString("errorMessage", validationError)
+            })
+            return
+        }
+        val backbone = ModelManifest.BACKBONES.firstOrNull { it.id == validated.modelId }
+        if (backbone == null) {
+            promise.resolve(Arguments.createMap().apply {
+                putBoolean("ok", false)
+                putNull("id")
+                putString("errorMessage", "Unknown model id")
+            })
+            return
+        }
+        val songRequest = try {
+            SongRequest(
+                style = validated.style,
+                lyrics = validated.lyrics,
+                cot = Cot.fromWire(validated.score),
+                seed = validated.seed,
+                abc = validated.abc?.takeIf { it.isNotBlank() },
+                cfgScale = validated.guidance,
+            )
+        } catch (e: IllegalArgumentException) {
+            promise.resolve(Arguments.createMap().apply {
+                putBoolean("ok", false)
+                putNull("id")
+                putString("errorMessage", MusicBridgeCore.redactSongText(e.message, validated.style, validated.lyrics, validated.abc))
+            })
+            return
+        }
+        val options = try {
+            EngineOptions(
+                durationSeconds = validated.seconds,
+                steps = validated.steps,
+                outputFormat = validated.format,
+                cpuThreads = validated.cpuThreads,
+                device = ComputeDevice.fromWire(validated.device),
+                powerMode = NpuPowerMode.fromWire(validated.power),
+                npuSessions = NpuSessions.fromWire(validated.npuSessions),
+                endWithScore = validated.endWithScore,
+                faults = FaultMode.fromWire(validated.faults),
+                heat = HeatMode.fromWire(validated.heat),
+                adherenceMode = ScoreAdherenceMode.fromWire(validated.adherenceMode),
+                abcSampling = validated.abcSampling?.let(::toSamplingParams),
+                semanticSampling = validated.semanticSampling?.let(::toSamplingParams),
+                lmSeed = validated.lmSeed,
+            )
+        } catch (e: IllegalArgumentException) {
+            promise.resolve(Arguments.createMap().apply {
+                putBoolean("ok", false)
+                putNull("id")
+                putString("errorMessage", "Invalid engine settings.")
+            })
+            return
+        }
+        val err = studio.enqueue(songRequest, options, backbone)
+        if (err != null) {
+            promise.resolve(Arguments.createMap().apply {
+                putBoolean("ok", false)
+                putNull("id")
+                putString("errorMessage", MusicBridgeCore.redactSongText(err, validated.style, validated.lyrics, validated.abc))
+            })
+            return
+        }
+        val newestId = studio.library.queued().lastOrNull()?.first
+        promise.resolve(Arguments.createMap().apply {
+            putBoolean("ok", true)
+            if (newestId != null) putString("id", newestId) else putNull("id")
+            putNull("errorMessage")
+        })
+    }
+
+    @ReactMethod
+    fun removeQueued(libraryId: String, promise: Promise) {
+        worker.execute {
+            try {
+                val safeDir = MusicLibraryCleanup.resolveSafeSongDir(studio.outputs, libraryId)
+                if (safeDir == null) {
+                    promise.resolve(false)
+                    return@execute
+                }
+                studio.removeQueued(libraryId)
+                promise.resolve(true)
+            } catch (_: Throwable) {
+                promise.resolve(false)
+            }
+        }
+    }
+
+    @ReactMethod
+    fun holdQueue(hold: Boolean, promise: Promise) {
+        studio.holdQueue(hold)
+        promise.resolve(null)
+    }
+
+    @ReactMethod
+    fun checkQueue(nowId: String?, promise: Promise) {
+        studio.checkQueue(nowId?.takeIf { it.isNotBlank() })
+        promise.resolve(null)
+    }
+
+    @ReactMethod
+    fun getQueueState(promise: Promise) {
+        worker.execute {
+            try {
+                val arr = Arguments.createArray()
+                for ((id, job) in studio.library.queued()) {
+                    arr.pushMap(Arguments.createMap().apply {
+                        putString("id", id)
+                        putDouble("seconds", job.options.durationSeconds)
+                        putString("modelId", job.backbone)
+                        putString("format", job.options.outputFormat)
+                        putString("score", job.request.cot.wire)
+                        putBoolean("isFix", job.fix != null)
+                        putBoolean("newEnding", job.fix?.newEnding == true)
+                    })
+                }
+                val (status, battery) = studio.heatNow()
+                promise.resolve(Arguments.createMap().apply {
+                    putArray("items", arr)
+                    putBoolean("held", studio.queueHeld)
+                    val wait = studio.queueHostWait
+                    if (wait != null) putString("hostWait", wait) else putNull("hostWait")
+                    val note = studio.queueNote
+                    if (note != null) putString("note", note) else putNull("note")
+                    putInt("thermalStatus", status)
+                    if (!battery.isNaN()) putDouble("batteryC", battery) else putNull("batteryC")
+                    putBoolean("cool", CoolDown.cool(status, battery))
+                })
+            } catch (_: Throwable) {
+                promise.resolve(Arguments.createMap().apply {
+                    putArray("items", Arguments.createArray())
+                    putBoolean("held", studio.queueHeld)
+                    putNull("hostWait")
+                    putNull("note")
+                    putInt("thermalStatus", 0)
+                    putNull("batteryC")
+                    putBoolean("cool", true)
+                })
             }
         }
     }

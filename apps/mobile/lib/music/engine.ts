@@ -260,6 +260,32 @@ export interface MusicUnfinishedSong {
   progressText: string;
 }
 
+export interface MusicQueuedItem {
+  id: string;
+  seconds: number;
+  modelId: string;
+  format: string;
+  score: string;
+  isFix: boolean;
+  newEnding: boolean;
+}
+
+export interface MusicQueueState {
+  items: MusicQueuedItem[];
+  held: boolean;
+  hostWait: string | null;
+  note: string | null;
+  thermalStatus: number;
+  batteryC: number | null;
+  cool: boolean;
+}
+
+export interface MusicEnqueueResult {
+  ok: boolean;
+  id: string | null;
+  errorMessage: string | null;
+}
+
 export interface MusicModelDownloadOptions {
   resume?: boolean;
 }
@@ -330,6 +356,11 @@ export interface MusicEngine {
   listUnfinished?(): Promise<MusicUnfinishedSong[]>;
   resume?(libraryId: string, jobId: string, heat: string): Promise<MusicStartResult>;
   deleteUnfinished?(libraryId: string): Promise<boolean>;
+  enqueue?(request: MusicJobRequest): Promise<MusicEnqueueResult>;
+  removeQueued?(libraryId: string): Promise<boolean>;
+  holdQueue?(hold: boolean): Promise<void>;
+  checkQueue?(nowId?: string | null): Promise<void>;
+  getQueueState?(): Promise<MusicQueueState>;
   readonly models: MusicModelsApi;
   subscribe?(listener: (state: MusicEngineState) => void): () => void;
   subscribeModels?(listener: (snapshot: MusicModelsSnapshot) => void): () => void;

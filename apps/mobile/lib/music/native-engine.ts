@@ -13,6 +13,7 @@ import {
 import type {
   MusicEngine,
   MusicEngineState,
+  MusicEnqueueResult,
   MusicFixAvailability,
   MusicJobResult,
   MusicMelodyMidiResult,
@@ -23,6 +24,7 @@ import type {
   MusicModelsApi,
   MusicModelsSnapshot,
   MusicPreflightResult,
+  MusicQueueState,
   MusicRetagResult,
   MusicScoreCompareResult,
   MusicScoreDurationResult,
@@ -317,6 +319,40 @@ export class NativeMusicEngine implements MusicEngine {
 
   async deleteUnfinished(libraryId: string): Promise<boolean> {
     return (await this.native.deleteUnfinished?.(libraryId)) ?? false;
+  }
+
+  async enqueue(request: MusicJobRequest): Promise<MusicEnqueueResult> {
+    if (!this.native.enqueue) {
+      return { ok: false, id: null, errorMessage: NOT_IN_BUILD_ERROR.detail };
+    }
+    return this.native.enqueue(request);
+  }
+
+  async removeQueued(libraryId: string): Promise<boolean> {
+    return (await this.native.removeQueued?.(libraryId)) ?? false;
+  }
+
+  async holdQueue(hold: boolean): Promise<void> {
+    await this.native.holdQueue?.(hold);
+  }
+
+  async checkQueue(nowId?: string | null): Promise<void> {
+    await this.native.checkQueue?.(nowId ?? null);
+  }
+
+  async getQueueState(): Promise<MusicQueueState> {
+    if (!this.native.getQueueState) {
+      return {
+        items: [],
+        held: false,
+        hostWait: null,
+        note: null,
+        thermalStatus: 0,
+        batteryC: null,
+        cool: true,
+      };
+    }
+    return this.native.getQueueState();
   }
 
   subscribe(listener: (state: MusicEngineState) => void): () => void {

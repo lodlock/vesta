@@ -50,6 +50,7 @@ export interface ChatEngineSuspender {
   readonly isFake: boolean;
   suspend(reason: MusicSuspendReason): Promise<ChatSuspendToken>;
   restore(token: ChatSuspendToken, opts?: { claim?: EngineClaim }): Promise<void>;
+  isBusy?(): boolean;
   cancelHash?(): void;
 }
 
@@ -206,6 +207,10 @@ export class RealChatEngineSuspender implements ChatEngineSuspender {
   constructor(ports: RealSuspenderPorts = createDefaultRealSuspenderPorts()) {
     this.ports = ports;
     this.now = ports.now ?? Date.now;
+  }
+
+  isBusy(): boolean {
+    return Boolean(this.ports.isBusy?.() || this.ports.isModelLoading?.());
   }
 
   async suspend(reason: MusicSuspendReason): Promise<ChatSuspendToken> {

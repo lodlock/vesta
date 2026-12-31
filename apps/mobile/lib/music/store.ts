@@ -23,6 +23,7 @@ import {
   FakeChatEngineSuspender,
   RealChatEngineSuspender,
   type ChatEngineSuspender,
+  type ChatSuspendToken,
 } from "./chat-suspender";
 import { MusicController, type MusicRunOutcome } from "./controller";
 import type {
@@ -34,6 +35,7 @@ import type {
   MusicMemoryEstimateResult,
   MusicModelsSnapshot,
   MusicPreflightResult,
+  MusicQueueState,
   MusicRetagResult,
   MusicScoreCompareResult,
   MusicSongDetailsResult,
@@ -555,6 +557,90 @@ function formatProgressWithHeat(state: MusicEngineState): string {
 
 export type MusicStatusTone = "idle" | "running" | "success" | "warning" | "danger";
 
+const EMPTY_QUEUE: MusicQueueState = {
+  items: [],
+  held: false,
+  hostWait: null,
+  note: null,
+  thermalStatus: 0,
+  batteryC: null,
+  cool: true,
+};
+
+let queueToken: ChatSuspendToken | null = null;
+let queueJobId: string | null = null;
+
+async function handleQueuedJobFinished(engineState: MusicEngineState): Promise<void> {
+  const finishedJobId = engineState.jobId;
+  if (!finishedJobId) return;
+
+  if (engineState.status === "completed") {
+    const res = await deps.engine.result(finishedJobId).catch(() => null);
+    if (res) {
+      const createdAt = Date.now();
+      const s = useMusicAddonStore.getState().config.settings;
+      await deps.songStore
+        .save({
+          id: finishedJobId,
+          title: `Song ${new Date(createdAt).toISOString().slice(0, 16).replace("T", " ")}`,
+          filePath: res.filePath,
+          format: res.format,
+          durationSeconds: res.durationSeconds,
+          sizeBytes: res.sizeBytes,
+          createdAt,
+          updatedAt: createdAt,
+          deviceUsed: res.deviceUsed,
+          modelId: s.model,
+          seed: s.seed ?? 0,
+          steps: s.steps,
+          score: s.score,
+          guidance: s.guidance,
+          faultCount: res.faults.length,
+          styleBytes: 0,
+          lyricsBytes: 0,
+          abcBytes: 0,
+        })
+        .catch(() => undefined);
+    }
+    const [songs, queue] = await Promise.all([
+      deps.songStore.list().catch(() => useMusicAddonStore.getState().songs),
+      deps.engine.getQueueState?.().catch(() => EMPTY_QUEUE) ?? Promise.resolve(EMPTY_QUEUE),
+    ]);
+    useMusicAddonStore.setState({ songs, queue });
+
+    if (queueToken !== null && queue.items.length > 0 && !queue.held && queue.cool) {
+      // Next queued song follows immediately: KEEP the chat suspended!
+      queueJobId = queue.items[0].id;
+      await saveActiveSongMarker({
+        jobId: queueJobId,
+        suspendToken: queueToken,
+        startedAt: Date.now(),
+        stage: "running",
+        outputDirsBeforeStart: [],
+      }).catch(() => undefined);
+      await deps.engine.checkQueue?.(null).catch(() => undefined);
+      return;
+    }
+  }
+
+  // Every other exit (queue empty, held, waiting to cool, cancelled, failed, paused):
+  // ALWAYS restore the chat model and clear the marker.
+  const tokenToRestore = queueToken;
+  queueToken = null;
+  queueJobId = null;
+  const native = deps.engine as { setAdmitReason?: (r: string | null) => Promise<void> };
+  await native.setAdmitReason?.("waiting for the chat model").catch(() => undefined);
+  if (tokenToRestore) {
+    await deps.suspender.restore(tokenToRestore).catch(() => undefined);
+  }
+  await clearActiveSongMarker().catch(() => undefined);
+  const [unfinishedSongs, queue] = await Promise.all([
+    deps.engine.listUnfinished?.().catch(() => []) ?? Promise.resolve([]),
+    deps.engine.getQueueState?.().catch(() => EMPTY_QUEUE) ?? Promise.resolve(EMPTY_QUEUE),
+  ]);
+  useMusicAddonStore.setState({ unfinishedSongs, queue });
+}
+
 export interface MusicStoreState {
   loaded: boolean;
   config: MusicAddonConfig;
@@ -564,6 +650,7 @@ export interface MusicStoreState {
   models: MusicModelsSnapshot;
   songs: MusicSongRecord[];
   unfinishedSongs: MusicUnfinishedSong[];
+  queue: MusicQueueState;
   fixInfoBySongId: Record<string, MusicFixAvailability>;
   isPausable: boolean;
   playback: MusicPlaybackState;
@@ -603,6 +690,12 @@ export interface MusicStoreState {
   deleteUnfinished: (libraryId: string) => Promise<void>;
   loadFixInfo: (song: MusicSongRecord) => Promise<MusicFixAvailability>;
   fixSong: (song: MusicSongRecord, newEnding: boolean) => Promise<MusicRunOutcome>;
+  refreshQueue: () => Promise<MusicQueueState>;
+  addToQueue: () => Promise<boolean>;
+  removeFromQueue: (id: string) => Promise<void>;
+  holdQueue: (hold: boolean) => Promise<void>;
+  startQueuedNow: (id: string) => Promise<{ admitted: boolean; reason?: string }>;
+  admitQueueIfReady: (nowId?: string) => Promise<{ admitted: boolean; reason?: string }>;
   refreshModels: () => Promise<void>;
   downloadModel: (modelId: MusicModelId) => Promise<void>;
   resumeModel: (modelId: MusicModelId) => Promise<void>;
@@ -684,6 +777,18 @@ function attachSubscriptions(): void {
             : prev.statusText,
           statusTone: running ? "running" : prev.statusTone,
         }));
+        if (
+          queueToken !== null &&
+          queueJobId !== null &&
+          engineState.jobId === queueJobId &&
+          (engineState.status === "completed" ||
+            engineState.status === "cancelled" ||
+            engineState.status === "failed" ||
+            engineState.status === "paused")
+        ) {
+          queueJobId = null;
+          void handleQueuedJobFinished(engineState);
+        }
       })
     : null;
   unsubModels = deps.engine.subscribeModels
@@ -777,6 +882,8 @@ export function resetMusicDependenciesForTests(): void {
   unsubPlayer = null;
   hydratePromise = null;
   pendingTransfer = null;
+  queueToken = null;
+  queueJobId = null;
   resetMusicRecoveryForTests();
   useMusicAddonStore.setState({
     loaded: false,
@@ -787,6 +894,7 @@ export function resetMusicDependenciesForTests(): void {
     models: EMPTY_MODELS,
     songs: [],
     unfinishedSongs: [],
+    queue: EMPTY_QUEUE,
     fixInfoBySongId: {},
     isPausable: false,
     playback: IDLE_PLAYBACK,
@@ -820,6 +928,7 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
   models: EMPTY_MODELS,
   songs: [],
   unfinishedSongs: [],
+  queue: EMPTY_QUEUE,
   fixInfoBySongId: {},
   isPausable: false,
   playback: IDLE_PLAYBACK,
@@ -848,11 +957,12 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
       attachSubscriptions();
       const raw = await getConfig(MUSIC_ADDON_CONFIG_KEY);
       const config = parseMusicAddonConfig(raw);
-      const [models, freeBytes, songs, unfinishedSongs] = await Promise.all([
+      const [models, freeBytes, songs, unfinishedSongs, queue] = await Promise.all([
         deps.engine.models.list().catch(() => EMPTY_MODELS.models),
         deps.engine.models.freeBytes().catch(() => null),
         deps.songStore.list().catch(() => []),
         deps.engine.listUnfinished?.().catch(() => []) ?? Promise.resolve([]),
+        deps.engine.getQueueState?.().catch(() => EMPTY_QUEUE) ?? Promise.resolve(EMPTY_QUEUE),
       ]);
       const available = deps.engine.isFake || createDefaultMusicEngine().available;
       const ready = isRequiredModelSetInstalled(models, config.settings.model);
@@ -910,6 +1020,7 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
         models: { models, freeBytes, activeTransferId: null },
         songs,
         unfinishedSongs,
+        queue,
         isFakeEngine: deps.engine.isFake || deps.suspender.isFake,
         isFakePlayer: deps.player.isFake,
         engineAvailable: available,
@@ -1998,10 +2109,120 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
     set({ songs, songsStatusText: "" });
   },
 
+  refreshQueue: async () => {
+    const queue = (await deps.engine.getQueueState?.().catch(() => EMPTY_QUEUE)) ?? EMPTY_QUEUE;
+    set({ queue });
+    return queue;
+  },
+
+  addToQueue: async () => {
+    const { config, draft } = get();
+    const validation = validateMusicInput(config.settings, draft);
+    if (validation.length > 0) {
+      const fieldErrors = Object.fromEntries(
+        validation.map((e) => [e.field, t(VALIDATION_KEYS[e.code])]),
+      );
+      set({ fieldErrors, statusText: t("music.status.invalid"), statusTone: "warning" });
+      return false;
+    }
+    if (!deps.engine.enqueue) {
+      set({ statusText: t("music.queue.addFailed", { reason: t("music.addons.engineMissing") }), statusTone: "warning" });
+      return false;
+    }
+    const req = buildMusicJobRequest(`q-${Date.now()}`, config.settings, draft);
+    const res = await deps.engine.enqueue(req);
+    if (!res.ok) {
+      set({ statusText: t("music.queue.addFailed", { reason: res.errorMessage ?? t("music.error.engineFailed") }), statusTone: "warning" });
+      return false;
+    }
+    await get().refreshQueue();
+    set({ statusText: t("music.queue.added"), statusTone: "success" });
+    return true;
+  },
+
+  removeFromQueue: async (id) => {
+    await deps.engine.removeQueued?.(id).catch(() => false);
+    await get().refreshQueue();
+  },
+
+  holdQueue: async (hold) => {
+    await deps.engine.holdQueue?.(hold).catch(() => undefined);
+    const queue = await get().refreshQueue();
+    if (hold && queueToken !== null && !get().isRunning) {
+      const tok = queueToken;
+      queueToken = null;
+      queueJobId = null;
+      const native = deps.engine as { setAdmitReason?: (r: string | null) => Promise<void> };
+      await native.setAdmitReason?.("waiting for the chat model").catch(() => undefined);
+      await deps.suspender.restore(tok).catch(() => undefined);
+      await clearActiveSongMarker().catch(() => undefined);
+    } else if (!hold && queue.items.length > 0 && queue.cool && !get().isRunning) {
+      await get().admitQueueIfReady();
+    }
+  },
+
+  startQueuedNow: async (id) => get().admitQueueIfReady(id),
+
+  admitQueueIfReady: async (nowId) => {
+    const queue = await get().refreshQueue();
+    const native = deps.engine as { setAdmitReason?: (r: string | null) => Promise<void> };
+    if (deps.suspender.isBusy?.()) {
+      await native.setAdmitReason?.("waiting for the current chat answer to finish").catch(() => undefined);
+      return { admitted: false, reason: "chat_busy" };
+    }
+    if (get().isRunning) {
+      return { admitted: false, reason: "running" };
+    }
+    const ready = queue.items.length > 0 && (Boolean(nowId) || (!queue.held && queue.cool));
+    if (!ready) {
+      if (queueToken !== null) {
+        const tok = queueToken;
+        queueToken = null;
+        queueJobId = null;
+        await native.setAdmitReason?.("waiting for the chat model").catch(() => undefined);
+        await deps.suspender.restore(tok).catch(() => undefined);
+        await clearActiveSongMarker().catch(() => undefined);
+      }
+      return {
+        admitted: false,
+        reason: queue.items.length === 0 ? "empty" : queue.held ? "held" : "cooling",
+      };
+    }
+    const targetId = nowId ?? queue.items[0].id;
+    if (queueToken === null) {
+      try {
+        queueToken = await deps.suspender.suspend({
+          jobId: targetId,
+          device: get().config.settings.device,
+        });
+      } catch {
+        return { admitted: false, reason: "suspend_failed" };
+      }
+      await saveActiveSongMarker({
+        jobId: targetId,
+        suspendToken: queueToken,
+        startedAt: Date.now(),
+        stage: "running",
+        outputDirsBeforeStart: [],
+      }).catch(() => undefined);
+    }
+    queueJobId = targetId;
+    await native.setAdmitReason?.(null).catch(() => undefined);
+    await deps.engine.checkQueue?.(nowId ?? null).catch(() => undefined);
+    await get().refreshQueue();
+    return { admitted: true };
+  },
+
   deleteAllSongTexts: async () => {
     const removed = await deps.songTextStore.clearAll();
     await deps.engine.scrubAllSongTexts?.().catch(() => 0);
+    const [unfinishedSongs, queue] = await Promise.all([
+      deps.engine.listUnfinished?.().catch(() => []) ?? Promise.resolve([]),
+      deps.engine.getQueueState?.().catch(() => EMPTY_QUEUE) ?? Promise.resolve(EMPTY_QUEUE),
+    ]);
     set({
+      unfinishedSongs,
+      queue,
       statusText: t("music.status.textsDeleted", { count: removed }),
       statusTone: "success",
     });

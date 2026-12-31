@@ -19,6 +19,7 @@ import type {
   MusicEngine,
   MusicEngineError,
   MusicEngineState,
+  MusicEnqueueResult,
   MusicFixAvailability,
   MusicJobResult,
   MusicMelodyMidiResult,
@@ -30,6 +31,8 @@ import type {
   MusicModelsSnapshot,
   MusicPreflightFinding,
   MusicPreflightResult,
+  MusicQueuedItem,
+  MusicQueueState,
   MusicRetagResult,
   MusicScoreCompareResult,
   MusicScoreDurationResult,
@@ -101,6 +104,11 @@ export class FakeMusicEngine implements MusicEngine {
   private songTagsById = new Map<string, MusicSongTags>();
   private fixAvailabilityById = new Map<string, MusicFixAvailability>();
   private unfinishedMap = new Map<string, MusicUnfinishedSong>();
+  private queueItems: Array<{ item: MusicQueuedItem; request: MusicJobRequest }> = [];
+  private queueHeld = false;
+  private queueCool = true;
+  private queueSeq = 1;
+  private queueHostWait: string | null = null;
   private stateListeners = new Set<(state: MusicEngineState) => void>();
   private modelListeners = new Set<(snapshot: MusicModelsSnapshot) => void>();
   private modelStates = new Map<MusicModelId, MusicModelState>();
@@ -194,6 +202,10 @@ export class FakeMusicEngine implements MusicEngine {
       error: null,
     });
     this.emitModels();
+  }
+
+  setQueueCoolForTest(cool: boolean): void {
+    this.queueCool = cool;
   }
 
   setFixAvailability(libraryId: string, info: MusicFixAvailability): void {
@@ -755,6 +767,63 @@ export class FakeMusicEngine implements MusicEngine {
 
   async deleteUnfinished(libraryId: string): Promise<boolean> {
     return this.unfinishedMap.delete(libraryId);
+  }
+
+  async scrubAllSongTexts(): Promise<number> {
+    const count = this.unfinishedMap.size + this.queueItems.length;
+    this.unfinishedMap.clear();
+    this.queueItems = [];
+    return count;
+  }
+
+  async enqueue(request: MusicJobRequest): Promise<MusicEnqueueResult> {
+    const id = `q-${this.queueSeq++}`;
+    this.queueItems.push({
+      item: {
+        id,
+        seconds: request.seconds,
+        modelId: request.model,
+        format: request.format,
+        score: request.score,
+        isFix: false,
+        newEnding: false,
+      },
+      request: { ...request, jobId: id },
+    });
+    return { ok: true, id, errorMessage: null };
+  }
+
+  async removeQueued(libraryId: string): Promise<boolean> {
+    const before = this.queueItems.length;
+    this.queueItems = this.queueItems.filter((q) => q.item.id !== libraryId);
+    return this.queueItems.length < before;
+  }
+
+  async holdQueue(hold: boolean): Promise<void> {
+    this.queueHeld = hold;
+  }
+
+  async checkQueue(nowId?: string | null): Promise<void> {
+    if (this.queueItems.length === 0) return;
+    if (this.currentState.status === "running" || this.currentState.status === "cancelling") return;
+    const ready = Boolean(nowId) || (!this.queueHeld && this.queueCool);
+    if (!ready) return;
+    const idx = nowId ? this.queueItems.findIndex((q) => q.item.id === nowId) : 0;
+    const picked = idx >= 0 ? this.queueItems.splice(idx, 1)[0] : this.queueItems.shift();
+    if (!picked) return;
+    await this.start(picked.request);
+  }
+
+  async getQueueState(): Promise<MusicQueueState> {
+    return {
+      items: this.queueItems.map((q) => ({ ...q.item })),
+      held: this.queueHeld,
+      hostWait: this.queueHostWait,
+      note: null,
+      thermalStatus: this.queueCool ? 0 : 2,
+      batteryC: this.queueCool ? 29 : 37,
+      cool: this.queueCool,
+    };
   }
 
   private scheduleAutoRun(request: MusicJobRequest): void {

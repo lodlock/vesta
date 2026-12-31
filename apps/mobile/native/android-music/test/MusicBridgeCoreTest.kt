@@ -200,4 +200,21 @@ class MusicBridgeCoreTest {
         assertEquals("part of its score written", MusicBridgeCore.formatUnfinishedProgress(0.0, false, 0, 32, true))
         assertEquals("stopped before any music was written", MusicBridgeCore.formatUnfinishedProgress(0.0, false, 0, 32, false))
     }
+
+    @Test fun `decides Part D queue admission and chat retention cleanly`() {
+        assertTrue(MusicBridgeCore.shouldAdmitQueue(hasQueued = true, held = false, running = false, isCool = true, forceStart = false, chatBusy = false))
+        assertFalse(MusicBridgeCore.shouldAdmitQueue(hasQueued = true, held = false, running = false, isCool = true, forceStart = false, chatBusy = true))
+        assertFalse(MusicBridgeCore.shouldAdmitQueue(hasQueued = true, held = true, running = false, isCool = true, forceStart = false, chatBusy = false))
+        assertTrue(MusicBridgeCore.shouldAdmitQueue(hasQueued = true, held = true, running = false, isCool = false, forceStart = true, chatBusy = false))
+        assertFalse(MusicBridgeCore.shouldAdmitQueue(hasQueued = true, held = false, running = true, isCool = true, forceStart = true, chatBusy = false))
+        assertFalse(MusicBridgeCore.shouldAdmitQueue(hasQueued = false, held = false, running = false, isCool = true, forceStart = true, chatBusy = false))
+
+        assertTrue(MusicBridgeCore.shouldKeepChatSuspendedAfterSong(hasMoreQueued = true, held = false, isCool = true, outcomeStatus = "completed"))
+        assertFalse(MusicBridgeCore.shouldKeepChatSuspendedAfterSong(hasMoreQueued = true, held = true, isCool = true, outcomeStatus = "completed"))
+        assertFalse(MusicBridgeCore.shouldKeepChatSuspendedAfterSong(hasMoreQueued = true, held = false, isCool = false, outcomeStatus = "completed"))
+        assertFalse(MusicBridgeCore.shouldKeepChatSuspendedAfterSong(hasMoreQueued = false, held = false, isCool = true, outcomeStatus = "completed"))
+        assertFalse(MusicBridgeCore.shouldKeepChatSuspendedAfterSong(hasMoreQueued = true, held = false, isCool = true, outcomeStatus = "failed"))
+        assertFalse(MusicBridgeCore.shouldKeepChatSuspendedAfterSong(hasMoreQueued = true, held = false, isCool = true, outcomeStatus = "cancelled"))
+        assertFalse(MusicBridgeCore.shouldKeepChatSuspendedAfterSong(hasMoreQueued = true, held = false, isCool = true, outcomeStatus = "paused"))
+    }
 }

@@ -213,6 +213,27 @@ export default function MusicScreen() {
   const handlers = useMemo<Record<string, ActionHandler>>(
     () => ({
       "music.generate": () => useMusicAddonStore.getState().generate(),
+      "music.queue.add": () => useMusicAddonStore.getState().addToQueue(),
+      "music.queue.hold": ({ staticParams }) => {
+        const hold = staticParams?.hold;
+        if (typeof hold === "boolean") {
+          return useMusicAddonStore.getState().holdQueue(hold);
+        }
+      },
+      "music.queue.startNow": ({ staticParams }) => {
+        const libraryId = staticParams?.libraryId;
+        if (typeof libraryId === "string") {
+          return useMusicAddonStore.getState().startQueuedNow(libraryId).then(() => {
+            selectScreen(MUSIC_SCREEN_COMPOSE);
+          });
+        }
+      },
+      "music.queue.remove": ({ staticParams }) => {
+        const libraryId = staticParams?.libraryId;
+        if (typeof libraryId === "string") {
+          return useMusicAddonStore.getState().removeFromQueue(libraryId);
+        }
+      },
       "music.pause": () => useMusicAddonStore.getState().pause(),
       "music.cancel": () => useMusicAddonStore.getState().cancel(),
       "music.unfinished.resume": ({ staticParams }) => {

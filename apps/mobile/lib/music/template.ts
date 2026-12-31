@@ -455,6 +455,23 @@ export const MUSIC_UI_TEMPLATE: PostCogUiDefinition = {
                   },
                 },
                 {
+                  id: "music.compose.addToQueueBtn",
+                  type: "button",
+                  enabledWhen: {
+                    kind: "truthy",
+                    stateKey: "engineAvailable",
+                  },
+                  props: {
+                    label: t("music.action.addToQueue"),
+                    labelKey: "music.action.addToQueue",
+                    variant: "secondary",
+                  },
+                  action: {
+                    actionId: "music.queue.add",
+                    validateScreenBeforeDispatch: false,
+                  },
+                },
+                {
                   id: "music.compose.pauseBtn",
                   type: "button",
                   enabledWhen: {

@@ -160,6 +160,24 @@ internal object MusicBridgeCore {
         else -> "stopped before any music was written"
     }
 
+    /** True only when LODNARB may suspend the chat model and let the next queued song start. */
+    fun shouldAdmitQueue(
+        hasQueued: Boolean,
+        held: Boolean,
+        running: Boolean,
+        isCool: Boolean,
+        forceStart: Boolean,
+        chatBusy: Boolean,
+    ): Boolean = hasQueued && !running && !chatBusy && (forceStart || (!held && isCool))
+
+    /** True only when the next queued song can start immediately without restoring chat in between. */
+    fun shouldKeepChatSuspendedAfterSong(
+        hasMoreQueued: Boolean,
+        held: Boolean,
+        isCool: Boolean,
+        outcomeStatus: String,
+    ): Boolean = outcomeStatus == "completed" && hasMoreQueued && !held && isCool
+
     /** Classifies a synchronous refusal string returned by `Yue2Studio.generate(...)`. */
     fun mapRefusalErrorCode(message: String): String {
         val lower = message.lowercase()
