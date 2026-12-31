@@ -8,33 +8,32 @@ changes it. Details belong in the document of the subsystem, faults in [BUGS.md]
 ## Where things stand
 
 - **Branch:** `trip-build` has everything. `main` is still the state of the original project.
-- **Last app:** 0.4.1.18841, signed on GitHub (prerelease `apk-18841`, 30 December), from commit `cd36eb2`, profile
-  `public`, official key, with music. SHA-256 `b28eb9efc85e58772b14c25f902b26411de55e8a811c24e2f7456c96d8daa04d`.
-  On a phone: the Music page and both downloads work, a 4B model answers on the NPU and is not checked again at the second
-  load; **no song can be made** (BUGS #175). Shaking the phone
-  brings up the question; its three buttons have no recorded result. The app before it is 0.4.1.18273, commit `3db1ed6`; then 0.4.1.14054,
-  commit `120f7f5`.
+- **Last app:** 0.4.1.19055, signed on GitHub (prerelease `apk-19055`, 30 December), from commit `69df33c`, profile
+  `public`, official key, with music. SHA-256 `08346ca7d45de09b8e523278babf72bd883e62d7965ffed938d47f8616fb0418`.
+  On a phone: a 20 s song was made to its end and played, another was cancelled, and the chat model came back both times
+  (its conversation checked after the finished song). Making a song is slow (BUGS #178). Shaking the phone brings up the question; its three
+  buttons have no recorded result. The app before it is 0.4.1.18841, commit `cd36eb2` (no songs, BUGS #175); then
+  0.4.1.18273, commit `3db1ed6`.
 - **Stored data:** version 26 (adds the `music_songs` table, metadata and byte counts only),
   25 in 14054, 24 in 13094 (`lib/storage/database.ts`). Going back is covered in
   RELEASING.md, "Going back to an older version".
 - **Official Music add-on:** in the app since 0.4.1.18273, its page usable since 0.4.1.18841. Hidden until enabled in Settings or Discover. Drawn with
   vendored PTE (`d4c894016d9a`, verified in `lib/music/__tests__/pte-vendor.test.ts`) and LODNARB colours.
-  The engine is YuE2 (RELEASING.md, "Music engine"); GitHub makes exactly the pinned file. No song has been made inside
-  LODNARB on a phone.
+  The engine is YuE2 (RELEASING.md, "Music engine"); GitHub makes exactly the pinned file.
 - **NPU engine:** Bestagon v0.2.0-rc.1 (`apps/mobile/plugins/bestagon-source.json`), with suspending. The pair was
   tried on a phone outside LODNARB. The expert cache is a fixed 2500 MB (BIGMOE-BACKEND.md): "auto" left 0.6 GB free.
 - **GitHub:** the tests and the Bestagon engine (1 h 44 min, now stored) have passed there, and the signing key opens.
   A test build without the key and with music passed on 30 December (`3db1ed6`, 27 minutes for the app), and the first signed app the same day (29 minutes).
 - **Off on purpose:** the Vulkan engine (variable `VULKAN_ENGINE`), GenieX and QNN (not in a public app).
 
-## What the next app adds to 0.4.1.18841
+## What 0.4.1.19055 added to 0.4.1.18841
 
 - The music engine starts: R8 no longer removes a method it needs, and the public gate checks for it.
 - Settings, Models, History, Memories, Documents, the MCP server and other screens say when loading or saving failed.
   Before, some showed an empty page or a setting that had not been saved.
 - Greyed-out Download buttons are readable, the Create tab fits the screen, and the parked live figures are visible.
 
-**Exists, but not in it:**
+**Exists, but not in the app:**
 
 - Vulkan engine for other graphics chips: merged, switched off, never run on GitHub.
 - GenieX and QNN: only in private builds, because of their files. The specialised router (Needle, LiteRT-LM) is in
@@ -45,8 +44,8 @@ changes it. Details belong in the document of the subsystem, faults in [BUGS.md]
 
 ## Next steps, in this order
 
-1. The next signed app from *Public APK*, then on a phone: one song to its end, playing it, the chat model's return,
-   and a cancelled song.
+1. Songs: find out why they are slow (BUGS #178), starting with "Off (no ABC score)" on a phone. Then the locked chat
+   (BUGS #177) and the song's name (BUGS #179).
 2. Faults that the owner reports from the phone. They come before everything else.
 3. The phone checks below, by the owner. Write each result into BUGS.md or the subsystem's document.
 4. Then new work: `DEVELOPMENT_INDEX.md`, and the "Open" table in [LIMITS.md](LIMITS.md).

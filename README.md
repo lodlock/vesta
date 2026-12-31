@@ -403,8 +403,8 @@ community and development builds all differ); see
 
 **Experimental or incomplete:**
 
-- **Music is new.** The page and its downloads work on a phone; no song has been
-  finished on one yet.
+- **Music is new and slow.** Songs can be made, played and cancelled on a phone, but
+  20 seconds of music with a written score took 13 minutes.
 - **The coverage of Qualcomm bundles is narrow.** A QAIRT bundle is compiled for one chipset
   and does not run anywhere else, so that support depends on Qualcomm publishing
   an asset for your exact SoC. Devices other than the validated target are

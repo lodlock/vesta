@@ -5119,7 +5119,7 @@ row; it now asks the engine.
   (`app/__tests__/music-page-066.test.tsx`).
 
 ### 175. The music engine of 0.4.1.18841 ended at the start of every song
-**Status:** Fixed in code; the shrunk code has the method. No song made on a phone yet.
+**Status:** Fixed; a song was finished, played and another cancelled on a phone in 0.4.1.19055 (2026-12-30).
 
 - The page said that the engine process ended without a result, half a second after "Make song". Android's log:
   `JNI DETECTED ERROR IN APPLICATION: mid == null in call to CallVoidMethodV`, from `StderrCapture::run`.
@@ -5129,11 +5129,34 @@ row; it now asks the engine.
   finished app's code and refuses one without it; it refuses 18841. The engine's own rule and check belong to YuE2-Android.
 
 ### 176. Small display faults on the Music page and the live figures
-**Status:** Fixed in code and tested on a PC; seen in 0.4.1.18841, not looked at on a phone since.
+**Status:** Fixed; the Create tab and the parked tab were seen right on a phone in 0.4.1.19055 (2026-12-30). A greyed-out
+Download button was not on screen there.
 
 - The disabled "Download" buttons are blank: white text on white.
 - The "Open Models" button and the Seed field with its hint reach past the right edge of their cards.
 - The tab of the parked live figures is a blank white strip.
+
+### 177. The chat is locked when no model is selected, and says that there is none
+**Status:** Open; seen on a phone in 0.4.1.19055 (2026-12-30).
+
+- With models installed but none selected (an explicit "Unload" clears the selection, also for the next start), the chat
+  says "No model yet — tap to download one" and the message field is disabled.
+- A model chosen for this conversation only does not unlock the field at once: it loads after leaving the chat and
+  coming back. The field and the banner in `app/(shell)/index.tsx` do not look at the conversation's own model.
+
+### 178. Songs are slow to make
+**Status:** Open, cause not known; measured on a phone in 0.4.1.19055 (2026-12-30).
+
+- 20 s of audio with Q5_K_M and "Full score" took 13 min 21 s, all stages on the NPU, no heat warning: the score
+  11 min (1,621 tokens, 409 ms each), the music tokens 116 s (500, 232 ms each), sound shaping 14.5 s, decoding under 3 s.
+- YuE2-Android's own app recorded about 49 ms per music token with Q8_0 on a phone. Not the same model file or song, so
+  only a hint that something here is slower. One matrix product per token, the output layer, runs on the CPU.
+- Not tried: "Off (no ABC score)", which should skip the score stage; Q8_0; the same song in YuE2-Android's app.
+
+### 179. A song's name has the time in UTC
+**Status:** Open; seen on a phone in 0.4.1.19055 (2026-12-30).
+
+- `defaultSongTitle` (`lib/music/songs.ts`) uses the UTC date and hour, so the name can show another day than the phone.
 
 ## Existing parked issues
 
