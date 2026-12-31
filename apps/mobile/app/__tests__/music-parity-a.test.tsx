@@ -485,4 +485,152 @@ describe("Brief 079 Part A: Music Create settings & YuE2 parity", () => {
     await nativeEngine.preflightCheck(req);
     expect(preflightMock).toHaveBeenCalledWith(req);
   });
+
+  it("A-race: useScoreLength keeps concurrent setting edits and ignores stale results if score changes", async () => {
+    let resolveFirst!: (val: {
+      ok: boolean;
+      nominalSeconds: number;
+      suggestedCapSeconds: number;
+      measureCount: number;
+      bpm: number;
+      clampedToLimit: boolean;
+      scoreSha256: string;
+      errorMessage: null;
+      infoMessage: string;
+    }) => void;
+    let resolveSecond!: typeof resolveFirst;
+    const measureScoreDuration = jest
+      .fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise((r) => {
+            resolveFirst = r;
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise((r) => {
+            resolveSecond = r;
+          }),
+      );
+    const engine = new FakeMusicEngine({
+      installedModels: ["yue2-3b-q5_k_m", "yue2-vae-f32"],
+      manualCompletion: true,
+    });
+    engine.measureScoreDuration = measureScoreDuration;
+    configureMusicDependencies({
+      engine,
+      suspender: new FakeChatEngineSuspender({ hadLoadedModel: false }),
+      songStore: new InMemoryMusicSongStore(),
+      songTextStore: new InMemoryMusicSongTextStore(),
+    });
+    await useMusicAddonStore.getState().hydrate();
+    useMusicAddonStore.getState().updateField("abc", VALID_ABC);
+
+    // Concurrent setting change (steps) must survive when useScoreLength resolves
+    const p1 = useMusicAddonStore.getState().useScoreLength();
+    await useMusicAddonStore.getState().updateSetting("steps", 48);
+    resolveFirst({
+      ok: true,
+      nominalSeconds: 8,
+      suggestedCapSeconds: 28,
+      measureCount: 4,
+      bpm: 120,
+      clampedToLimit: false,
+      scoreSha256: "h1",
+      errorMessage: null,
+      infoMessage: "Score 8.0 s -> cap 28 s",
+    });
+    await p1;
+    expect(useMusicAddonStore.getState().config.settings.seconds).toBe(28);
+    expect(useMusicAddonStore.getState().config.settings.steps).toBe(48);
+
+    // Changing ABC while measureScoreDuration is in flight causes the stale result to be ignored
+    const p2 = useMusicAddonStore.getState().useScoreLength();
+    useMusicAddonStore.getState().updateField("abc", VALID_ABC.replace("120", "90"));
+    resolveSecond({
+      ok: true,
+      nominalSeconds: 20,
+      suggestedCapSeconds: 40,
+      measureCount: 4,
+      bpm: 120,
+      clampedToLimit: false,
+      scoreSha256: "h2",
+      errorMessage: null,
+      infoMessage: "STALE_RESULT",
+    });
+    await p2;
+    expect(useMusicAddonStore.getState().config.settings.seconds).toBe(28);
+    expect(useMusicAddonStore.getState().durationStatusText).not.toContain("STALE_RESULT");
+    engine.dispose();
+  });
+
+  it("A-race: estimateMemory and checkSong ignore stale results when inputs change while awaiting", async () => {
+    let resolveMem!: (val: Awaited<ReturnType<FakeMusicEngine["estimateMemory"]>>) => void;
+    let resolvePf!: (val: Awaited<ReturnType<FakeMusicEngine["preflightCheck"]>>) => void;
+    const engine = new FakeMusicEngine({
+      installedModels: ["yue2-3b-q5_k_m", "yue2-vae-f32"],
+      manualCompletion: true,
+    });
+    engine.estimateMemory = jest.fn(
+      () =>
+        new Promise((r) => {
+          resolveMem = r;
+        }),
+    );
+    engine.preflightCheck = jest.fn(
+      () =>
+        new Promise((r) => {
+          resolvePf = r;
+        }),
+    );
+    configureMusicDependencies({
+      engine,
+      suspender: new FakeChatEngineSuspender({ hadLoadedModel: false }),
+      songStore: new InMemoryMusicSongStore(),
+      songTextStore: new InMemoryMusicSongTextStore(),
+    });
+    await useMusicAddonStore.getState().hydrate();
+    useMusicAddonStore.getState().updateField("style", "folk");
+    useMusicAddonStore.getState().updateField("lyrics", "[Verse]\nline");
+    useMusicAddonStore.getState().updateField("abc", VALID_ABC);
+
+    const pMem = useMusicAddonStore.getState().estimateMemory();
+    useMusicAddonStore.getState().updateField("seconds", 120);
+    resolveMem({
+      ok: true,
+      maxSeq: 4096,
+      sessions: 1,
+      splitLayer: 0,
+      fits: true,
+      lmMb: 1405,
+      firstSessionMb: null,
+      secondSessionMb: null,
+      kvMb: 448,
+      kvSets: 1,
+      marginMb: 64,
+      windowMb: 3192,
+      headroomMb: 1275,
+      longestFittingSeconds: 60,
+      description: "STALE_MEM",
+      errorMessage: null,
+    });
+    await pMem;
+    expect(useMusicAddonStore.getState().memoryEstimateText).not.toContain("STALE_MEM");
+
+    const pPf = useMusicAddonStore.getState().checkSong();
+    useMusicAddonStore.getState().updateField("abc", VALID_ABC.replace("120", "80"));
+    resolvePf({
+      ok: false,
+      findings: [{ severity: "ERROR", code: "abc", message: "STALE_PF" }],
+      abcInLyrics: false,
+      scoreNominalSeconds: 99,
+      scoreSuggestedCapSeconds: 119,
+    });
+    const resPf = await pPf;
+    expect(resPf).toBeNull();
+    expect(useMusicAddonStore.getState().preflightText).not.toContain("STALE_PF");
+    expect(useMusicAddonStore.getState().lastScoreNominalSeconds).toBeNull();
+    engine.dispose();
+  });
 });

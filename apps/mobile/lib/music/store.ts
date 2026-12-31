@@ -976,7 +976,7 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
   },
 
   useScoreLength: async () => {
-    const { config, draft } = get();
+    const { draft } = get();
     const abc = draft.abc.trim();
     if (!abc) {
       set({ durationStatusText: t("music.duration.missingAbc") });
@@ -987,6 +987,10 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
       return;
     }
     const res = await deps.engine.measureScoreDuration(abc);
+    const latest = get();
+    if (latest.draft.abc.trim() !== abc) {
+      return;
+    }
     if (!res.ok || res.suggestedCapSeconds === null) {
       set({
         durationStatusText: t("music.duration.invalidAbc", {
@@ -995,8 +999,8 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
       });
       return;
     }
-    const nextSettings: MusicSettings = { ...config.settings, seconds: res.suggestedCapSeconds };
-    const nextConfig: MusicAddonConfig = { ...config, settings: nextSettings };
+    const nextSettings: MusicSettings = { ...latest.config.settings, seconds: res.suggestedCapSeconds };
+    const nextConfig: MusicAddonConfig = { ...latest.config, settings: nextSettings };
     set({
       config: nextConfig,
       durationSource: "score",
@@ -1014,9 +1018,25 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
       set({ memoryEstimateText: t("music.addons.engineMissing") });
       return;
     }
+    const reqKey = JSON.stringify({
+      settings: config.settings,
+      style: draft.style,
+      lyrics: draft.lyrics,
+      abc: draft.abc,
+    });
     const req = buildMusicJobRequest("estimate", config.settings, draft, config.settings.seed ?? 0);
     const est = await deps.engine.estimateMemory(req);
-    set({ memoryEstimateText: formatMemoryEstimate(est, config.settings.device) });
+    const latest = get();
+    const latestKey = JSON.stringify({
+      settings: latest.config.settings,
+      style: latest.draft.style,
+      lyrics: latest.draft.lyrics,
+      abc: latest.draft.abc,
+    });
+    if (latestKey !== reqKey) {
+      return;
+    }
+    set({ memoryEstimateText: formatMemoryEstimate(est, latest.config.settings.device) });
   },
 
   checkSong: async () => {
@@ -1025,8 +1045,24 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
       set({ preflightText: t("music.preflight.ok") });
       return null;
     }
+    const reqKey = JSON.stringify({
+      settings: config.settings,
+      style: draft.style,
+      lyrics: draft.lyrics,
+      abc: draft.abc,
+    });
     const req = buildMusicJobRequest("preflight", config.settings, draft, config.settings.seed ?? 0);
     const pf = await deps.engine.preflightCheck(req);
+    const latest = get();
+    const latestKey = JSON.stringify({
+      settings: latest.config.settings,
+      style: latest.draft.style,
+      lyrics: latest.draft.lyrics,
+      abc: latest.draft.abc,
+    });
+    if (latestKey !== reqKey) {
+      return null;
+    }
     set({
       preflightText: formatPreflight(pf),
       ...(pf.scoreNominalSeconds !== null
@@ -1116,7 +1152,10 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
     let effectiveSettings = config.settings;
     if (deps.engine.preflightCheck) {
       const pf = await get().checkSong();
-      if (pf && !pf.ok) {
+      if (!pf) {
+        return { kind: "validation_failed", errors: [] };
+      }
+      if (!pf.ok) {
         set({
           statusText: t("music.preflight.blocked"),
           statusTone: "warning",
@@ -1127,7 +1166,7 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
         effectiveSettings = {
           ...effectiveSettings,
           endWithScore: true,
-          ...(pf?.scoreSuggestedCapSeconds ? { seconds: pf.scoreSuggestedCapSeconds } : {}),
+          ...(pf.scoreSuggestedCapSeconds ? { seconds: pf.scoreSuggestedCapSeconds } : {}),
         };
       }
     }
