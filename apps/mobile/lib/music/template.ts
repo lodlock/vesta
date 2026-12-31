@@ -774,6 +774,39 @@ export const MUSIC_UI_TEMPLATE: PostCogUiDefinition = {
                     validateScreenBeforeDispatch: false,
                   },
                 },
+                {
+                  id: "music.compose.convertAbcBtn",
+                  type: "button",
+                  props: {
+                    label: t("music.action.convertAbc"),
+                    labelKey: "music.action.convertAbc",
+                    variant: "secondary",
+                  },
+                  action: {
+                    actionId: "music.abc.openConverter",
+                    validateScreenBeforeDispatch: false,
+                  },
+                },
+                {
+                  id: "music.compose.transcribeBtn",
+                  type: "button",
+                  enabledWhen: {
+                    kind: "and",
+                    conditions: [
+                      { kind: "falsy", stateKey: "isRunning" },
+                      { kind: "truthy", stateKey: "engineAvailable" },
+                    ],
+                  },
+                  props: {
+                    label: t("music.action.transcribeRecording"),
+                    labelKey: "music.action.transcribeRecording",
+                    variant: "secondary",
+                  },
+                  action: {
+                    actionId: "music.transcribe.recording",
+                    validateScreenBeforeDispatch: false,
+                  },
+                },
               ],
             },
             {

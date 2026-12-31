@@ -39,7 +39,7 @@ import {
   MUSIC_UI_TEMPLATE,
   translateMusicKey,
 } from "../lib/music/template";
-import type { MusicSongTags } from "../lib/music/engine";
+import type { MusicAbcConvertResult, MusicSongTags } from "../lib/music/engine";
 import { LODNARB_PTE_THEME } from "../lib/music/theme";
 import type { MusicModelId, MusicSongRecord } from "../lib/music/types";
 import { t } from "../lib/strings";
@@ -146,6 +146,13 @@ export default function MusicScreen() {
   const [tagsTarget, setTagsTarget] = useState<MusicSongRecord | null>(null);
   const [tagsDraft, setTagsDraft] = useState<MusicSongTags | null>(null);
   const [tagsError, setTagsError] = useState("");
+  const [converterOpen, setConverterOpen] = useState(false);
+  const [converterSrc, setConverterSrc] = useState("");
+  const [converterArrangement, setConverterArrangement] = useState<"INSTRUMENTAL" | "VOCAL_MELODY" | "PRESERVE_VOICES">("INSTRUMENTAL");
+  const [converterPolicy, setConverterPolicy] = useState<"STRICT" | "BEST_EFFORT">("STRICT");
+  const [converterOutro, setConverterOutro] = useState<"NONE" | "MARK_FINAL_GROUP" | "MARK_ENTIRE_PIECE">("NONE");
+  const [converterStatus, setConverterStatus] = useState("");
+  const [converterResult, setConverterResult] = useState<MusicAbcConvertResult | null>(null);
 
   useEffect(() => {
     if (!loaded) {
@@ -221,6 +228,39 @@ export default function MusicScreen() {
       void state.fixSong(song, newEnding).then(() => {
         selectScreen(MUSIC_SCREEN_COMPOSE);
       });
+    },
+    [selectScreen],
+  );
+
+  const onRequestTranscribe = useCallback(
+    (song: MusicSongRecord) => {
+      Alert.alert(
+        t("music.songs.transcribeTitle"),
+        t("music.songs.transcribeBody"),
+        [
+          { text: t("music.action.cancelLabel"), style: "cancel" },
+          {
+            text: t("music.songs.transcribeStart"),
+            onPress: () => {
+              void useMusicAddonStore
+                .getState()
+                .transcribeSong(song)
+                .then((abc) => {
+                  selectScreen(MUSIC_SCREEN_COMPOSE);
+                  if (abc) {
+                    setTextModal({
+                      kind: "score",
+                      song,
+                      title: t("music.songs.score"),
+                      body: abc,
+                      copyable: true,
+                    });
+                  }
+                });
+            },
+          },
+        ],
+      );
     },
     [selectScreen],
   );
@@ -308,6 +348,46 @@ export default function MusicScreen() {
           );
         }),
       "music.abc.restorePrevious": () => useMusicAddonStore.getState().restorePreviousAbc(),
+      "music.abc.openConverter": () => {
+        setConverterSrc(useMusicAddonStore.getState().draft.abc);
+        setConverterStatus("");
+        setConverterResult(null);
+        setConverterOpen(true);
+      },
+      "music.transcribe.recording": () =>
+        useMusicAddonStore
+          .getState()
+          .transcribeRecording()
+          .then((abc) => {
+            if (abc) {
+              setTextModal({
+                kind: "score",
+                song: {
+                  id: "transcribed",
+                  title: t("music.songs.score"),
+                  filePath: "",
+                  format: "mp3",
+                  durationSeconds: 0,
+                  sizeBytes: 0,
+                  createdAt: Date.now(),
+                  updatedAt: Date.now(),
+                  deviceUsed: "cpu",
+                  modelId: useMusicAddonStore.getState().config.settings.model,
+                  seed: -1,
+                  steps: 0,
+                  score: "melody",
+                  guidance: null,
+                  faultCount: 0,
+                  styleBytes: 0,
+                  lyricsBytes: 0,
+                  abcBytes: abc.length,
+                },
+                title: t("music.songs.score"),
+                body: abc,
+                copyable: true,
+              });
+            }
+          }),
       "music.queue.add": () => useMusicAddonStore.getState().addToQueue(),
       "music.queue.hold": ({ staticParams }) => {
         const hold = staticParams?.hold;
@@ -506,10 +586,11 @@ export default function MusicScreen() {
         onRequestScore,
         onRequestEditTags,
         onRequestFix,
+        onRequestTranscribe,
       }),
     );
     return registry;
-  }, [dispatchHostAction, onRequestRename, onRequestDetails, onRequestLyrics, onRequestScore, onRequestEditTags, onRequestFix]);
+  }, [dispatchHostAction, onRequestRename, onRequestDetails, onRequestLyrics, onRequestScore, onRequestEditTags, onRequestFix, onRequestTranscribe]);
 
   const onProblem = useCallback((problems: PteDiagnostic[], context?: HostedPageProblemContext) => {
     // Structural PTE diagnostics only: never state values, messages, style, lyrics, or ABC.
@@ -1008,6 +1089,156 @@ export default function MusicScreen() {
               >
                 <Text style={styles.modalBtnPrimaryText}>{t("music.action.save")}</Text>
               </Pressable>
+            </View>
+          </View>
+        </View>
+      </Modal>
+
+      <Modal
+        visible={converterOpen}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setConverterOpen(false)}
+      >
+        <View style={styles.modalBackdrop}>
+          <View style={[styles.modalCard, styles.tallModalCard]}>
+            <Text style={styles.modalTitle}>{t("music.converter.title")}</Text>
+            <Text style={styles.modalNoteText}>{t("music.converter.intro")}</Text>
+            <ScrollView style={styles.modalScroll}>
+              <Text style={styles.tagLabel}>{t("music.converter.sourceLabel")}</Text>
+              <TextInput
+                value={converterSrc}
+                onChangeText={setConverterSrc}
+                multiline
+                style={[styles.modalInput, styles.modalBodyText]}
+                testID="music-converter-source"
+              />
+              <View style={styles.modalActions}>
+                {(["INSTRUMENTAL", "VOCAL_MELODY", "PRESERVE_VOICES"] as const).map((m) => (
+                  <Pressable
+                    key={m}
+                    style={converterArrangement === m ? styles.modalBtnPrimary : styles.modalBtnSecondary}
+                    onPress={() => setConverterArrangement(m)}
+                  >
+                    <Text style={converterArrangement === m ? styles.modalBtnPrimaryText : styles.modalBtnSecondaryText}>
+                      {m === "INSTRUMENTAL" ? "Ins" : m === "VOCAL_MELODY" ? "Vocal" : "Voices"}
+                    </Text>
+                  </Pressable>
+                ))}
+              </View>
+              <View style={styles.modalActions}>
+                {(["STRICT", "BEST_EFFORT"] as const).map((p) => (
+                  <Pressable
+                    key={p}
+                    style={converterPolicy === p ? styles.modalBtnPrimary : styles.modalBtnSecondary}
+                    onPress={() => setConverterPolicy(p)}
+                  >
+                    <Text style={converterPolicy === p ? styles.modalBtnPrimaryText : styles.modalBtnSecondaryText}>
+                      {p === "STRICT" ? "Strict" : "Best effort"}
+                    </Text>
+                  </Pressable>
+                ))}
+                {(["NONE", "MARK_FINAL_GROUP"] as const).map((o) => (
+                  <Pressable
+                    key={o}
+                    style={converterOutro === o ? styles.modalBtnPrimary : styles.modalBtnSecondary}
+                    onPress={() => setConverterOutro(o)}
+                  >
+                    <Text style={converterOutro === o ? styles.modalBtnPrimaryText : styles.modalBtnSecondaryText}>
+                      {o === "NONE" ? "Keep sections" : "Final outro"}
+                    </Text>
+                  </Pressable>
+                ))}
+              </View>
+              <View style={styles.modalActions}>
+                <Pressable
+                  style={styles.modalBtnSecondary}
+                  accessibilityRole="button"
+                  testID="music-converter-validate"
+                  onPress={() => {
+                    void useMusicAddonStore
+                      .getState()
+                      .validateAbc(converterSrc, {
+                        arrangement: converterArrangement,
+                        policy: converterPolicy,
+                        outro: converterOutro,
+                      })
+                      .then((res) => setConverterStatus(res.summary));
+                  }}
+                >
+                  <Text style={styles.modalBtnSecondaryText}>{t("music.converter.validate")}</Text>
+                </Pressable>
+                <Pressable
+                  style={styles.modalBtnPrimary}
+                  accessibilityRole="button"
+                  testID="music-converter-convert"
+                  onPress={() => {
+                    void useMusicAddonStore
+                      .getState()
+                      .convertAbc(converterSrc, {
+                        arrangement: converterArrangement,
+                        policy: converterPolicy,
+                        outro: converterOutro,
+                      })
+                      .then((res) => {
+                        setConverterResult(res);
+                        setConverterStatus(res.summary);
+                      });
+                  }}
+                >
+                  <Text style={styles.modalBtnPrimaryText}>{t("music.converter.convert")}</Text>
+                </Pressable>
+              </View>
+              {converterStatus ? <Text style={styles.modalBodyText}>{converterStatus}</Text> : null}
+              {converterResult?.convertedAbc ? (
+                <>
+                  <Text style={styles.tagLabel}>{t("music.converter.outputLabel")}</Text>
+                  <Text selectable style={styles.modalBodyText}>
+                    {converterResult.convertedAbc}
+                  </Text>
+                </>
+              ) : null}
+            </ScrollView>
+            <View style={styles.modalActions}>
+              <Pressable
+                style={styles.modalBtnSecondary}
+                accessibilityRole="button"
+                testID="music-converter-close"
+                onPress={() => setConverterOpen(false)}
+              >
+                <Text style={styles.modalBtnSecondaryText}>{t("music.songs.close")}</Text>
+              </Pressable>
+              {converterResult?.convertedAbc && converterResult.nativeValidationPassed ? (
+                <Pressable
+                  style={styles.modalBtnPrimary}
+                  accessibilityRole="button"
+                  testID="music-converter-apply"
+                  onPress={() => {
+                    const abc = converterResult.convertedAbc!;
+                    const cot = converterResult.suggestedCot;
+                    const apply = () => {
+                      void useMusicAddonStore
+                        .getState()
+                        .applyConvertedAbc(abc, cot)
+                        .then(() => setConverterOpen(false));
+                    };
+                    if (!converterResult.lossless) {
+                      Alert.alert(
+                        t("music.converter.notLosslessTitle"),
+                        t("music.converter.notLosslessBody"),
+                        [
+                          { text: t("music.action.cancelLabel"), style: "cancel" },
+                          { text: t("music.converter.applyAnyway"), onPress: apply },
+                        ],
+                      );
+                    } else {
+                      apply();
+                    }
+                  }}
+                >
+                  <Text style={styles.modalBtnPrimaryText}>{t("music.converter.apply")}</Text>
+                </Pressable>
+              ) : null}
             </View>
           </View>
         </View>

@@ -8,11 +8,12 @@ export const MUSIC_MODEL_SOURCE = {
   baseUrl: "https://huggingface.co",
 } as const;
 
-export type MusicModelRole = "backbone" | "vae";
-export type MusicModelNeed = "one_of" | "always";
+export type MusicModelRole = "backbone" | "vae" | "transcriber";
+export type MusicModelNeed = "one_of" | "always" | "optional";
 
 export type MusicBackboneId = "yue2-3b-q5_k_m" | "yue2-3b-q6_k" | "yue2-3b-q8_0";
-export type MusicModelId = MusicBackboneId | "yue2-vae-f32";
+export type MusicTranscriberModelId = "mert-v2-fullsong-q8_0" | "sheetsage2-q8_0";
+export type MusicModelId = MusicBackboneId | "yue2-vae-f32" | MusicTranscriberModelId;
 
 export interface MusicModelAsset {
   readonly id: MusicModelId;
@@ -61,12 +62,35 @@ export const MUSIC_MODELS: readonly MusicModelAsset[] = [
     sha256: "93e49dfb1970e89ad64cacb17cf13b5d05f6bb30ef7ed3adae3050bcb728638a",
     url: `${MUSIC_MODEL_SOURCE.baseUrl}/${MUSIC_MODEL_SOURCE.repo}/resolve/${MUSIC_MODEL_SOURCE.revision}/YuE2-Vae-F32.gguf`,
   },
+  {
+    id: "mert-v2-fullsong-q8_0",
+    fileName: "MERT-v2-FullSong-Q8_0.gguf",
+    role: "transcriber",
+    needed: "optional",
+    sizeBytes: 902_283_712,
+    sha256: "35a6032ec7e8123c02becdefc7bfe10a3adb33faa8a1951dc0af864b4494b8ef",
+    url: `${MUSIC_MODEL_SOURCE.baseUrl}/${MUSIC_MODEL_SOURCE.repo}/resolve/${MUSIC_MODEL_SOURCE.revision}/MERT-v2-FullSong-Q8_0.gguf`,
+  },
+  {
+    id: "sheetsage2-q8_0",
+    fileName: "SheetSage2-Q8_0.gguf",
+    role: "transcriber",
+    needed: "optional",
+    sizeBytes: 105_629_856,
+    sha256: "95d8fa8761753b4833782a52b68d5c0afa3bd3cfbc03d3dcbbf8ded0c13f611e",
+    url: `${MUSIC_MODEL_SOURCE.baseUrl}/${MUSIC_MODEL_SOURCE.repo}/resolve/${MUSIC_MODEL_SOURCE.revision}/SheetSage2-Q8_0.gguf`,
+  },
 ] as const;
 
 export const MUSIC_BACKBONE_IDS: readonly MusicBackboneId[] = [
   "yue2-3b-q5_k_m",
   "yue2-3b-q6_k",
   "yue2-3b-q8_0",
+];
+
+export const MUSIC_TRANSCRIBER_IDS: readonly MusicTranscriberModelId[] = [
+  "mert-v2-fullsong-q8_0",
+  "sheetsage2-q8_0",
 ];
 
 export const MUSIC_VAE_ID: MusicModelId = "yue2-vae-f32";

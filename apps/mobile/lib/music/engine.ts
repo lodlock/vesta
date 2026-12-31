@@ -117,7 +117,34 @@ export interface MusicJobResult {
   scoreGenerated?: boolean;
   /** Human-readable timing breakdown from YuE2 EngineResult.timingSummary. */
   timingSummary?: string;
+  /** ABC score text produced by `transcribe()`. */
+  transcriptionScore?: string | null;
   faults: MusicFault[];
+}
+
+export interface MusicAbcConvertOptions {
+  arrangement: string;
+  policy: string;
+  outro: string;
+}
+
+export interface MusicAbcValidateResult {
+  dialect: string;
+  nativeValid: boolean;
+  summary: string;
+  warnings: string[];
+}
+
+export interface MusicAbcConvertResult {
+  ok: boolean;
+  dialect: string;
+  convertedAbc: string | null;
+  nativeValidationPassed: boolean;
+  lossless: boolean;
+  isAlreadyNative: boolean;
+  suggestedCot: string | null;
+  summary: string;
+  warnings: string[];
 }
 
 export interface MusicHeatInfo {
@@ -436,6 +463,19 @@ export interface MusicEngine {
   describeScoreSource?(score: string, abc: string | null, lyrics: string): Promise<MusicScoreSourceResult>;
   getSongRecordMeta?(libraryId: string): Promise<MusicSongRecordMetaResult>;
   setRestingDim?(dim: boolean): Promise<void>;
+  transcribe?(recordingUri: string, jobId: string, cpuThreads: number): Promise<MusicStartResult>;
+  validateAbc?(
+    text: string,
+    arrangement: string,
+    policy: string,
+    outro: string,
+  ): Promise<MusicAbcValidateResult>;
+  convertAbc?(
+    text: string,
+    arrangement: string,
+    policy: string,
+    outro: string,
+  ): Promise<MusicAbcConvertResult>;
   readonly models: MusicModelsApi;
   subscribe?(listener: (state: MusicEngineState) => void): () => void;
   subscribeModels?(listener: (snapshot: MusicModelsSnapshot) => void): () => void;

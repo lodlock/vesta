@@ -481,6 +481,7 @@ export function createMusicSongsComponent(
     onRequestScore?: (song: MusicSongRecord) => void;
     onRequestEditTags?: (song: MusicSongRecord) => void;
     onRequestFix?: (song: MusicSongRecord, newEnding: boolean) => void;
+    onRequestTranscribe?: (song: MusicSongRecord) => void;
     extraMenuItems?: (song: MusicSongRecord) => ActionMenuItem[];
   },
 ): React.FC<PteComponentProps> {
@@ -527,11 +528,24 @@ export function createMusicSongsComponent(
             },
           ]
         : [];
+    const transcribeExtra: ActionMenuItem[] =
+      menuSong && callbacks?.onRequestTranscribe && menuSong.abcBytes === 0
+        ? [
+            {
+              id: "transcribe",
+              label: t("music.songs.transcribe"),
+              disabled: isRunning,
+              testID: `music-song-transcribe-${menuSong.id}`,
+              onPress: () => callbacks.onRequestTranscribe?.(menuSong),
+            },
+          ]
+        : [];
     const mergedCallbacks = callbacks
       ? {
           ...callbacks,
           extraMenuItems: (song: MusicSongRecord) => [
             ...fixExtra,
+            ...transcribeExtra,
             ...(callbacks.extraMenuItems?.(song) ?? []),
           ],
         }

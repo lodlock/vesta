@@ -58,6 +58,7 @@ export interface MusicPickedFile {
 export interface MusicFilePicker {
   readonly isFake: boolean;
   pickModelFile(): Promise<MusicPickedFile | null>;
+  pickAudioFile?(): Promise<MusicPickedFile | null>;
 }
 
 export function audioMimeTypeForFormat(format: MusicOutputFormat): string {
@@ -237,6 +238,24 @@ export class DocumentPickerMusicFilePicker implements MusicFilePicker {
       sizeBytes: typeof asset.size === "number" ? asset.size : null,
     };
   }
+
+  async pickAudioFile(): Promise<MusicPickedFile | null> {
+    const res = await DocumentPicker.getDocumentAsync({
+      type: "audio/*",
+      multiple: false,
+      copyToCacheDirectory: true,
+    });
+    if (res.canceled || !res.assets || res.assets.length === 0) {
+      return null;
+    }
+    const asset = res.assets[0];
+    if (!asset?.uri) return null;
+    return {
+      uri: asset.uri,
+      name: asset.name ?? "recording.wav",
+      sizeBytes: typeof asset.size === "number" ? asset.size : null,
+    };
+  }
 }
 
 export class UnavailableMusicAudioPlayer implements MusicAudioPlayer {
@@ -371,8 +390,13 @@ export class FakeMusicSharer implements MusicSharer {
 export class FakeMusicFilePicker implements MusicFilePicker {
   readonly isFake = true;
   nextFile: MusicPickedFile | null = null;
+  nextAudioFile: MusicPickedFile | null = null;
 
   async pickModelFile(): Promise<MusicPickedFile | null> {
     return this.nextFile;
+  }
+
+  async pickAudioFile(): Promise<MusicPickedFile | null> {
+    return this.nextAudioFile;
   }
 }

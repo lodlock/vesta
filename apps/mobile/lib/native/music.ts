@@ -3,6 +3,8 @@
 
 import { NativeEventEmitter, NativeModules, Platform } from "react-native";
 import type {
+  MusicAbcConvertResult,
+  MusicAbcValidateResult,
   MusicCheckQueueResult,
   MusicEngineError,
   MusicEngineState,
@@ -127,6 +129,19 @@ export interface LodnarbMusicNative {
   describeScoreSource?(score: string, abc: string | null, lyrics: string): Promise<MusicScoreSourceResult>;
   getSongRecordMeta?(libraryId: string): Promise<MusicSongRecordMetaResult>;
   setRestingDim?(dim: boolean): Promise<void>;
+  transcribe?(recordingUri: string, jobId: string, cpuThreads: number): Promise<MusicStartResult>;
+  validateAbc?(
+    text: string,
+    arrangement: string,
+    policy: string,
+    outro: string,
+  ): Promise<MusicAbcValidateResult>;
+  convertAbc?(
+    text: string,
+    arrangement: string,
+    policy: string,
+    outro: string,
+  ): Promise<MusicAbcConvertResult>;
   addListener?(eventName: string): void;
   removeListeners?(count: number): void;
 }

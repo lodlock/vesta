@@ -11,6 +11,8 @@ import {
   type NativeMusicModelsSnapshot,
 } from "../native/music";
 import type {
+  MusicAbcConvertResult,
+  MusicAbcValidateResult,
   MusicCheckQueueResult,
   MusicEngine,
   MusicEngineState,
@@ -421,6 +423,52 @@ export class NativeMusicEngine implements MusicEngine {
 
   async setRestingDim(dim: boolean): Promise<void> {
     await this.native.setRestingDim?.(dim);
+  }
+
+  async transcribe(recordingUri: string, jobId: string, cpuThreads: number): Promise<MusicStartResult> {
+    if (!this.native.transcribe) {
+      return { ok: false, jobId, error: NOT_IN_BUILD_ERROR };
+    }
+    return this.native.transcribe(recordingUri, jobId, cpuThreads);
+  }
+
+  async validateAbc(
+    text: string,
+    arrangement: string,
+    policy: string,
+    outro: string,
+  ): Promise<MusicAbcValidateResult> {
+    if (!this.native.validateAbc) {
+      return {
+        dialect: "UNKNOWN",
+        nativeValid: false,
+        summary: "ABC validator is not available in this build.",
+        warnings: [],
+      };
+    }
+    return this.native.validateAbc(text, arrangement, policy, outro);
+  }
+
+  async convertAbc(
+    text: string,
+    arrangement: string,
+    policy: string,
+    outro: string,
+  ): Promise<MusicAbcConvertResult> {
+    if (!this.native.convertAbc) {
+      return {
+        ok: false,
+        dialect: "UNKNOWN",
+        convertedAbc: null,
+        nativeValidationPassed: false,
+        lossless: false,
+        isAlreadyNative: false,
+        suggestedCot: null,
+        summary: "ABC converter is not available in this build.",
+        warnings: [],
+      };
+    }
+    return this.native.convertAbc(text, arrangement, policy, outro);
   }
 
   subscribe(listener: (state: MusicEngineState) => void): () => void {

@@ -20,6 +20,11 @@ import com.postcog.yue2.core.abc.AbcException
 import com.postcog.yue2.core.abc.AbcInputNormalizer
 import com.postcog.yue2.core.abc.MidiFile
 import com.postcog.yue2.core.abc.NativeAbc
+import com.postcog.yue2.core.abc.convert.AbcConverter
+import com.postcog.yue2.core.abc.convert.ArrangementMode
+import com.postcog.yue2.core.abc.convert.ConversionOptions
+import com.postcog.yue2.core.abc.convert.ConversionPolicy
+import com.postcog.yue2.core.abc.convert.OutroOption
 import com.postcog.yue2.core.abc.convert.ScoreComparison
 import com.postcog.yue2.core.engine.ComputeDevice
 import com.postcog.yue2.core.engine.CoolDown
@@ -422,6 +427,120 @@ class LodnarbMusicModule(reactContext: ReactApplicationContext) : ReactContextBa
                 putBoolean("abcInLyricsDetected", false)
                 putNull("normalizedNote")
             })
+        }
+    }
+
+    /** Transcribes a recording or song without a score to native ABC on CPU (optional SheetSage2 + MERT models). */
+    @ReactMethod
+    fun transcribe(recordingUri: String, jobId: String, cpuThreads: Int, promise: Promise) {
+        val uri = try {
+            val raw = recordingUri.trim()
+            when {
+                raw.startsWith("content://") || raw.startsWith("file://") -> Uri.parse(raw)
+                raw.isNotEmpty() -> Uri.fromFile(File(raw))
+                else -> null
+            }
+        } catch (_: Throwable) {
+            null
+        }
+        if (uri == null) {
+            promise.resolve(startErrorMap(jobId, "invalid_request", "Invalid audio file."))
+            return
+        }
+        runOnMainThread {
+            trackedJobId = null
+            trackedLibraryId = null
+            trackedBeforeDirs = null
+            trackedJobSucceeded = false
+            currentJobId = jobId
+            currentRequestedDevice = "cpu"
+            currentSecrets = null
+            currentStartedAt = System.currentTimeMillis()
+            currentFinishedAt = null
+            val refusal = LodnarbMusicHost.withAdmission(jobId, maxChecks = 1) {
+                studio.transcribe(uri, cpuThreads)
+            }
+            if (refusal != null) {
+                val code = MusicBridgeCore.mapRefusalErrorCode(refusal)
+                promise.resolve(startErrorMap(jobId, code, MusicBridgeCore.redactSongText(refusal)))
+                return@runOnMainThread
+            }
+            promise.resolve(Arguments.createMap().apply {
+                putBoolean("ok", true)
+                putString("jobId", jobId)
+            })
+        }
+    }
+
+    @ReactMethod
+    fun validateAbc(text: String, arrangement: String, policy: String, outro: String, promise: Promise) {
+        worker.execute {
+            try {
+                val opts = ConversionOptions(
+                    arrangement = ArrangementMode.entries.firstOrNull { it.name == arrangement } ?: ArrangementMode.INSTRUMENTAL,
+                    policy = ConversionPolicy.entries.firstOrNull { it.name == policy } ?: ConversionPolicy.STRICT,
+                    outro = OutroOption.entries.firstOrNull { it.name == outro } ?: OutroOption.NONE,
+                )
+                val res = AbcConverter.validate(text, opts)
+                val warnings = Arguments.createArray()
+                res.diagnostics.forEach { warnings.pushString(MusicBridgeCore.redactSongText(it.message, abc = text)) }
+                promise.resolve(Arguments.createMap().apply {
+                    putString("dialect", res.dialect.name)
+                    putBoolean("nativeValid", res.nativeValid)
+                    putString("summary", MusicBridgeCore.redactSongText(res.formatSummary(), abc = text))
+                    putArray("warnings", warnings)
+                })
+            } catch (_: Throwable) {
+                promise.resolve(Arguments.createMap().apply {
+                    putString("dialect", "UNKNOWN")
+                    putBoolean("nativeValid", false)
+                    putString("summary", "Could not validate ABC.")
+                    putArray("warnings", Arguments.createArray())
+                })
+            }
+        }
+    }
+
+    @ReactMethod
+    fun convertAbc(text: String, arrangement: String, policy: String, outro: String, promise: Promise) {
+        worker.execute {
+            try {
+                val opts = ConversionOptions(
+                    arrangement = ArrangementMode.entries.firstOrNull { it.name == arrangement } ?: ArrangementMode.INSTRUMENTAL,
+                    policy = ConversionPolicy.entries.firstOrNull { it.name == policy } ?: ConversionPolicy.STRICT,
+                    outro = OutroOption.entries.firstOrNull { it.name == outro } ?: OutroOption.NONE,
+                )
+                val res = AbcConverter.convert(text, opts)
+                val warnings = Arguments.createArray()
+                res.diagnostics
+                    .filter { it.severity.name == "WARNING" || it.severity.name == "ERROR" }
+                    .forEach { warnings.pushString(MusicBridgeCore.redactSongText(it.message, abc = text)) }
+                promise.resolve(Arguments.createMap().apply {
+                    putBoolean("ok", res.ok)
+                    putString("dialect", res.sourceDialect.name)
+                    val outAbc = res.convertedAbc
+                    if (outAbc != null) putString("convertedAbc", outAbc) else putNull("convertedAbc")
+                    putBoolean("nativeValidationPassed", res.nativeValidationPassed)
+                    putBoolean("lossless", res.lossless)
+                    putBoolean("isAlreadyNative", res.isAlreadyNative)
+                    val cot = res.recommendation?.suggestedCot
+                    if (cot != null) putString("suggestedCot", cot) else putNull("suggestedCot")
+                    putString("summary", MusicBridgeCore.redactSongText(res.formatSummary(), abc = text))
+                    putArray("warnings", warnings)
+                })
+            } catch (_: Throwable) {
+                promise.resolve(Arguments.createMap().apply {
+                    putBoolean("ok", false)
+                    putString("dialect", "UNKNOWN")
+                    putNull("convertedAbc")
+                    putBoolean("nativeValidationPassed", false)
+                    putBoolean("lossless", false)
+                    putBoolean("isAlreadyNative", false)
+                    putNull("suggestedCot")
+                    putString("summary", "Could not convert ABC.")
+                    putArray("warnings", Arguments.createArray())
+                })
+            }
         }
     }
 
@@ -1090,7 +1209,36 @@ class LodnarbMusicModule(reactContext: ReactApplicationContext) : ReactContextBa
         val snap = studio.snapshot()
         val gen = snap.generation
         val res = gen?.result
-        if (res == null || !res.ok || res.audio == null || currentJobId != jobId) {
+        if (res == null || !res.ok || currentJobId != jobId) {
+            promise.resolve(null)
+            return
+        }
+        if (gen.transcription) {
+            val scoreFile = res.score?.takeIf { it.isFile }
+            if (scoreFile == null) {
+                promise.resolve(null)
+                return
+            }
+            val scoreText = runCatching { scoreFile.readText(Charsets.UTF_8) }.getOrNull()
+            promise.resolve(Arguments.createMap().apply {
+                putString("jobId", jobId)
+                putNull("libraryId")
+                putString("filePath", scoreFile.absolutePath)
+                putString("format", "mp3")
+                putDouble("durationSeconds", res.seconds)
+                putDouble("sizeBytes", scoreFile.length().toDouble())
+                putString("deviceUsed", "cpu")
+                putBoolean("truncated", false)
+                putDouble("restedSeconds", 0.0)
+                putDouble("fadedSeconds", 0.0)
+                putBoolean("scoreGenerated", false)
+                putString("timingSummary", MusicBridgeCore.redactSongText(res.timingSummary))
+                if (scoreText != null) putString("transcriptionScore", scoreText) else putNull("transcriptionScore")
+                putArray("faults", Arguments.createArray())
+            })
+            return
+        }
+        if (res.audio == null) {
             promise.resolve(null)
             return
         }
@@ -1818,7 +1966,7 @@ class LodnarbMusicModule(reactContext: ReactApplicationContext) : ReactContextBa
     }
 
     private fun findMusicAsset(id: String): ModelAsset? =
-        (ModelManifest.BACKBONES + ModelManifest.VAE_F32).firstOrNull { it.id == id }
+        (ModelManifest.BACKBONES + ModelManifest.VAE_F32 + ModelManifest.TRANSCRIBER).firstOrNull { it.id == id }
 
     private fun buildStateMap(jobId: String?, admitRequested: Boolean = false): WritableMap {
         val snap = studio.snapshot()
@@ -1908,7 +2056,7 @@ class LodnarbMusicModule(reactContext: ReactApplicationContext) : ReactContextBa
     private fun buildModelsArray() = Arguments.createArray().apply {
         val snap = studio.snapshot()
         val transfer = snap.transfer
-        for (asset in ModelManifest.BACKBONES + ModelManifest.VAE_F32) {
+        for (asset in ModelManifest.BACKBONES + ModelManifest.VAE_F32 + ModelManifest.TRANSCRIBER) {
             val st = studio.installer.status(asset)
             val isTransferTarget = transfer != null && !transfer.finished && transfer.label.contains(asset.fileName)
             val statusStr = when {
@@ -1952,13 +2100,13 @@ class LodnarbMusicModule(reactContext: ReactApplicationContext) : ReactContextBa
         putDouble("freeBytes", studio.installer.freeBytes().toDouble())
         val transfer = studio.snapshot().transfer
         val activeId = if (transfer != null && !transfer.finished) {
-            (ModelManifest.BACKBONES + ModelManifest.VAE_F32).firstOrNull { transfer.label.contains(it.fileName) }?.id
+            (ModelManifest.BACKBONES + ModelManifest.VAE_F32 + ModelManifest.TRANSCRIBER).firstOrNull { transfer.label.contains(it.fileName) }?.id
         } else {
             null
         }
         if (activeId != null) putString("activeTransferId", activeId) else putNull("activeTransferId")
         if (transfer != null && transfer.finished) {
-            val matchedId = (ModelManifest.BACKBONES + ModelManifest.VAE_F32)
+            val matchedId = (ModelManifest.BACKBONES + ModelManifest.VAE_F32 + ModelManifest.TRANSCRIBER)
                 .firstOrNull { transfer.label.contains(it.fileName) }?.id
             val errMsg = transfer.error
             val errCode = errMsg?.let { MusicBridgeCore.mapTransferErrorCode(it) }

@@ -136,6 +136,7 @@ export type MusicRunOutcome =
       fadedSeconds?: number;
       scoreGenerated?: boolean;
       timingSummary?: string;
+      transcriptionScore?: string | null;
       saveError?: string | null;
       restoreError: string | null;
       restoreErrorKind?: ChatRestoreErrorKind | null;
@@ -634,6 +635,7 @@ export class MusicController {
         fadedSeconds: result.fadedSeconds,
         scoreGenerated: result.scoreGenerated,
         timingSummary: result.timingSummary,
+        transcriptionScore: result.transcriptionScore ?? null,
         saveError,
         restoreError: null,
       };
@@ -901,6 +903,7 @@ export class MusicController {
         fadedSeconds: result.fadedSeconds,
         scoreGenerated: result.scoreGenerated,
         timingSummary: result.timingSummary,
+        transcriptionScore: result.transcriptionScore ?? null,
         saveError,
         restoreError: null,
       };

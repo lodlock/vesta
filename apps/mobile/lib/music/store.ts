@@ -27,6 +27,9 @@ import {
 } from "./chat-suspender";
 import { MusicController, persistCompletedSongRecord, type MusicRunOutcome } from "./controller";
 import type {
+  MusicAbcConvertOptions,
+  MusicAbcConvertResult,
+  MusicAbcValidateResult,
   MusicCheckQueueResult,
   MusicEngine,
   MusicEngineError,
@@ -48,6 +51,7 @@ import type {
   MusicUnfinishedSong,
 } from "./engine";
 import {
+  areTranscriberModelsInstalled,
   FakeMusicEngine,
   isRequiredModelSetInstalled,
   missingRequiredModels,
@@ -848,6 +852,7 @@ export interface MusicStoreState {
   scoreSourceText: string;
   abcInLyricsDetected: boolean;
   previousAbc: string | null;
+  lastTranscribedScore: string | null;
   lastRestedSeconds: number;
   modelsStatusText: string;
   songsStatusText: string;
@@ -870,6 +875,11 @@ export interface MusicStoreState {
   moveAbcFromLyricsToScore: () => Promise<void>;
   restorePreviousAbc: () => void;
   runSpeedTest: () => Promise<MusicRunOutcome>;
+  transcribeRecording: () => Promise<string | null>;
+  transcribeSong: (song: MusicSongRecord) => Promise<string | null>;
+  validateAbc: (text: string, opts: MusicAbcConvertOptions) => Promise<MusicAbcValidateResult>;
+  convertAbc: (text: string, opts: MusicAbcConvertOptions) => Promise<MusicAbcConvertResult>;
+  applyConvertedAbc: (abc: string, suggestedCot?: string | null) => Promise<void>;
   updateRestingDim: (resting: boolean, nowMs?: number) => Promise<void>;
   noteScreenTouch: (nowMs?: number) => Promise<void>;
   restoreDefaults: () => Promise<void>;
@@ -1123,6 +1133,7 @@ export function resetMusicDependenciesForTests(): void {
     scoreSourceText: "",
     abcInLyricsDetected: false,
     previousAbc: null,
+    lastTranscribedScore: null,
     lastRestedSeconds: 0,
     modelsStatusText: "",
     songsStatusText: "",
@@ -1132,6 +1143,57 @@ export function resetMusicDependenciesForTests(): void {
     isRunning: false,
     isHashing: false,
   });
+}
+
+async function runTranscription(
+  uri: string,
+  get: () => MusicStoreState,
+  set: (partial: Partial<MusicStoreState>) => void,
+): Promise<string | null> {
+  const { config, engineAvailable, models } = get();
+  if (!engineAvailable || !deps.engine.transcribe) {
+    set({ statusText: t("music.addons.engineMissing"), statusTone: "warning" });
+    return null;
+  }
+  if (!areTranscriberModelsInstalled(models.models)) {
+    set({ statusText: t("music.status.transcribeMissingModels"), statusTone: "warning" });
+    return null;
+  }
+  set({
+    fieldErrors: {},
+    isRunning: true,
+    statusText: t("music.status.suspending"),
+    statusTone: "running",
+    progressText: t("music.status.suspending"),
+  });
+  const outcome = await controller.runManagedJob(
+    { ...config.settings, device: "cpu" },
+    (jobId) => deps.engine.transcribe!(uri, jobId, config.settings.cpuThreads),
+    { skipSaveRecord: true },
+  );
+  if (outcome.kind === "completed" && outcome.transcriptionScore) {
+    set({
+      isRunning: false,
+      isPausable: false,
+      progressText: "",
+      lastTranscribedScore: outcome.transcriptionScore,
+      statusTone: outcome.restoreError ? "warning" : "success",
+      statusText: t("music.status.transcribeDone"),
+    });
+    return outcome.transcriptionScore;
+  }
+  if (outcome.kind === "failed") {
+    set({
+      isRunning: false,
+      isPausable: false,
+      progressText: "",
+      statusTone: "danger",
+      statusText: formatEngineError(outcome.error),
+    });
+    return null;
+  }
+  set({ isRunning: false, isPausable: false, progressText: "" });
+  return null;
 }
 
 export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
@@ -1162,6 +1224,7 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
   scoreSourceText: "",
   abcInLyricsDetected: false,
   previousAbc: null,
+  lastTranscribedScore: null,
   lastRestedSeconds: 0,
   modelsStatusText: "",
   songsStatusText: "",
@@ -1597,6 +1660,69 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
     }
     void get().updateRestingDim(false);
     return outcome;
+  },
+
+  transcribeRecording: async () => {
+    const picked = await deps.filePicker.pickAudioFile?.();
+    if (!picked) return null;
+    return runTranscription(picked.uri, get, set);
+  },
+
+  transcribeSong: async (song) => {
+    return runTranscription(song.filePath, get, set);
+  },
+
+  validateAbc: async (text, opts) => {
+    if (!deps.engine.validateAbc) {
+      return {
+        dialect: "UNKNOWN",
+        nativeValid: false,
+        summary: t("music.addons.engineMissing"),
+        warnings: [],
+      };
+    }
+    return deps.engine.validateAbc(text, opts.arrangement, opts.policy, opts.outro);
+  },
+
+  convertAbc: async (text, opts) => {
+    if (!deps.engine.convertAbc) {
+      return {
+        ok: false,
+        dialect: "UNKNOWN",
+        convertedAbc: null,
+        nativeValidationPassed: false,
+        lossless: false,
+        isAlreadyNative: false,
+        suggestedCot: null,
+        summary: t("music.addons.engineMissing"),
+        warnings: [],
+      };
+    }
+    return deps.engine.convertAbc(text, opts.arrangement, opts.policy, opts.outro);
+  },
+
+  applyConvertedAbc: async (abc, suggestedCot) => {
+    const { config, draft } = get();
+    const previousAbc = draft.abc.trim().length > 0 ? draft.abc : null;
+    const nextScore: MusicScoreMode =
+      suggestedCot === "full" || suggestedCot === "melody" || suggestedCot === "off"
+        ? suggestedCot
+        : config.settings.score === "off"
+          ? "full"
+          : config.settings.score;
+    const nextConfig: MusicAddonConfig = {
+      ...config,
+      settings: { ...config.settings, score: nextScore },
+    };
+    set({
+      config: nextConfig,
+      draft: { ...draft, abc },
+      previousAbc,
+      statusText: t("music.converter.applied"),
+      statusTone: "success",
+    });
+    await persistConfig(nextConfig).catch(() => {});
+    await get().refreshScoreSource();
   },
 
   updateRestingDim: async (resting, nowMs = Date.now()) => {

@@ -4,6 +4,7 @@
 import {
   MUSIC_BACKBONE_IDS,
   MUSIC_MODELS,
+  MUSIC_TRANSCRIBER_IDS,
   MUSIC_VAE_ID,
   matchMusicModelByHash,
   musicModelById,
@@ -16,6 +17,8 @@ import {
   type MusicProgress,
 } from "./types";
 import type {
+  MusicAbcConvertResult,
+  MusicAbcValidateResult,
   MusicEngine,
   MusicEngineError,
   MusicEngineState,
@@ -1002,6 +1005,119 @@ export class FakeMusicEngine implements MusicEngine {
 
   async setRestingDim(_dim: boolean): Promise<void> {}
 
+  async transcribe(_recordingUri: string, jobId: string, _cpuThreads: number): Promise<MusicStartResult> {
+    const req: MusicJobRequest = {
+      jobId,
+      model: "yue2-3b-q5_k_m",
+      score: "melody",
+      adherenceMode: "creative",
+      seconds: 8,
+      seed: 0,
+      lmSeed: null,
+      steps: 1,
+      guidance: null,
+      abcSampling: null,
+      semanticSampling: null,
+      format: "mp3",
+      device: "cpu",
+      power: "balanced",
+      npuSessions: "auto",
+      cpuThreads: 4,
+      heat: "ease",
+      endWithScore: false,
+      faults: "ask",
+      style: "transcribed",
+      lyrics: "transcribed",
+      abc: null,
+    };
+    const res = await this.start(req);
+    if (res.ok) {
+      const sampleScore = "X:1\nT:\nM:4/4\nL:1/8\nQ:1/4=120\nV: Vocal\nC2 D2 E2 F2 |\nV: Ins\nZ1 |\n";
+      const origComplete = this.completeActiveJob.bind(this);
+      this.completeActiveJob = () => {
+        origComplete();
+        const saved = this.results.get(jobId);
+        if (saved) {
+          this.results.set(jobId, { ...saved, transcriptionScore: sampleScore });
+        }
+        this.completeActiveJob = origComplete;
+      };
+    }
+    return res;
+  }
+
+  async validateAbc(
+    text: string,
+    _arrangement: string,
+    _policy: string,
+    _outro: string,
+  ): Promise<MusicAbcValidateResult> {
+    const native = parseSimpleNativeAbc(text) !== null;
+    const dialect = native ? "NATIVE_YUE2" : looksLikeAbcText(text) ? "STANDARD_ABC" : "UNKNOWN";
+    return {
+      dialect,
+      nativeValid: native,
+      summary: `Detected dialect: ${dialect.toLowerCase().replace("_", " ")}\nNative validation: ${native ? "passed" : "failed"}`,
+      warnings: native ? [] : ["Input requires conversion to native YuE2 two-voice ABC."],
+    };
+  }
+
+  async convertAbc(
+    text: string,
+    arrangement: string,
+    _policy: string,
+    outro: string,
+  ): Promise<MusicAbcConvertResult> {
+    const already = parseSimpleNativeAbc(text) !== null;
+    const looksAbc = already || looksLikeAbcText(text);
+    if (!looksAbc) {
+      return {
+        ok: false,
+        dialect: "UNKNOWN",
+        convertedAbc: null,
+        nativeValidationPassed: false,
+        lossless: false,
+        isAlreadyNative: false,
+        suggestedCot: null,
+        summary: "Input is not recognized as ABC notation.",
+        warnings: ["Input is not recognized as ABC notation."],
+      };
+    }
+    if (already) {
+      return {
+        ok: true,
+        dialect: "NATIVE_YUE2",
+        convertedAbc: text,
+        nativeValidationPassed: true,
+        lossless: true,
+        isAlreadyNative: true,
+        suggestedCot: "melody",
+        summary: "Score is already valid YuE2 native ABC.",
+        warnings: [],
+      };
+    }
+    const body = text
+      .split(/\r?\n/)
+      .filter((l) => !/^[XTMQLKV]:/.test(l.trim()) && l.trim().length > 0)
+      .join("\n") || "C2 D2 E2 F2 |";
+    const outroLine = outro !== "NONE" ? "% outro\n" : "";
+    const convertedAbc =
+      arrangement === "VOCAL_MELODY"
+        ? `X:1\nT:\nM:4/4\nL:1/8\nQ:1/4=120\nK:C\n${outroLine}V: Vocal\n${body}\nV: Ins\nZ1 |\n`
+        : `X:1\nT:\nM:4/4\nL:1/8\nQ:1/4=120\nK:C\n${outroLine}V: Vocal\nZ1 |\nV: Ins\n${body}\n`;
+    return {
+      ok: true,
+      dialect: "STANDARD_ABC",
+      convertedAbc,
+      nativeValidationPassed: true,
+      lossless: true,
+      isAlreadyNative: false,
+      suggestedCot: arrangement === "VOCAL_MELODY" ? "melody" : "full",
+      summary: "Converted standard ABC to YuE2 native two-voice ABC.",
+      warnings: [],
+    };
+  }
+
   private scheduleAutoRun(request: MusicJobRequest): void {
     const steps: MusicProgress[] = [
       makeProgress("load_lm"),
@@ -1301,6 +1417,12 @@ export function missingRequiredModels(
 
 export function isRequiredModelSetInstalled(models: MusicModelState[], selectedBackbone: MusicBackboneId): boolean {
   return missingRequiredModels(models, selectedBackbone).length === 0;
+}
+
+export function areTranscriberModelsInstalled(models: MusicModelState[]): boolean {
+  return MUSIC_TRANSCRIBER_IDS.every((id) =>
+    models.some((m) => m.asset.id === id && m.status === "installed" && m.verified),
+  );
 }
 
 const RESERVED_TAG_KEYS = new Set([
