@@ -79,18 +79,26 @@ import {
   DEFAULT_MUSIC_ADDON_CONFIG,
   DEFAULT_MUSIC_SETTINGS,
   EMPTY_MUSIC_DRAFT,
+  isMusicNumericSettingKey,
   MUSIC_BACKBONE_IDS,
+  MUSIC_LIMITS,
   MUSIC_MODELS,
   parseMusicAddonConfig,
   parseMusicSettings,
+  parseNumericDraftValue,
+  resolveNumericDrafts,
   validateMusicInput,
   type MusicAddonConfig,
   type MusicBackboneId,
   type MusicDraft,
+  type MusicFieldErrorKey,
   type MusicModelId,
+  type MusicNumericDrafts,
+  type MusicNumericSettingKey,
   type MusicScoreMode,
   type MusicSettings,
   type MusicSongRecord,
+  type MusicValidationError,
 } from "./types";
 
 export const MUSIC_ADDON_CONFIG_KEY = "music_addon";
@@ -406,6 +414,96 @@ const VALIDATION_KEYS: Readonly<Record<import("./types").MusicFieldErrorCode, St
   abc_not_allowed_when_score_off: "music.validation.abcNotAllowedWhenScoreOff",
 };
 
+const FIELD_NODE_IDS: Readonly<Partial<Record<MusicFieldErrorKey, string>>> = {
+  style: "music.field.style",
+  lyrics: "music.field.lyrics",
+  abc: "music.field.abc",
+  seconds: "music.field.seconds",
+  seed: "music.field.seed",
+  lmSeed: "music.field.lmSeed",
+  steps: "music.field.steps",
+  guidance: "music.field.guidance",
+  cpuThreads: "music.field.cpuThreads",
+  abcTemp: "music.field.abcTemp",
+  abcTopP: "music.field.abcTopP",
+  abcTopK: "music.field.abcTopK",
+  abcRepPenalty: "music.field.abcRepPenalty",
+  abcPenaltyWindow: "music.field.abcPenaltyWindow",
+  semTemp: "music.field.semTemp",
+  semTopP: "music.field.semTopP",
+  semTopK: "music.field.semTopK",
+  semRepPenalty: "music.field.semRepPenalty",
+  semPenaltyWindow: "music.field.semPenaltyWindow",
+};
+
+const PANEL_FIELDS: Readonly<Record<string, readonly MusicNumericSettingKey[]>> = {
+  "music.compose.samplingPanel": [
+    "lmSeed",
+    "abcTemp",
+    "abcTopP",
+    "abcTopK",
+    "abcRepPenalty",
+    "abcPenaltyWindow",
+    "semTemp",
+    "semTopP",
+    "semTopK",
+    "semRepPenalty",
+    "semPenaltyWindow",
+  ],
+  "music.compose.optionsPanel": ["steps", "guidance", "cpuThreads"],
+};
+
+function formatValidationError(error: MusicValidationError): string {
+  switch (error.field) {
+    case "seconds":
+      return t("music.validation.seconds");
+    case "seed":
+    case "lmSeed":
+      return t("music.validation.seed", { max: MUSIC_LIMITS.seed.max });
+    case "steps":
+      return t("music.validation.steps");
+    case "guidance":
+      return t("music.validation.guidance");
+    case "cpuThreads":
+      return t("music.validation.cpuThreads");
+    case "abcTemp":
+    case "semTemp":
+      return t("music.validation.temperature");
+    case "abcTopP":
+    case "semTopP":
+      return t("music.validation.topP");
+    case "abcTopK":
+    case "semTopK":
+      return t("music.validation.topK");
+    case "abcRepPenalty":
+    case "semRepPenalty":
+      return t("music.validation.repPenalty");
+    case "abcPenaltyWindow":
+    case "semPenaltyWindow":
+      return t("music.validation.penaltyWindow");
+    default:
+      return t(VALIDATION_KEYS[error.code]);
+  }
+}
+
+function nodeIdsForValidationErrors(errors: readonly MusicValidationError[]): string[] {
+  const ids: string[] = [];
+  for (const err of errors) {
+    const id = FIELD_NODE_IDS[err.field];
+    if (id && !ids.includes(id)) ids.push(id);
+  }
+  return ids;
+}
+
+function mergeRevealNodeIds(existing: readonly string[], next: readonly string[]): string[] {
+  if (next.length === 0) return existing.length === 0 ? [] : [...existing];
+  const merged = [...existing];
+  for (const id of next) {
+    if (!merged.includes(id)) merged.push(id);
+  }
+  return merged;
+}
+
 function formatEngineError(error: MusicEngineError | null | undefined, draft?: MusicDraft): string {
   if (!error) return t("music.error.engineFailed");
   const base = t(ERROR_KEYS[error.code]);
@@ -567,22 +665,6 @@ function formatCompletionSummary(params: {
   const timing = params.timingSummary?.trim();
   return timing ? `${base}\n${timing}` : base;
 }
-
-const OPTIONAL_NUMERIC_SETTING_KEYS = new Set([
-  "seed",
-  "lmSeed",
-  "guidance",
-  "abcTemp",
-  "abcTopP",
-  "abcTopK",
-  "abcRepPenalty",
-  "abcPenaltyWindow",
-  "semTemp",
-  "semTopP",
-  "semTopK",
-  "semRepPenalty",
-  "semPenaltyWindow",
-]);
 
 const SAMPLING_RESET_PATCH: Partial<MusicSettings> = {
   lmSeed: null,
@@ -841,7 +923,9 @@ export interface MusicStoreState {
   loaded: boolean;
   config: MusicAddonConfig;
   draft: MusicDraft;
+  numericDrafts: MusicNumericDrafts;
   fieldErrors: Record<string, string>;
+  revealNodeIds: string[];
   engineState: MusicEngineState;
   models: MusicModelsSnapshot;
   songs: MusicSongRecord[];
@@ -879,6 +963,7 @@ export interface MusicStoreState {
   setEnabled: (enabled: boolean) => Promise<void>;
   updateSetting: <K extends keyof MusicSettings>(key: K, value: MusicSettings[K]) => Promise<void>;
   updateField: (key: string, value: unknown) => void;
+  clearRevealForPanel: (panelId: string) => void;
   resetSamplingDefaults: () => Promise<void>;
   useScoreLength: () => Promise<void>;
   estimateMemory: () => Promise<void>;
@@ -1126,7 +1211,9 @@ export function resetMusicDependenciesForTests(): void {
     loaded: false,
     config: { enabled: false, settings: { ...DEFAULT_MUSIC_SETTINGS } },
     draft: { ...EMPTY_MUSIC_DRAFT },
+    numericDrafts: {},
     fieldErrors: {},
+    revealNodeIds: [],
     engineState: IDLE_ENGINE,
     models: EMPTY_MODELS,
     songs: [],
@@ -1167,10 +1254,25 @@ async function runTranscription(
   get: () => MusicStoreState,
   set: (partial: Partial<MusicStoreState>) => void,
 ): Promise<string | null> {
-  const { config, engineAvailable, models } = get();
+  const { config, numericDrafts, engineAvailable, models } = get();
   if (!engineAvailable || !deps.engine.transcribe) {
     void get().updateRestingDim(false);
     set({ statusText: t("music.addons.engineMissing"), statusTone: "warning" });
+    return null;
+  }
+  const resolved = resolveNumericDrafts(config.settings, numericDrafts, ["cpuThreads"]);
+  if (resolved.errors.length > 0) {
+    void get().updateRestingDim(false);
+    const prev = get();
+    set({
+      fieldErrors: {
+        ...prev.fieldErrors,
+        ...Object.fromEntries(resolved.errors.map((e) => [e.field, formatValidationError(e)])),
+      },
+      revealNodeIds: mergeRevealNodeIds(prev.revealNodeIds, nodeIdsForValidationErrors(resolved.errors)),
+      statusText: t("music.status.invalid"),
+      statusTone: "warning",
+    });
     return null;
   }
   if (!areTranscriberModelsInstalled(models.models)) {
@@ -1178,16 +1280,18 @@ async function runTranscription(
     set({ statusText: t("music.status.transcribeMissingModels"), statusTone: "warning" });
     return null;
   }
+  const nextErrors = { ...get().fieldErrors };
+  delete nextErrors.cpuThreads;
   set({
-    fieldErrors: {},
+    fieldErrors: nextErrors,
     isRunning: true,
     statusText: t("music.status.suspending"),
     statusTone: "running",
     progressText: t("music.status.suspending"),
   });
   const outcome = await controller.runManagedJob(
-    { ...config.settings, device: "cpu" },
-    (jobId) => deps.engine.transcribe!(uri, jobId, config.settings.cpuThreads),
+    { ...resolved.settings, device: "cpu" },
+    (jobId) => deps.engine.transcribe!(uri, jobId, resolved.settings.cpuThreads),
     { skipSaveRecord: true },
   );
   void get().updateRestingDim(false);
@@ -1282,7 +1386,9 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
   loaded: false,
   config: { ...DEFAULT_MUSIC_ADDON_CONFIG, settings: { ...DEFAULT_MUSIC_SETTINGS } },
   draft: { ...EMPTY_MUSIC_DRAFT },
+  numericDrafts: {},
   fieldErrors: {},
+  revealNodeIds: [],
   engineState: IDLE_ENGINE,
   models: EMPTY_MODELS,
   songs: [],
@@ -1382,6 +1488,8 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
       set({
         loaded: true,
         config,
+        numericDrafts: {},
+        revealNodeIds: [],
         models: { models, freeBytes, activeTransferId: null },
         songs,
         unfinishedSongs,
@@ -1425,8 +1533,12 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
     const next: MusicAddonConfig = { ...prev, settings };
     const fieldErrors = { ...prevState.fieldErrors };
     delete fieldErrors[key];
+    const numericDrafts = { ...prevState.numericDrafts };
+    if (isMusicNumericSettingKey(key)) {
+      delete numericDrafts[key];
+    }
     const statusPatch = key === "model" ? modelChoiceStatusPatch(prevState, settings.model) : {};
-    set({ config: next, fieldErrors, ...statusPatch });
+    set({ config: next, numericDrafts, fieldErrors, ...statusPatch });
     await persistConfig(next);
     if (key === "score") {
       void get().refreshScoreSource();
@@ -1444,10 +1556,14 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
       delete fieldErrors[key];
       const nextDraft = { ...prevState.draft, [key]: nextVal };
       if (key === "abc" && prevState.durationSource === "score" && nextVal.trim() !== (prevState.durationBoundAbc ?? "")) {
+        const secondsCheck = resolveNumericDrafts(prevState.config.settings, prevState.numericDrafts, ["seconds"]);
         set({
           draft: nextDraft,
           fieldErrors,
-          durationStatusText: t("music.duration.stale", { seconds: prevState.config.settings.seconds }),
+          durationStatusText:
+            secondsCheck.errors.length === 0
+              ? t("music.duration.stale", { seconds: secondsCheck.settings.seconds })
+              : "",
         });
         void get().refreshScoreSource();
         return;
@@ -1458,10 +1574,49 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
       }
       return;
     }
+    if (isMusicNumericSettingKey(key)) {
+      const prevState = get();
+      const draftVal: string | number =
+        value === null || value === undefined ? "" : typeof value === "number" ? value : String(value);
+      const numericDrafts: MusicNumericDrafts = { ...prevState.numericDrafts, [key]: draftVal };
+      const fieldErrors = { ...prevState.fieldErrors };
+      delete fieldErrors[key];
+      const parsed = parseNumericDraftValue(key, draftVal);
+      if (!parsed.ok) {
+        const durationPatch: Partial<MusicStoreState> =
+          key === "seconds"
+            ? { durationSource: "manual", durationBoundAbc: null, durationStatusText: "" }
+            : {};
+        set({ numericDrafts, fieldErrors, ...durationPatch });
+        return;
+      }
+      const nextSettings: MusicSettings = {
+        ...prevState.config.settings,
+        [key]: parsed.value,
+      } as MusicSettings;
+      const nextConfig: MusicAddonConfig = { ...prevState.config, settings: nextSettings };
+      const durationPatch: Partial<MusicStoreState> =
+        key === "seconds"
+          ? {
+              durationSource: "manual",
+              durationBoundAbc: null,
+              durationStatusText:
+                prevState.lastScoreNominalSeconds !== null && nextSettings.seconds + 1e-6 < prevState.lastScoreNominalSeconds
+                  ? t("music.duration.truncated", {
+                      seconds: Math.round(nextSettings.seconds),
+                      nominal: prevState.lastScoreNominalSeconds.toFixed(1),
+                      cap: prevState.lastScoreCapSeconds ?? Math.round(nextSettings.seconds),
+                    })
+                  : t("music.duration.manual", { seconds: nextSettings.seconds }),
+            }
+          : {};
+      set({ config: nextConfig, numericDrafts, fieldErrors, ...durationPatch });
+      void persistConfig(nextConfig).catch(() => {});
+      return;
+    }
     const prevState = get();
-    const rawVal = OPTIONAL_NUMERIC_SETTING_KEYS.has(key) && (value === "" || value === null) ? null : value;
-    const rawSettings = { ...prevState.config.settings, [key]: rawVal };
-    if (key === "adherenceMode" && rawVal === "score_fidelity" && prevState.draft.abc.trim().length > 0) {
+    const rawSettings = { ...prevState.config.settings, [key]: value };
+    if (key === "adherenceMode" && value === "score_fidelity" && prevState.draft.abc.trim().length > 0) {
       rawSettings.endWithScore = true;
     }
     const nextSettings = parseMusicSettings(rawSettings);
@@ -1469,25 +1624,22 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
     const fieldErrors = { ...prevState.fieldErrors };
     delete fieldErrors[key];
     const statusPatch = key === "model" ? modelChoiceStatusPatch(prevState, nextSettings.model) : {};
-    const durationPatch: Partial<MusicStoreState> =
-      key === "seconds"
-        ? {
-            durationSource: "manual",
-            durationBoundAbc: null,
-            durationStatusText:
-              prevState.lastScoreNominalSeconds !== null && nextSettings.seconds + 1e-6 < prevState.lastScoreNominalSeconds
-                ? t("music.duration.truncated", {
-                    seconds: Math.round(nextSettings.seconds),
-                    nominal: prevState.lastScoreNominalSeconds.toFixed(1),
-                    cap: prevState.lastScoreCapSeconds ?? Math.round(nextSettings.seconds),
-                  })
-                : t("music.duration.manual", { seconds: nextSettings.seconds }),
-          }
-        : {};
-    set({ config: nextConfig, fieldErrors, ...statusPatch, ...durationPatch });
+    set({ config: nextConfig, fieldErrors, ...statusPatch });
     void persistConfig(nextConfig).catch(() => {});
-    if (key === "adherenceMode" && rawVal === "score_fidelity" && prevState.draft.abc.trim().length > 0) {
+    if (key === "adherenceMode" && value === "score_fidelity" && prevState.draft.abc.trim().length > 0) {
       void get().useScoreLength();
+    }
+  },
+
+  clearRevealForPanel: (panelId) => {
+    const fields = PANEL_FIELDS[panelId];
+    if (!fields) return;
+    const drop = new Set(fields.map((f) => FIELD_NODE_IDS[f]).filter((id): id is string => Boolean(id)));
+    const prev = get().revealNodeIds;
+    if (prev.length === 0) return;
+    const next = prev.filter((id) => !drop.has(id));
+    if (next.length !== prev.length) {
+      set({ revealNodeIds: next });
     }
   },
 
@@ -1496,12 +1648,22 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
     const nextSettings: MusicSettings = { ...prevState.config.settings, ...SAMPLING_RESET_PATCH };
     const nextConfig: MusicAddonConfig = { ...prevState.config, settings: nextSettings };
     const fieldErrors = { ...prevState.fieldErrors };
+    const numericDrafts = { ...prevState.numericDrafts };
+    const dropNodeIds = new Set<string>();
     for (const key of Object.keys(SAMPLING_RESET_PATCH)) {
       delete fieldErrors[key];
+      if (isMusicNumericSettingKey(key)) {
+        delete numericDrafts[key];
+        const id = FIELD_NODE_IDS[key];
+        if (id) dropNodeIds.add(id);
+      }
     }
+    const revealNodeIds = prevState.revealNodeIds.filter((id) => !dropNodeIds.has(id));
     set({
       config: nextConfig,
+      numericDrafts,
       fieldErrors,
+      revealNodeIds,
       statusText: t("music.status.samplingReset"),
       statusTone: "success",
     });
@@ -1534,9 +1696,15 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
     }
     const nextSettings: MusicSettings = { ...latest.config.settings, seconds: res.suggestedCapSeconds };
     const nextConfig: MusicAddonConfig = { ...latest.config, settings: nextSettings };
+    const numericDrafts = { ...latest.numericDrafts };
+    delete numericDrafts.seconds;
+    const fieldErrors = { ...latest.fieldErrors };
+    delete fieldErrors.seconds;
     const normSuffix = res.normalizedNote ? ` (${res.normalizedNote})` : "";
     set({
       config: nextConfig,
+      numericDrafts,
+      fieldErrors,
       durationSource: "score",
       durationBoundAbc: abc,
       lastScoreNominalSeconds: res.nominalSeconds,
@@ -1547,22 +1715,39 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
   },
 
   estimateMemory: async () => {
-    const { config, draft } = get();
+    const { config, numericDrafts, draft } = get();
+    const resolved = resolveNumericDrafts(config.settings, numericDrafts);
+    if (resolved.errors.length > 0) {
+      const prev = get();
+      set({
+        fieldErrors: {
+          ...prev.fieldErrors,
+          ...Object.fromEntries(resolved.errors.map((e) => [e.field, formatValidationError(e)])),
+        },
+        revealNodeIds: mergeRevealNodeIds(prev.revealNodeIds, nodeIdsForValidationErrors(resolved.errors)),
+        statusText: t("music.status.invalid"),
+        statusTone: "warning",
+      });
+      return;
+    }
     if (!deps.engine.estimateMemory) {
       set({ memoryEstimateText: t("music.addons.engineMissing") });
       return;
     }
     const reqKey = JSON.stringify({
-      settings: config.settings,
+      settings: resolved.settings,
+      numericDrafts,
       style: draft.style,
       lyrics: draft.lyrics,
       abc: draft.abc,
     });
-    const req = buildMusicJobRequest("estimate", config.settings, draft, config.settings.seed ?? 0);
+    const req = buildMusicJobRequest("estimate", resolved.settings, draft, resolved.settings.seed ?? 0);
     const est = await deps.engine.estimateMemory(req);
     const latest = get();
+    const latestResolved = resolveNumericDrafts(latest.config.settings, latest.numericDrafts);
     const latestKey = JSON.stringify({
-      settings: latest.config.settings,
+      settings: latestResolved.settings,
+      numericDrafts: latest.numericDrafts,
       style: latest.draft.style,
       lyrics: latest.draft.lyrics,
       abc: latest.draft.abc,
@@ -1570,26 +1755,43 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
     if (latestKey !== reqKey) {
       return;
     }
-    set({ memoryEstimateText: formatMemoryEstimate(est, latest.config.settings.device) });
+    set({ memoryEstimateText: formatMemoryEstimate(est, latestResolved.settings.device) });
   },
 
   checkSong: async () => {
-    const { config, draft } = get();
+    const { config, numericDrafts, draft } = get();
+    const resolved = resolveNumericDrafts(config.settings, numericDrafts);
+    if (resolved.errors.length > 0) {
+      const prev = get();
+      set({
+        fieldErrors: {
+          ...prev.fieldErrors,
+          ...Object.fromEntries(resolved.errors.map((e) => [e.field, formatValidationError(e)])),
+        },
+        revealNodeIds: mergeRevealNodeIds(prev.revealNodeIds, nodeIdsForValidationErrors(resolved.errors)),
+        statusText: t("music.status.invalid"),
+        statusTone: "warning",
+      });
+      return null;
+    }
     if (!deps.engine.preflightCheck) {
       set({ preflightText: t("music.preflight.ok") });
       return null;
     }
     const reqKey = JSON.stringify({
-      settings: config.settings,
+      settings: resolved.settings,
+      numericDrafts,
       style: draft.style,
       lyrics: draft.lyrics,
       abc: draft.abc,
     });
-    const req = buildMusicJobRequest("preflight", config.settings, draft, config.settings.seed ?? 0);
+    const req = buildMusicJobRequest("preflight", resolved.settings, draft, resolved.settings.seed ?? 0);
     const pf = await deps.engine.preflightCheck(req);
     const latest = get();
+    const latestResolved = resolveNumericDrafts(latest.config.settings, latest.numericDrafts);
     const latestKey = JSON.stringify({
-      settings: latest.config.settings,
+      settings: latestResolved.settings,
+      numericDrafts: latest.numericDrafts,
       style: latest.draft.style,
       lyrics: latest.draft.lyrics,
       abc: latest.draft.abc,
@@ -1684,7 +1886,7 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
   },
 
   runSpeedTest: async () => {
-    const { config, engineAvailable, models } = get();
+    const { config, numericDrafts, engineAvailable, models } = get();
     if (!engineAvailable) {
       set({ statusText: t("music.addons.engineMissing"), statusTone: "warning" });
       return {
@@ -1694,30 +1896,46 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
         restoreError: null,
       };
     }
-    if (!isRequiredModelSetInstalled(models.models, config.settings.model)) {
-      const missingText = formatMissingModelsStatus(models.models, config.settings.model);
+    const resolved = resolveNumericDrafts(config.settings, numericDrafts, ["cpuThreads"]);
+    if (resolved.errors.length > 0) {
+      const prev = get();
+      set({
+        fieldErrors: {
+          ...prev.fieldErrors,
+          ...Object.fromEntries(resolved.errors.map((e) => [e.field, formatValidationError(e)])),
+        },
+        revealNodeIds: mergeRevealNodeIds(prev.revealNodeIds, nodeIdsForValidationErrors(resolved.errors)),
+        statusText: t("music.status.invalid"),
+        statusTone: "warning",
+      });
+      return { kind: "validation_failed", errors: resolved.errors };
+    }
+    if (!isRequiredModelSetInstalled(models.models, resolved.settings.model)) {
+      const missingText = formatMissingModelsStatus(models.models, resolved.settings.model);
       lastMissingStatusText = missingText;
       set({ statusText: missingText, statusTone: "warning" });
       return { kind: "failed", jobId: "", error: { code: "model_missing" }, restoreError: null };
     }
+    const nextErrors = { ...get().fieldErrors };
+    delete nextErrors.cpuThreads;
     set({
-      fieldErrors: {},
+      fieldErrors: nextErrors,
       isRunning: true,
       statusText: t("music.status.suspending"),
       statusTone: "running",
       progressText: t("music.status.suspending"),
     });
     const outcome = await controller.runManagedJob(
-      config.settings,
+      resolved.settings,
       (jobId) =>
         deps.engine.speedTest
           ? deps.engine.speedTest(
               jobId,
-              config.settings.model,
-              config.settings.device,
-              config.settings.power,
-              config.settings.npuSessions,
-              config.settings.cpuThreads,
+              resolved.settings.model,
+              resolved.settings.device,
+              resolved.settings.power,
+              resolved.settings.npuSessions,
+              resolved.settings.cpuThreads,
             )
           : Promise.resolve({ ok: false, jobId, error: { code: "engine_failed" as const, detail: t("music.addons.engineMissing") } }),
       { skipSaveRecord: true },
@@ -1919,7 +2137,9 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
     }
     set({
       config: next,
+      numericDrafts: {},
       fieldErrors: {},
+      revealNodeIds: [],
       durationSource: "manual",
       durationBoundAbc: null,
       lastScoreNominalSeconds: null,
@@ -1935,7 +2155,7 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
   },
 
   generate: async () => {
-    const { config, draft, engineAvailable, models } = get();
+    const { config, numericDrafts, draft, engineAvailable, models } = get();
     if (!engineAvailable) {
       set({
         statusText: t("music.addons.engineMissing"),
@@ -1949,21 +2169,27 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
       };
     }
 
-    const validation = validateMusicInput(config.settings, draft);
+    const resolved = resolveNumericDrafts(config.settings, numericDrafts);
+    const badNumeric = new Set<MusicFieldErrorKey>(resolved.errors.map((e) => e.field));
+    const validation: MusicValidationError[] = [
+      ...resolved.errors,
+      ...validateMusicInput(resolved.settings, draft).filter((e) => !badNumeric.has(e.field)),
+    ];
     if (validation.length > 0) {
       const fieldErrors = Object.fromEntries(
-        validation.map((e) => [e.field, t(VALIDATION_KEYS[e.code])]),
+        validation.map((e) => [e.field, formatValidationError(e)]),
       );
       set({
         fieldErrors,
+        revealNodeIds: mergeRevealNodeIds(get().revealNodeIds, nodeIdsForValidationErrors(validation)),
         statusText: t("music.status.invalid"),
         statusTone: "warning",
       });
       return { kind: "validation_failed", errors: validation };
     }
 
-    if (!isRequiredModelSetInstalled(models.models, config.settings.model)) {
-      const missingText = formatMissingModelsStatus(models.models, config.settings.model);
+    if (!isRequiredModelSetInstalled(models.models, resolved.settings.model)) {
+      const missingText = formatMissingModelsStatus(models.models, resolved.settings.model);
       lastMissingStatusText = missingText;
       set({
         statusText: missingText,
@@ -1977,7 +2203,7 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
       };
     }
 
-    let effectiveSettings = config.settings;
+    let effectiveSettings = resolved.settings;
     if (deps.engine.preflightCheck) {
       const pf = await get().checkSong();
       if (!pf) {
@@ -2227,28 +2453,44 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
   },
 
   fixSong: async (song, newEnding) => {
-    const { config } = get();
+    const { config, numericDrafts } = get();
+    const resolved = resolveNumericDrafts(config.settings, numericDrafts, ["cpuThreads"]);
+    if (resolved.errors.length > 0) {
+      const prev = get();
+      set({
+        fieldErrors: {
+          ...prev.fieldErrors,
+          ...Object.fromEntries(resolved.errors.map((e) => [e.field, formatValidationError(e)])),
+        },
+        revealNodeIds: mergeRevealNodeIds(prev.revealNodeIds, nodeIdsForValidationErrors(resolved.errors)),
+        statusText: t("music.status.invalid"),
+        statusTone: "warning",
+      });
+      return { kind: "validation_failed", errors: resolved.errors };
+    }
     const libraryId = extractSongLibraryId(song);
+    const nextErrors = { ...get().fieldErrors };
+    delete nextErrors.cpuThreads;
     set({
-      fieldErrors: {},
+      fieldErrors: nextErrors,
       isRunning: true,
       statusText: t("music.songs.fixStarted"),
       statusTone: "running",
       progressText: t("music.songs.fixStarted"),
     });
     const outcome = await controller.runManagedJob(
-      config.settings,
+      resolved.settings,
       (jobId) =>
         deps.engine.startFix
           ? deps.engine.startFix(
               libraryId,
               newEnding,
               jobId,
-              config.settings.heat,
-              config.settings.npuSessions,
-              config.settings.power,
-              config.settings.device,
-              config.settings.cpuThreads,
+              resolved.settings.heat,
+              resolved.settings.npuSessions,
+              resolved.settings.power,
+              resolved.settings.device,
+              resolved.settings.cpuThreads,
             )
           : Promise.resolve({ ok: false, jobId, error: { code: "engine_failed" as const, detail: t("music.addons.engineMissing") } }),
     );
@@ -2521,10 +2763,19 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
     const draft: MusicDraft = texts
       ? { style: texts.style, lyrics: texts.lyrics, abc: texts.abc }
       : { ...EMPTY_MUSIC_DRAFT };
+    const numericDrafts = { ...get().numericDrafts };
+    delete numericDrafts.seed;
+    delete numericDrafts.steps;
+    delete numericDrafts.guidance;
+    const fieldErrors = { ...get().fieldErrors };
+    delete fieldErrors.seed;
+    delete fieldErrors.steps;
+    delete fieldErrors.guidance;
     set({
       config: nextConfig,
       draft,
-      fieldErrors: {},
+      numericDrafts,
+      fieldErrors,
       statusText: texts ? t("music.songs.openAgainDone") : t("music.songs.openAgainNoTexts"),
       statusTone: texts ? "success" : "warning",
     });
@@ -2821,26 +3072,36 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
   },
 
   addToQueue: async () => {
-    const { config, draft } = get();
-    const validation = validateMusicInput(config.settings, draft);
+    const { config, numericDrafts, draft } = get();
+    const resolved = resolveNumericDrafts(config.settings, numericDrafts);
+    const badNumeric = new Set<MusicFieldErrorKey>(resolved.errors.map((e) => e.field));
+    const validation: MusicValidationError[] = [
+      ...resolved.errors,
+      ...validateMusicInput(resolved.settings, draft).filter((e) => !badNumeric.has(e.field)),
+    ];
     if (validation.length > 0) {
       const fieldErrors = Object.fromEntries(
-        validation.map((e) => [e.field, t(VALIDATION_KEYS[e.code])]),
+        validation.map((e) => [e.field, formatValidationError(e)]),
       );
-      set({ fieldErrors, statusText: t("music.status.invalid"), statusTone: "warning" });
+      set({
+        fieldErrors,
+        revealNodeIds: mergeRevealNodeIds(get().revealNodeIds, nodeIdsForValidationErrors(validation)),
+        statusText: t("music.status.invalid"),
+        statusTone: "warning",
+      });
       return false;
     }
     if (!deps.engine.enqueue) {
       set({ statusText: t("music.queue.addFailed", { reason: t("music.addons.engineMissing") }), statusTone: "warning" });
       return false;
     }
-    const req = buildMusicJobRequest(`q-${Date.now()}`, config.settings, draft);
+    const req = buildMusicJobRequest(`q-${Date.now()}`, resolved.settings, draft);
     const res = await deps.engine.enqueue(req);
     if (!res.ok) {
       set({ statusText: t("music.queue.addFailed", { reason: res.errorMessage ?? t("music.error.engineFailed") }), statusTone: "warning" });
       return false;
     }
-    if (res.id && config.settings.keepSongTexts) {
+    if (res.id && resolved.settings.keepSongTexts) {
       await deps.songTextStore
         .save(res.id, {
           style: req.style,
@@ -2858,7 +3119,21 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
   },
 
   queueFix: async (song, newEnding) => {
-    const { config } = get();
+    const { config, numericDrafts } = get();
+    const resolved = resolveNumericDrafts(config.settings, numericDrafts, ["cpuThreads"]);
+    if (resolved.errors.length > 0) {
+      const prev = get();
+      set({
+        fieldErrors: {
+          ...prev.fieldErrors,
+          ...Object.fromEntries(resolved.errors.map((e) => [e.field, formatValidationError(e)])),
+        },
+        revealNodeIds: mergeRevealNodeIds(prev.revealNodeIds, nodeIdsForValidationErrors(resolved.errors)),
+        statusText: t("music.status.invalid"),
+        statusTone: "warning",
+      });
+      return false;
+    }
     if (!deps.engine.enqueueFix) {
       set({ statusText: t("music.queue.addFailed", { reason: t("music.addons.engineMissing") }), statusTone: "warning" });
       return false;
@@ -2867,11 +3142,11 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
     const res = await deps.engine.enqueueFix(
       libraryId,
       newEnding,
-      config.settings.heat,
-      config.settings.npuSessions,
-      config.settings.power,
-      config.settings.device,
-      config.settings.cpuThreads,
+      resolved.settings.heat,
+      resolved.settings.npuSessions,
+      resolved.settings.power,
+      resolved.settings.device,
+      resolved.settings.cpuThreads,
     );
     if (!res.ok) {
       set({ statusText: t("music.queue.addFailed", { reason: res.errorMessage ?? t("music.error.engineFailed") }), statusTone: "warning" });

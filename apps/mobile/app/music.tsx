@@ -42,7 +42,7 @@ import {
 } from "../lib/music/template";
 import type { MusicAbcConvertResult, MusicSongTags } from "../lib/music/engine";
 import { LODNARB_PTE_THEME } from "../lib/music/theme";
-import { semanticSamplingPresetForMode, type MusicModelId, type MusicSongRecord } from "../lib/music/types";
+import { semanticSamplingPresetForMode, type MusicModelId, type MusicNumericSettingKey, type MusicSongRecord } from "../lib/music/types";
 import { t } from "../lib/strings";
 import { colors, radii, spacing, typography } from "../lib/theme";
 
@@ -118,7 +118,9 @@ export default function MusicScreen() {
   const enabled = useMusicAddonStore((s) => s.config.enabled);
   const settings = useMusicAddonStore((s) => s.config.settings);
   const draft = useMusicAddonStore((s) => s.draft);
+  const numericDrafts = useMusicAddonStore((s) => s.numericDrafts);
   const fieldErrors = useMusicAddonStore((s) => s.fieldErrors);
+  const revealNodeIds = useMusicAddonStore((s) => s.revealNodeIds);
   const models = useMusicAddonStore((s) => s.models.models);
   const freeBytes = useMusicAddonStore((s) => s.models.freeBytes);
   const statusText = useMusicAddonStore((s) => s.statusText);
@@ -139,6 +141,7 @@ export default function MusicScreen() {
   const isPausable = useMusicAddonStore((s) => s.isPausable);
   const hydrate = useMusicAddonStore((s) => s.hydrate);
   const updateField = useMusicAddonStore((s) => s.updateField);
+  const clearRevealForPanel = useMusicAddonStore((s) => s.clearRevealForPanel);
 
   const [activeScreenId, setActiveScreenId] = useState<string>(MUSIC_SCREEN_COMPOSE);
   const [renameTarget, setRenameTarget] = useState<MusicSongRecord | null>(null);
@@ -635,42 +638,48 @@ export default function MusicScreen() {
     }
   }, [showTabNotice]);
 
-  const controlledState = useMemo<AppStateMap>(
-    () => ({
+  const controlledState = useMemo<AppStateMap>(() => {
+    const numVal = (key: MusicNumericSettingKey): string | number => {
+      if (Object.prototype.hasOwnProperty.call(numericDrafts, key)) {
+        return numericDrafts[key]!;
+      }
+      const v = settings[key];
+      return v === null ? "" : v;
+    };
+    return {
       model: settings.model,
       style: draft.style,
       lyrics: draft.lyrics,
       score: settings.score,
       adherenceMode: settings.adherenceMode,
       abc: draft.abc,
-      seconds: settings.seconds,
-      seed: settings.seed === null ? "" : settings.seed,
-      lmSeed: settings.lmSeed === null ? "" : settings.lmSeed,
-      steps: settings.steps,
-      guidance: settings.guidance === null ? "" : settings.guidance,
-      abcTemp: settings.abcTemp === null ? "" : settings.abcTemp,
-      abcTopP: settings.abcTopP === null ? "" : settings.abcTopP,
-      abcTopK: settings.abcTopK === null ? "" : settings.abcTopK,
-      abcRepPenalty: settings.abcRepPenalty === null ? "" : settings.abcRepPenalty,
-      abcPenaltyWindow: settings.abcPenaltyWindow === null ? "" : settings.abcPenaltyWindow,
-      semTemp: settings.semTemp === null ? "" : settings.semTemp,
-      semTopP: settings.semTopP === null ? "" : settings.semTopP,
-      semTopK: settings.semTopK === null ? "" : settings.semTopK,
-      semRepPenalty: settings.semRepPenalty === null ? "" : settings.semRepPenalty,
-      semPenaltyWindow: settings.semPenaltyWindow === null ? "" : settings.semPenaltyWindow,
+      seconds: numVal("seconds"),
+      seed: numVal("seed"),
+      lmSeed: numVal("lmSeed"),
+      steps: numVal("steps"),
+      guidance: numVal("guidance"),
+      abcTemp: numVal("abcTemp"),
+      abcTopP: numVal("abcTopP"),
+      abcTopK: numVal("abcTopK"),
+      abcRepPenalty: numVal("abcRepPenalty"),
+      abcPenaltyWindow: numVal("abcPenaltyWindow"),
+      semTemp: numVal("semTemp"),
+      semTopP: numVal("semTopP"),
+      semTopK: numVal("semTopK"),
+      semRepPenalty: numVal("semRepPenalty"),
+      semPenaltyWindow: numVal("semPenaltyWindow"),
       format: settings.format,
       device: settings.device,
       power: settings.power,
       npuSessions: settings.npuSessions,
-      cpuThreads: settings.cpuThreads,
+      cpuThreads: numVal("cpuThreads"),
       heat: settings.heat,
       dimWhileResting: settings.dimWhileResting,
       endWithScore: settings.endWithScore,
       faults: settings.faults,
       keepSongTexts: settings.keepSongTexts,
-    }),
-    [settings, draft],
-  );
+    };
+  }, [settings, numericDrafts, draft]);
 
   const modelsMissing = useMemo(
     () => !isRunning && engineAvailable && !isRequiredModelSetInstalled(models, settings.model),
@@ -826,6 +835,10 @@ export default function MusicScreen() {
         onControlledStateChange={updateField}
         hostState={hostState}
         externalFieldErrors={fieldErrors}
+        externalRevealNodeIds={revealNodeIds}
+        onTogglePanelCollapse={(nodeId, nextCollapsed) => {
+          if (nextCollapsed) clearRevealForPanel(nodeId);
+        }}
         activeScreenId={activeScreenId}
         onSelectScreen={selectScreen}
         componentRegistry={componentRegistry}

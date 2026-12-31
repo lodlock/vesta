@@ -486,6 +486,173 @@ export function validateMusicInput(
   return errors;
 }
 
+export const MUSIC_NUMERIC_SETTING_KEYS = [
+  "seconds",
+  "seed",
+  "lmSeed",
+  "steps",
+  "guidance",
+  "cpuThreads",
+  "abcTemp",
+  "abcTopP",
+  "abcTopK",
+  "abcRepPenalty",
+  "abcPenaltyWindow",
+  "semTemp",
+  "semTopP",
+  "semTopK",
+  "semRepPenalty",
+  "semPenaltyWindow",
+] as const;
+
+export type MusicNumericSettingKey = (typeof MUSIC_NUMERIC_SETTING_KEYS)[number];
+export type MusicNumericDrafts = Partial<Record<MusicNumericSettingKey, string | number>>;
+
+const MUSIC_NUMERIC_KEY_SET: ReadonlySet<string> = new Set(MUSIC_NUMERIC_SETTING_KEYS);
+const MUSIC_REQUIRED_NUMERIC_KEYS: ReadonlySet<MusicNumericSettingKey> = new Set([
+  "seconds",
+  "steps",
+  "cpuThreads",
+]);
+const MUSIC_INTEGER_NUMERIC_KEYS: ReadonlySet<MusicNumericSettingKey> = new Set([
+  "seed",
+  "lmSeed",
+  "steps",
+  "cpuThreads",
+  "abcTopK",
+  "abcPenaltyWindow",
+  "semTopK",
+  "semPenaltyWindow",
+]);
+
+/** Matches PTE's NUMBER_TEXT rule so intermediate text ("-", "1e", "abc") is rejected. */
+const NUMERIC_DRAFT_RE = /^[-+]?(\d+\.?\d*|\.\d+)([eE][-+]?\d+)?$/;
+
+export function isMusicNumericSettingKey(key: string): key is MusicNumericSettingKey {
+  return MUSIC_NUMERIC_KEY_SET.has(key);
+}
+
+export function isOptionalMusicNumericKey(key: MusicNumericSettingKey): boolean {
+  return !MUSIC_REQUIRED_NUMERIC_KEYS.has(key);
+}
+
+export type MusicNumericParseResult =
+  | { ok: true; value: number | null }
+  | { ok: false; code: MusicFieldErrorCode };
+
+export function parseNumericDraftValue(
+  key: MusicNumericSettingKey,
+  raw: string | number,
+): MusicNumericParseResult {
+  const isInt = MUSIC_INTEGER_NUMERIC_KEYS.has(key);
+  let num: number;
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (trimmed === "") {
+      if (isOptionalMusicNumericKey(key)) {
+        return { ok: true, value: null };
+      }
+      return { ok: false, code: isInt ? "invalid_integer" : "invalid_number" };
+    }
+    if (!NUMERIC_DRAFT_RE.test(trimmed)) {
+      return { ok: false, code: isInt ? "invalid_integer" : "invalid_number" };
+    }
+    num = Number(trimmed);
+  } else {
+    num = raw;
+  }
+
+  if (typeof num !== "number" || !Number.isFinite(num)) {
+    return { ok: false, code: isInt ? "invalid_integer" : "invalid_number" };
+  }
+  if (isInt && !Number.isInteger(num)) {
+    return { ok: false, code: "invalid_integer" };
+  }
+
+  switch (key) {
+    case "seconds":
+      if (num < MUSIC_LIMITS.seconds.min || num > MUSIC_LIMITS.seconds.max) {
+        return { ok: false, code: "out_of_range" };
+      }
+      break;
+    case "seed":
+    case "lmSeed":
+      if (num < MUSIC_LIMITS.seed.min || num > MUSIC_LIMITS.seed.max) {
+        return { ok: false, code: "out_of_range" };
+      }
+      break;
+    case "steps":
+      if (num < MUSIC_LIMITS.steps.min || num > MUSIC_LIMITS.steps.max) {
+        return { ok: false, code: "out_of_range" };
+      }
+      break;
+    case "guidance":
+      if (num < MUSIC_LIMITS.guidance.min || num > MUSIC_LIMITS.guidance.max) {
+        return { ok: false, code: "out_of_range" };
+      }
+      break;
+    case "cpuThreads":
+      if (num < MUSIC_LIMITS.cpuThreads.min || num > MUSIC_LIMITS.cpuThreads.max) {
+        return { ok: false, code: "out_of_range" };
+      }
+      break;
+    case "abcTemp":
+    case "semTemp":
+      if (num < MUSIC_LIMITS.temperature.min || num > MUSIC_LIMITS.temperature.max) {
+        return { ok: false, code: "out_of_range" };
+      }
+      break;
+    case "abcTopP":
+    case "semTopP":
+      if (num <= MUSIC_LIMITS.topP.minExclusive || num > MUSIC_LIMITS.topP.max) {
+        return { ok: false, code: "out_of_range" };
+      }
+      break;
+    case "abcTopK":
+    case "semTopK":
+      if (num < MUSIC_LIMITS.topK.min) {
+        return { ok: false, code: "out_of_range" };
+      }
+      break;
+    case "abcRepPenalty":
+    case "semRepPenalty":
+      if (num <= MUSIC_LIMITS.repetitionPenalty.minExclusive) {
+        return { ok: false, code: "out_of_range" };
+      }
+      break;
+    case "abcPenaltyWindow":
+    case "semPenaltyWindow":
+      if (num < MUSIC_LIMITS.penaltyWindow.min || num > MUSIC_LIMITS.penaltyWindow.max) {
+        return { ok: false, code: "out_of_range" };
+      }
+      break;
+  }
+
+  return { ok: true, value: num };
+}
+
+/** Resolves typed numeric drafts onto a copy of settings without falling back on invalid values. */
+export function resolveNumericDrafts(
+  settings: MusicSettings,
+  drafts: MusicNumericDrafts,
+  keys: readonly MusicNumericSettingKey[] = MUSIC_NUMERIC_SETTING_KEYS,
+): { settings: MusicSettings; errors: MusicValidationError[] } {
+  const next: MusicSettings = { ...settings };
+  const errors: MusicValidationError[] = [];
+  for (const key of keys) {
+    if (!Object.prototype.hasOwnProperty.call(drafts, key)) continue;
+    const raw = drafts[key];
+    if (raw === undefined) continue;
+    const parsed = parseNumericDraftValue(key, raw);
+    if (!parsed.ok) {
+      errors.push({ field: key, code: parsed.code });
+    } else {
+      (next as unknown as Record<string, number | null>)[key] = parsed.value;
+    }
+  }
+  return { settings: next, errors };
+}
+
 function parseOptionalNumber(raw: unknown): number | null {
   if (raw === null || raw === undefined || raw === "") return null;
   return parseFiniteNumber(raw);
