@@ -95,7 +95,7 @@ class MusicBridgeCoreTest {
         assertNull(MusicBridgeCore.validateRequest(validReq().copy(seed = 9007199254740991L)))
         assertEquals("seed must be non-negative", MusicBridgeCore.validateRequest(validReq().copy(seed = -1L)))
         assertEquals("ABC is not allowed when score is off", MusicBridgeCore.validateRequest(validReq().copy(score = "off", abc = "X:1")))
-        assertEquals("duration out of range", MusicBridgeCore.validateRequest(validReq().copy(seconds = 601.0)))
+        assertEquals("duration out of range", MusicBridgeCore.validateRequest(validReq().copy(lengthMode = "fixed", seconds = 601.0)))
         assertEquals("steps out of range", MusicBridgeCore.validateRequest(validReq().copy(steps = 0)))
         assertEquals("invalid device", MusicBridgeCore.validateRequest(validReq().copy(device = "gpu")))
     }
@@ -266,5 +266,39 @@ class MusicBridgeCoreTest {
         assertFalse(MusicBridgeCore.shouldWarnChargingLongBurst("npu", "sustained_high_performance", 180.0, true))
         assertFalse(MusicBridgeCore.shouldWarnChargingLongBurst("npu", "burst", 60.0, true))
         assertFalse(MusicBridgeCore.shouldWarnChargingLongBurst("npu", "burst", 180.0, false))
+    }
+
+    @Test fun `brief 085 lengthMode, fix real duration, and context-exceeded matching`() {
+        val autoReq = MusicBridgeCore.ValidatedRequest(
+            modelId = "yue2-3b-q5_k_m",
+            style = "Folk",
+            lyrics = "[Verse]\nHi",
+            abc = null,
+            score = "full",
+            seconds = 0.0,
+            seed = 1L,
+            steps = 32,
+            guidance = null,
+            format = "mp3",
+            device = "npu",
+            power = "sustained_high_performance",
+            npuSessions = "auto",
+            cpuThreads = 8,
+            heat = "ease",
+            endWithScore = true,
+            faults = "ask",
+            lengthMode = "auto",
+        )
+        assertNull(MusicBridgeCore.validateRequest(autoReq))
+        assertEquals("duration out of range", MusicBridgeCore.validateRequest(autoReq.copy(lengthMode = "fixed")))
+        assertEquals("invalid length mode", MusicBridgeCore.validateRequest(autoReq.copy(lengthMode = "weird")))
+
+        // Fix/New ending uses the finished song's real length, not the limit cap it was started with.
+        assertEquals(94.5, MusicBridgeCore.resolveFixDurationSeconds(94.5, 240.0, 300.0), 1e-6)
+        assertEquals(112.0, MusicBridgeCore.resolveFixDurationSeconds(null, 112.0, 300.0), 1e-6)
+        assertEquals(300.0, MusicBridgeCore.resolveFixDurationSeconds(0.0, null, 300.0), 1e-6)
+
+        assertTrue(MusicBridgeCore.isContextExceededError("prefix 1200 + budget 4000 exceeds context 4096"))
+        assertFalse(MusicBridgeCore.isContextExceededError("network timeout"))
     }
 }

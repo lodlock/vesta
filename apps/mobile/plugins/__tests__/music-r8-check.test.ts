@@ -11,6 +11,7 @@ const APP_JSON_PATH = path.join(MOBILE_ROOT, "app.json");
 const MODULE_KT_PATH = path.join(MOBILE_ROOT, "native/android-music/LodnarbMusicModule.kt");
 const AAR_CANDIDATES = [
   path.join(MOBILE_ROOT, "native/music-package/yue2.aar"),
+  path.resolve(MOBILE_ROOT, "../../../../YuE2-Android/.local/aar/out-r83b/yue2.aar"),
   path.resolve(MOBILE_ROOT, "../../../../trip-build/apps/mobile/native/music-package/yue2.aar"),
 ];
 
@@ -40,6 +41,9 @@ const PART_A_CLASSES = [
   "com/postcog/yue2/core/abc/convert/ConversionOptions.class",
   "com/postcog/yue2/core/abc/convert/ConversionPolicy.class",
   "com/postcog/yue2/core/abc/convert/OutroOption.class",
+  "com/postcog/yue2/core/engine/AutomaticLength.class",
+  "com/postcog/yue2/core/engine/AutomaticLength$Estimate.class",
+  "com/postcog/yue2/core/engine/AutomaticLength$ForScore.class",
 ];
 
 describe("Music R8 keep rules check (Brief 079 Part A)", () => {
@@ -106,6 +110,10 @@ describe("Music R8 keep rules check (Brief 079 Part A)", () => {
       "OutroOption",
       "TRANSCRIBER",
       "transcribe",
+      "AutomaticLength",
+      "endedBy",
+      "limitSeconds",
+      "automaticLength",
     ]) {
       expect(kt).toContain(symbol);
     }

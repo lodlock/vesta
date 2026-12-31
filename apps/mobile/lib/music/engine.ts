@@ -97,6 +97,19 @@ export interface MusicEngineState {
   finishedAt: number | null;
 }
 
+export type MusicEndedBy = "model" | "score" | "limit";
+
+export interface MusicAutoLengthEstimateResult {
+  ok: boolean;
+  likelySeconds: number;
+  capSeconds: number;
+  fromScore: boolean;
+  limitedByMemory: boolean;
+  reason: string;
+  fits: boolean;
+  errorMessage: string | null;
+}
+
 export interface MusicJobResult {
   jobId: string;
   /** YuE2 `outputs/<id>` folder name when known; used for delete/scrub without guessing. */
@@ -109,6 +122,10 @@ export interface MusicJobResult {
   deviceUsed: "npu" | "cpu";
   /** True when the engine stopped early at a cap or limit. */
   truncated?: boolean;
+  /** How the song ended (YuE2 API v3): model, score, or limit. */
+  endedBy?: MusicEndedBy | null;
+  /** Length limit in seconds used by the engine (YuE2 API v3). */
+  limitSeconds?: number | null;
   /** Seconds the engine rested because the phone was hot. */
   restedSeconds?: number;
   /** Seconds faded out at the end when cut at the length cap. */
@@ -176,6 +193,8 @@ export interface MusicSongRecordMetaResult {
   lyricsBytes?: number;
   abcBytes?: number;
   endedItself?: boolean | null;
+  endedBy?: MusicEndedBy | null;
+  automaticLength?: boolean | null;
   restedSeconds?: number;
   scoreGenerated?: boolean;
   speedTest?: boolean;
@@ -340,6 +359,7 @@ export interface MusicQueuedItem {
   abcBytes?: number;
   isFix: boolean;
   newEnding: boolean;
+  lengthMode?: "auto" | "fixed";
   versionOf?: string | null;
 }
 
@@ -421,6 +441,7 @@ export interface MusicEngine {
   cleanupCancelledJob?(jobId?: string | null, options?: MusicCleanupOptions): Promise<boolean>;
   measureScoreDuration?(abc: string): Promise<MusicScoreDurationResult>;
   estimateMemory?(request: MusicJobRequest): Promise<MusicMemoryEstimateResult>;
+  estimateAutoLength?(request: MusicJobRequest): Promise<MusicAutoLengthEstimateResult>;
   preflightCheck?(request: MusicJobRequest): Promise<MusicPreflightResult>;
   getSongDetails?(libraryId: string): Promise<MusicSongDetailsResult>;
   getSongScore?(libraryId: string): Promise<MusicSongScoreResult>;

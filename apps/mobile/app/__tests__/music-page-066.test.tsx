@@ -546,6 +546,9 @@ describe("Brief 066: real-PTE music page tests", () => {
       lyricsInput.props.onChangeText("[Verse]\nSoft breeze tonight");
       tree!.root.findByProps({ testID: "pte-select-opt-music.field.score-melody" }).props.onPress();
       abcInput.props.onChangeText("X:1\nK:C\nCDEF|");
+      tree!.root.findByProps({ testID: "pte-select-opt-music.field.lengthMode-fixed" }).props.onPress();
+    });
+    await act(async () => {
       tree!.root.findByProps({ testID: "pte-input-music.field.seconds" }).props.onChangeText("90");
       tree!.root.findByProps({ testID: "pte-input-music.field.seed" }).props.onChangeText("1234");
     });

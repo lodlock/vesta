@@ -318,6 +318,7 @@ describe("Brief 079 Part D: queue, chat control, recovery, and delete-all texts"
       model: "yue2-3b-q5_k_m" as const,
       score: "full" as const,
       adherenceMode: "creative" as const,
+      lengthMode: "auto" as const,
       seconds: 60,
       seed: 1,
       lmSeed: null,

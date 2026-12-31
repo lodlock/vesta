@@ -26,6 +26,7 @@ import com.postcog.yue2.core.abc.convert.ConversionOptions
 import com.postcog.yue2.core.abc.convert.ConversionPolicy
 import com.postcog.yue2.core.abc.convert.OutroOption
 import com.postcog.yue2.core.abc.convert.ScoreComparison
+import com.postcog.yue2.core.engine.AutomaticLength
 import com.postcog.yue2.core.engine.ComputeDevice
 import com.postcog.yue2.core.engine.CoolDown
 import com.postcog.yue2.core.engine.EndingPlan
@@ -186,6 +187,11 @@ class LodnarbMusicModule(reactContext: ReactApplicationContext) : ReactContextBa
         val effectiveSemanticSampling = MusicBridgeCore.resolveSemanticSampling(adherenceMode, rawSemanticSampling)
         val rawEndWithScore = if (requestMap.hasKey("endWithScore")) requestMap.getBoolean("endWithScore") else true
         val endWithScore = if (adherenceMode == "score_fidelity" && !abc.isNullOrBlank()) true else rawEndWithScore
+        val lengthMode = if (requestMap.hasKey("lengthMode") && !requestMap.isNull("lengthMode")) {
+            requestMap.getString("lengthMode") ?: "auto"
+        } else {
+            "auto"
+        }
         return MusicBridgeCore.ValidatedRequest(
             modelId = requestMap.getString("model") ?: "",
             style = requestMap.getString("style") ?: "",
@@ -208,7 +214,26 @@ class LodnarbMusicModule(reactContext: ReactApplicationContext) : ReactContextBa
             lmSeed = lmSeed,
             abcSampling = abcSampling,
             semanticSampling = effectiveSemanticSampling,
+            lengthMode = lengthMode,
         )
+    }
+
+    private fun resolveLengthOptions(
+        songRequest: SongRequest,
+        options: EngineOptions,
+        backbone: ModelAsset,
+        lengthMode: String,
+    ): Pair<EngineOptions, AutomaticLength.Estimate?> {
+        if (lengthMode != "auto") {
+            return options to null
+        }
+        val modelBytes = try {
+            studio.installer.file(backbone)?.length()?.takeIf { it > 0L } ?: backbone.sizeBytes
+        } catch (_: Throwable) {
+            backbone.sizeBytes
+        }
+        val est = AutomaticLength.estimate(songRequest, options, modelBytes)
+        return est.options to est
     }
 
     @ReactMethod
@@ -260,9 +285,14 @@ class LodnarbMusicModule(reactContext: ReactApplicationContext) : ReactContextBa
             return
         }
 
+        val safeSeconds = if (validated.lengthMode == "auto") {
+            if (validated.seconds.isFinite()) validated.seconds.coerceIn(1.0, 600.0) else 60.0
+        } else {
+            validated.seconds
+        }
         val options = try {
             EngineOptions(
-                durationSeconds = seconds,
+                durationSeconds = safeSeconds,
                 steps = steps,
                 outputFormat = format,
                 cpuThreads = cpuThreads,
@@ -282,6 +312,8 @@ class LodnarbMusicModule(reactContext: ReactApplicationContext) : ReactContextBa
             return
         }
 
+        val (effectiveOptions, _) = resolveLengthOptions(songRequest, options, backbone, validated.lengthMode)
+
         runOnMainThread {
             // Reset any previous job's tracking BEFORE starting or failing validation, so a failed start
             // can never cause cleanup to delete an earlier completed song.
@@ -296,7 +328,7 @@ class LodnarbMusicModule(reactContext: ReactApplicationContext) : ReactContextBa
             currentFinishedAt = null
 
             val refusal = LodnarbMusicHost.withAdmission(jobId, maxChecks = 1) {
-                studio.generate(songRequest, options, backbone, ModelManifest.VAE_F32)
+                studio.generate(songRequest, effectiveOptions, backbone, ModelManifest.VAE_F32)
             }
             if (refusal != null) {
                 val code = MusicBridgeCore.mapRefusalErrorCode(refusal)
@@ -584,6 +616,9 @@ class LodnarbMusicModule(reactContext: ReactApplicationContext) : ReactContextBa
                     putInt("lyricsBytes", base?.request?.lyrics?.toByteArray(Charsets.UTF_8)?.size ?: 0)
                     putInt("abcBytes", base?.request?.abc?.toByteArray(Charsets.UTF_8)?.size ?: 0)
                     if (song?.info?.endedItself != null) putBoolean("endedItself", song.info!!.endedItself) else putNull("endedItself")
+                    val endedBy = song?.info?.endedBy
+                    if (endedBy != null) putString("endedBy", endedBy) else putNull("endedBy")
+                    if (song?.info != null) putBoolean("automaticLength", song.info!!.automaticLength) else putNull("automaticLength")
                     putDouble("restedSeconds", song?.info?.restedSeconds ?: 0.0)
                     putBoolean("scoreGenerated", song?.info?.scoreGenerated == true)
                     putBoolean("speedTest", song?.info?.speedTest == true)
@@ -723,9 +758,10 @@ class LodnarbMusicModule(reactContext: ReactApplicationContext) : ReactContextBa
             promise.resolve(startErrorMap(jobId, "invalid_request", "This song has no readable score to check against."))
             return
         }
-        val duration = maxOf(
-            base.durationSeconds ?: 0.0,
-            SongPreflight.lengthCapForScore(score.nominalSeconds).toDouble(),
+        val duration = MusicBridgeCore.resolveFixDurationSeconds(
+            songRealSeconds = song?.info?.seconds,
+            baseDurationSeconds = base.durationSeconds,
+            fallbackCapSeconds = SongPreflight.lengthCapForScore(score.nominalSeconds).toDouble(),
         )
         val opt = try {
             EngineOptions(
@@ -909,9 +945,14 @@ class LodnarbMusicModule(reactContext: ReactApplicationContext) : ReactContextBa
             })
             return
         }
+        val safeSeconds = if (validated.lengthMode == "auto") {
+            if (validated.seconds.isFinite()) validated.seconds.coerceIn(1.0, 600.0) else 60.0
+        } else {
+            validated.seconds
+        }
         val options = try {
             EngineOptions(
-                durationSeconds = validated.seconds,
+                durationSeconds = safeSeconds,
                 steps = validated.steps,
                 outputFormat = validated.format,
                 cpuThreads = validated.cpuThreads,
@@ -934,9 +975,10 @@ class LodnarbMusicModule(reactContext: ReactApplicationContext) : ReactContextBa
             })
             return
         }
+        val (effectiveOptions, _) = resolveLengthOptions(songRequest, options, backbone, validated.lengthMode)
         runOnMainThread {
             val err = LodnarbMusicHost.withSuppressedAdmitEvent {
-                studio.enqueue(songRequest, options, backbone)
+                studio.enqueue(songRequest, effectiveOptions, backbone)
             }
             if (err != null) {
                 promise.resolve(Arguments.createMap().apply {
@@ -994,9 +1036,10 @@ class LodnarbMusicModule(reactContext: ReactApplicationContext) : ReactContextBa
             })
             return
         }
-        val duration = maxOf(
-            base.durationSeconds ?: 0.0,
-            SongPreflight.lengthCapForScore(score.nominalSeconds).toDouble(),
+        val duration = MusicBridgeCore.resolveFixDurationSeconds(
+            songRealSeconds = song?.info?.seconds,
+            baseDurationSeconds = base.durationSeconds,
+            fallbackCapSeconds = SongPreflight.lengthCapForScore(score.nominalSeconds).toDouble(),
         )
         val opt = try {
             EngineOptions(
@@ -1199,6 +1242,7 @@ class LodnarbMusicModule(reactContext: ReactApplicationContext) : ReactContextBa
                         putInt("abcBytes", job.request.abc?.toByteArray(Charsets.UTF_8)?.size ?: 0)
                         putBoolean("isFix", job.fix != null)
                         putBoolean("newEnding", job.fix?.newEnding == true)
+                        putString("lengthMode", if (job.options.automaticLength) "auto" else "fixed")
                         val ver = job.versionOf
                         if (ver != null) putString("versionOf", ver) else putNull("versionOf")
                     })
@@ -1298,6 +1342,9 @@ class LodnarbMusicModule(reactContext: ReactApplicationContext) : ReactContextBa
             putDouble("restedSeconds", res.restedSeconds)
             putDouble("fadedSeconds", res.fadedSeconds)
             putBoolean("scoreGenerated", res.scoreGenerated)
+            val endedBy = res.endedBy
+            if (endedBy != null) putString("endedBy", endedBy) else putNull("endedBy")
+            if (res.limitSeconds > 0) putInt("limitSeconds", res.limitSeconds) else putNull("limitSeconds")
             val secrets = currentSecrets
             putString("timingSummary", MusicBridgeCore.redactSongText(res.timingSummary, secrets?.first, secrets?.second, secrets?.third))
             putArray("faults", Arguments.createArray().apply {
@@ -1362,9 +1409,14 @@ class LodnarbMusicModule(reactContext: ReactApplicationContext) : ReactContextBa
             })
             return
         }
+        val safeSeconds = if (validated.lengthMode == "auto") {
+            if (validated.seconds.isFinite()) validated.seconds.coerceIn(1.0, 600.0) else 60.0
+        } else {
+            validated.seconds
+        }
         val opt = try {
             EngineOptions(
-                durationSeconds = validated.seconds,
+                durationSeconds = safeSeconds,
                 steps = validated.steps,
                 outputFormat = validated.format,
                 cpuThreads = validated.cpuThreads,
@@ -1386,9 +1438,10 @@ class LodnarbMusicModule(reactContext: ReactApplicationContext) : ReactContextBa
             })
             return
         }
-        val maxSeq = EngineRequest.maxSeq(req, opt)
-        val plan = NpuMemoryCheck.plan(req, opt, backbone.sizeBytes)
-        val longest = if (plan.fits) validated.seconds.toInt() else NpuMemoryCheck.longestFittingSeconds(req, opt, backbone.sizeBytes)
+        val (effectiveOpt, _) = resolveLengthOptions(req, opt, backbone, validated.lengthMode)
+        val maxSeq = EngineRequest.maxSeq(req, effectiveOpt)
+        val plan = NpuMemoryCheck.plan(req, effectiveOpt, backbone.sizeBytes)
+        val longest = if (plan.fits) effectiveOpt.durationSeconds.toInt() else NpuMemoryCheck.longestFittingSeconds(req, effectiveOpt, backbone.sizeBytes)
         val two = plan.two
         promise.resolve(Arguments.createMap().apply {
             putBoolean("ok", true)
@@ -1406,6 +1459,76 @@ class LodnarbMusicModule(reactContext: ReactApplicationContext) : ReactContextBa
             if (two == null) putInt("headroomMb", plan.one.headroomMb) else putNull("headroomMb")
             putInt("longestFittingSeconds", longest)
             putString("description", MusicBridgeCore.redactSongText(plan.describe(), validated.style, validated.lyrics, validated.abc))
+            putNull("errorMessage")
+        })
+    }
+
+    @ReactMethod
+    fun estimateAutoLength(requestMap: ReadableMap, promise: Promise) {
+        val validated = readValidatedRequest(requestMap)
+        val backbone = ModelManifest.BACKBONES.firstOrNull { it.id == validated.modelId }
+        if (backbone == null) {
+            promise.resolve(Arguments.createMap().apply {
+                putBoolean("ok", false)
+                putString("errorMessage", "Unknown model id")
+            })
+            return
+        }
+        val req = try {
+            SongRequest(
+                style = validated.style,
+                lyrics = validated.lyrics,
+                cot = Cot.fromWire(validated.score),
+                seed = validated.seed,
+                abc = validated.abc?.takeIf { it.isNotBlank() },
+                cfgScale = validated.guidance,
+            )
+        } catch (e: IllegalArgumentException) {
+            promise.resolve(Arguments.createMap().apply {
+                putBoolean("ok", false)
+                putString("errorMessage", MusicBridgeCore.redactSongText(e.message, validated.style, validated.lyrics, validated.abc))
+            })
+            return
+        }
+        val safeSeconds = if (validated.seconds.isFinite()) validated.seconds.coerceIn(1.0, 600.0) else 60.0
+        val opt = try {
+            EngineOptions(
+                durationSeconds = safeSeconds,
+                steps = validated.steps,
+                outputFormat = validated.format,
+                cpuThreads = validated.cpuThreads,
+                device = ComputeDevice.fromWire(validated.device),
+                powerMode = NpuPowerMode.fromWire(validated.power),
+                npuSessions = NpuSessions.fromWire(validated.npuSessions),
+                endWithScore = validated.endWithScore,
+                faults = FaultMode.fromWire(validated.faults),
+                heat = HeatMode.fromWire(validated.heat),
+                adherenceMode = ScoreAdherenceMode.fromWire(validated.adherenceMode),
+                abcSampling = validated.abcSampling?.let(::toSamplingParams),
+                semanticSampling = validated.semanticSampling?.let(::toSamplingParams),
+                lmSeed = validated.lmSeed,
+            )
+        } catch (e: IllegalArgumentException) {
+            promise.resolve(Arguments.createMap().apply {
+                putBoolean("ok", false)
+                putString("errorMessage", MusicBridgeCore.redactSongText(e.message, validated.style, validated.lyrics, validated.abc))
+            })
+            return
+        }
+        val modelBytes = try {
+            studio.installer.file(backbone)?.length()?.takeIf { it > 0L } ?: backbone.sizeBytes
+        } catch (_: Throwable) {
+            backbone.sizeBytes
+        }
+        val est = AutomaticLength.estimate(req, opt, modelBytes)
+        promise.resolve(Arguments.createMap().apply {
+            putBoolean("ok", true)
+            putInt("likelySeconds", est.likelySeconds)
+            putInt("capSeconds", est.capSeconds)
+            putBoolean("fromScore", est.fromScore)
+            putBoolean("limitedByMemory", est.limitedByMemory)
+            putString("reason", MusicBridgeCore.redactSongText(est.reason, validated.style, validated.lyrics, validated.abc))
+            putBoolean("fits", est.fits)
             putNull("errorMessage")
         })
     }

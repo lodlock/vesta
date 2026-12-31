@@ -586,8 +586,13 @@ function mergeRevealNodeIds(existing: readonly string[], next: readonly string[]
   return merged;
 }
 
+const CONTEXT_EXCEEDED_RE = /prefix\s+\d+.*\+\s*budget\s+\d+.*exceeds\s+context/i;
+
 function formatEngineError(error: MusicEngineError | null | undefined, draft?: MusicDraft): string {
   if (!error) return t("music.error.engineFailed");
+  if (CONTEXT_EXCEEDED_RE.test(error.detail ?? "")) {
+    return t("music.error.contextExceeded");
+  }
   const base = t(ERROR_KEYS[error.code]);
   if (!error.detail) return base;
   return `${base} (${sanitizeMusicMessage(error.detail, draft)})`;
@@ -721,15 +726,38 @@ function formatRestoreStatus(
   return t("music.status.restoreWarning", { status: base, reason: err });
 }
 
+function formatClockSeconds(totalSeconds: number): string {
+  const s = Math.max(0, Math.round(totalSeconds));
+  const m = Math.floor(s / 60);
+  const rem = s % 60;
+  return `${m}:${String(rem).padStart(2, "0")}`;
+}
+
+function formatEndedByLine(
+  endedBy: import("./engine").MusicEndedBy,
+  limitSeconds?: number | null,
+  lengthMode?: import("./types").MusicLengthMode,
+): string {
+  if (endedBy === "model") return t("music.endedBy.model");
+  if (endedBy === "score") return t("music.endedBy.score");
+  const base = t("music.endedBy.limit", { limit: Math.round(limitSeconds ?? 0) });
+  return lengthMode === "auto" ? `${base} ${t("music.endedBy.limitAutoHint")}` : base;
+}
+
 function formatCompletionSummary(params: {
   deviceUsed: "npu" | "cpu";
   truncated?: boolean;
+  endedBy?: import("./engine").MusicEndedBy | null;
+  limitSeconds?: number | null;
+  lengthMode?: import("./types").MusicLengthMode;
   restedSeconds?: number;
   fadedSeconds?: number;
   timingSummary?: string;
 }): string {
   const parts: string[] = [t("music.status.completed", { device: formatMusicDevice(params.deviceUsed) })];
-  if (params.truncated === true) {
+  if (params.endedBy === "model" || params.endedBy === "score" || params.endedBy === "limit") {
+    parts.push(formatEndedByLine(params.endedBy, params.limitSeconds, params.lengthMode));
+  } else if (params.truncated === true) {
     const fade = params.fadedSeconds ?? 0;
     parts.push(
       fade > 0
@@ -1183,6 +1211,7 @@ export interface MusicStoreState {
   lastScoreNominalSeconds: number | null;
   lastScoreCapSeconds: number | null;
   durationStatusText: string;
+  autoLengthText: string;
   memoryEstimateText: string;
   preflightText: string;
   heatNow: MusicHeatInfo | null;
@@ -1207,6 +1236,7 @@ export interface MusicStoreState {
   clearRevealForPanel: (panelId: string) => void;
   resetSamplingDefaults: () => Promise<void>;
   useScoreLength: () => Promise<void>;
+  refreshAutoLengthEstimate: () => Promise<void>;
   estimateMemory: () => Promise<void>;
   checkSong: () => Promise<MusicPreflightResult | null>;
   refreshHeat: () => Promise<MusicHeatInfo>;
@@ -1467,6 +1497,7 @@ export function resetMusicDependenciesForTests(): void {
     lastScoreNominalSeconds: null,
     lastScoreCapSeconds: null,
     durationStatusText: "",
+    autoLengthText: "",
     memoryEstimateText: "",
     preflightText: "",
     heatNow: null,
@@ -1643,6 +1674,7 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
   lastScoreNominalSeconds: null,
   lastScoreCapSeconds: null,
   durationStatusText: "",
+  autoLengthText: "",
   memoryEstimateText: "",
   preflightText: "",
   heatNow: null,
@@ -1934,7 +1966,11 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
       });
       return;
     }
-    const nextSettings: MusicSettings = { ...latest.config.settings, seconds: res.suggestedCapSeconds };
+    const nextSettings: MusicSettings = {
+      ...latest.config.settings,
+      lengthMode: "fixed",
+      seconds: res.suggestedCapSeconds,
+    };
     const nextConfig: MusicAddonConfig = { ...latest.config, settings: nextSettings };
     const numericDrafts = { ...latest.numericDrafts };
     delete numericDrafts.seconds;
@@ -1952,6 +1988,58 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
       durationStatusText: `${t("music.duration.fromScore", { info: res.infoMessage })}${normSuffix}`,
     });
     await persistConfig(nextConfig).catch(() => {});
+  },
+
+  refreshAutoLengthEstimate: async () => {
+    const { config, numericDrafts, draft } = get();
+    if (config.settings.lengthMode !== "auto" || !deps.engine.estimateAutoLength) {
+      set({ autoLengthText: "" });
+      return;
+    }
+    if (!draft.style.trim() && !draft.lyrics.trim() && !draft.abc.trim()) {
+      set({ autoLengthText: "" });
+      return;
+    }
+    const resolved = resolveNumericDrafts(config.settings, numericDrafts);
+    const reqKey = JSON.stringify({
+      model: resolved.settings.model,
+      score: resolved.settings.score,
+      device: resolved.settings.device,
+      npuSessions: resolved.settings.npuSessions,
+      adherenceMode: resolved.settings.adherenceMode,
+      style: draft.style,
+      lyrics: draft.lyrics,
+      abc: draft.abc,
+    });
+    const req = buildMusicJobRequest("auto-est", resolved.settings, draft, resolved.settings.seed ?? 0);
+    const est = await deps.engine.estimateAutoLength(req).catch(() => null);
+    const latest = get();
+    const latestResolved = resolveNumericDrafts(latest.config.settings, latest.numericDrafts);
+    const latestKey = JSON.stringify({
+      model: latestResolved.settings.model,
+      score: latestResolved.settings.score,
+      device: latestResolved.settings.device,
+      npuSessions: latestResolved.settings.npuSessions,
+      adherenceMode: latestResolved.settings.adherenceMode,
+      style: latest.draft.style,
+      lyrics: latest.draft.lyrics,
+      abc: latest.draft.abc,
+    });
+    if (latestKey !== reqKey || latest.config.settings.lengthMode !== "auto") return;
+    if (!est || !est.ok || est.likelySeconds <= 0) {
+      set({ autoLengthText: "" });
+      return;
+    }
+    const duration = formatClockSeconds(est.likelySeconds);
+    const reason = est.reason || "";
+    const text = !est.fits
+      ? t("music.length.estimateNoFit", { duration, reason })
+      : est.limitedByMemory
+        ? t("music.length.estimateMemoryLimited", { duration, reason })
+        : est.fromScore
+          ? t("music.length.estimateFromScore", { duration, reason })
+          : t("music.length.estimate", { duration, reason });
+    set({ autoLengthText: text });
   },
 
   estimateMemory: async () => {
@@ -2493,6 +2581,9 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
       const completedBase = formatCompletionSummary({
         deviceUsed: outcome.deviceUsed,
         truncated: outcome.truncated,
+        endedBy: outcome.endedBy ?? null,
+        limitSeconds: outcome.limitSeconds ?? null,
+        lengthMode: effectiveSettings.lengthMode,
         restedSeconds: rested,
         fadedSeconds: outcome.fadedSeconds,
         timingSummary: outcome.timingSummary,
@@ -3026,12 +3117,22 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
   },
 
   openSongAgain: async (song) => {
-    const texts = await deps.songTextStore.get(song.id).catch(() => null);
+    const [texts, meta] = await Promise.all([
+      deps.songTextStore.get(song.id).catch(() => null),
+      deps.engine.getSongRecordMeta?.(extractSongLibraryId(song)).catch(() => null) ?? Promise.resolve(null),
+    ]);
     const prev = get().config;
+    const restoredLengthMode =
+      meta?.ok && typeof meta.automaticLength === "boolean"
+        ? meta.automaticLength
+          ? "auto"
+          : "fixed"
+        : prev.settings.lengthMode;
     const settings = parseMusicSettings({
       ...prev.settings,
       model: song.modelId,
       score: song.score,
+      lengthMode: restoredLengthMode,
       seed: song.seed,
       steps: song.steps,
       guidance: song.guidance,
@@ -3089,6 +3190,13 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
     ];
     if (song.guidance !== null) items.push({ label: "Guidance", value: String(song.guidance) });
     if (song.faultCount > 0) items.push({ label: "Problems found", value: String(song.faultCount) });
+    const recordMeta = await deps.engine.getSongRecordMeta?.(libraryId).catch(() => null);
+    if (recordMeta?.ok && (recordMeta.endedBy === "model" || recordMeta.endedBy === "score" || recordMeta.endedBy === "limit")) {
+      items.push({
+        label: t("music.endedBy.label"),
+        value: formatEndedByLine(recordMeta.endedBy, null, recordMeta.automaticLength ? "auto" : "fixed"),
+      });
+    }
     if (texts) {
       if (texts.style.trim()) items.push({ label: "Style (prompt)", value: texts.style.trim() });
       if (texts.lyrics.trim()) items.push({ label: "Lyrics", value: texts.lyrics.trim() });

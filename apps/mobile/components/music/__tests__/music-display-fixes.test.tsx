@@ -218,6 +218,7 @@ describe("music display fixes (brief 078)", () => {
             modelsStatusText: "",
             songsStatusText: "",
           }}
+          controlledState={{ lengthMode: "fixed" }}
           activeScreenId={MUSIC_SCREEN_COMPOSE}
           localization={{ translate: translateMusicKey }}
           confirm={async () => true}

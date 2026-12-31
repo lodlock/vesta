@@ -403,6 +403,7 @@ describe("Post-F/E and phone-test fixes on music-parity", () => {
         model: "yue2-3b-q5_k_m",
         score: "melody",
         adherenceMode: "creative",
+        lengthMode: "auto",
         seconds: 5,
         seed: 0,
         lmSeed: null,

@@ -685,6 +685,38 @@ export const MUSIC_UI_TEMPLATE: PostCogUiDefinition = {
               },
             },
             {
+              id: "music.field.lengthMode",
+              type: "select",
+              field: {
+                stateKey: "lengthMode",
+                options: [
+                  { value: "auto", label: t("music.field.lengthMode.auto"), labelKey: "music.field.lengthMode.auto" },
+                  { value: "fixed", label: t("music.field.lengthMode.fixed"), labelKey: "music.field.lengthMode.fixed" },
+                ],
+              },
+              props: {
+                label: t("music.field.lengthMode"),
+                labelKey: "music.field.lengthMode",
+                helperText: t("music.field.lengthModeHelp"),
+                helperTextKey: "music.field.lengthModeHelp",
+              },
+            },
+            {
+              id: "music.compose.autoLengthEstimate",
+              type: "text",
+              visibility: {
+                kind: "and",
+                conditions: [
+                  { kind: "equals", stateKey: "lengthMode", value: "auto" },
+                  { kind: "truthy", stateKey: "autoLengthText" },
+                ],
+              },
+              styleRefs: { tone: "muted" },
+              props: {
+                textBinding: "autoLengthText",
+              },
+            },
+            {
               id: "music.compose.lengthSeedRow",
               type: "hstack",
               styleRefs: { gap: "sm" },
@@ -695,6 +727,7 @@ export const MUSIC_UI_TEMPLATE: PostCogUiDefinition = {
                 {
                   id: "music.field.seconds",
                   type: "numeric-input",
+                  visibility: { kind: "equals", stateKey: "lengthMode", value: "fixed" },
                   field: { stateKey: "seconds" },
                   props: {
                     label: t("music.field.seconds"),

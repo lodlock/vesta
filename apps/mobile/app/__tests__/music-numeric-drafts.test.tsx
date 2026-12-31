@@ -191,6 +191,7 @@ beforeEach(async () => {
   });
   await useMusicAddonStore.getState().hydrate();
   await useMusicAddonStore.getState().setEnabled(true);
+  await useMusicAddonStore.getState().updateSetting("lengthMode", "fixed");
   await act(async () => {
     tree = renderer.create(<MusicScreen />);
   });
@@ -469,11 +470,16 @@ describe("Music Create numeric draft fields", () => {
     expect(findInput(t, "music.field.steps").props.value).toBe("28");
     expect(findInput(t, "music.field.guidance").props.value).toBe("4.5");
 
-    // Restore defaults clears all remaining drafts.
+    // Restore defaults clears all remaining drafts and resets lengthMode to auto (keeping seconds=60).
     await typeInto(t, "music.field.seconds", "960");
     await typeInto(t, "music.field.cpuThreads", "");
     await act(async () => {
       await useMusicAddonStore.getState().restoreDefaults();
+    });
+    expect(useMusicAddonStore.getState().config.settings.lengthMode).toBe("auto");
+    expect(useMusicAddonStore.getState().config.settings.seconds).toBe(60);
+    await act(async () => {
+      useMusicAddonStore.getState().updateField("lengthMode", "fixed");
     });
     expect(findInput(t, "music.field.seconds").props.value).toBe("60");
     expect(findInput(t, "music.field.cpuThreads").props.value).toBe("8");

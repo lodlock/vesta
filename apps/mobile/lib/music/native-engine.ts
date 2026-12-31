@@ -202,6 +202,22 @@ export class NativeMusicEngine implements MusicEngine {
     return this.native.estimateMemory(request);
   }
 
+  async estimateAutoLength(request: MusicJobRequest): Promise<import("./engine").MusicAutoLengthEstimateResult> {
+    if (!this.native.estimateAutoLength) {
+      return {
+        ok: false,
+        likelySeconds: 0,
+        capSeconds: 0,
+        fromScore: false,
+        limitedByMemory: false,
+        reason: "",
+        fits: true,
+        errorMessage: "Automatic length estimate is not available in this build.",
+      };
+    }
+    return this.native.estimateAutoLength(request);
+  }
+
   async preflightCheck(request: MusicJobRequest): Promise<MusicPreflightResult> {
     if (!this.native.preflightCheck) {
       return {

@@ -2,7 +2,7 @@ package com.postcog.lodnarb
 
 /**
  * Pure JVM mapping and guard helpers between LODNARB's JS `MusicEngine` contract
- * and YuE2's `Yue2Studio` API (version 2). No Android or React Native imports.
+ * and YuE2's `Yue2Studio` API (version 3). No Android or React Native imports.
  */
 internal object MusicBridgeCore {
     const val ENGINE_PROCESS_SUFFIX = ":yue2engine"
@@ -18,6 +18,27 @@ internal object MusicBridgeCore {
     val ALLOWED_HEAT = setOf("ease", "cool", "full")
     val ALLOWED_FAULTS = setOf("ask", "auto")
     val ALLOWED_ADHERENCE = setOf("creative", "guided", "score_fidelity")
+    val ALLOWED_LENGTH_MODES = setOf("auto", "fixed")
+    private val CONTEXT_EXCEEDED_RE = Regex("prefix\\s+\\d+.*\\+\\s*budget\\s+\\d+.*exceeds\\s+context", RegexOption.IGNORE_CASE)
+
+    /** True when the engine failed because text + score + music exceeded the context window. */
+    fun isContextExceededError(message: String?): Boolean =
+        !message.isNullOrBlank() && CONTEXT_EXCEEDED_RE.containsMatchIn(message)
+
+    /** Uses the finished song's real length for Fix/New ending, never the limit it was started with. */
+    fun resolveFixDurationSeconds(
+        songRealSeconds: Double?,
+        baseDurationSeconds: Double?,
+        fallbackCapSeconds: Double,
+    ): Double {
+        if (songRealSeconds != null && songRealSeconds.isFinite() && songRealSeconds > 0.0) {
+            return songRealSeconds
+        }
+        if (baseDurationSeconds != null && baseDurationSeconds.isFinite() && baseDurationSeconds > 0.0) {
+            return baseDurationSeconds
+        }
+        return fallbackCapSeconds
+    }
 
     private val STANDARD_TAG_KEYS = setOf(
         "TITLE", "ARTIST", "ALBUM", "ALBUMARTIST", "TRACKNUMBER",
@@ -262,6 +283,7 @@ internal object MusicBridgeCore {
         val lmSeed: Long? = null,
         val abcSampling: SamplingOverride? = null,
         val semanticSampling: SamplingOverride? = null,
+        val lengthMode: String = "auto",
     )
 
     fun validateRequest(req: ValidatedRequest): String? {
@@ -269,7 +291,10 @@ internal object MusicBridgeCore {
         if (req.lyrics.isBlank()) return "lyrics are required"
         if (req.score !in ALLOWED_SCORES) return "invalid score mode"
         if (req.score == "off" && !req.abc.isNullOrBlank()) return "ABC is not allowed when score is off"
-        if (!req.seconds.isFinite() || req.seconds <= 0.0 || req.seconds > MAX_SECONDS) return "duration out of range"
+        if (req.lengthMode !in ALLOWED_LENGTH_MODES) return "invalid length mode"
+        if (req.lengthMode == "fixed" && (!req.seconds.isFinite() || req.seconds <= 0.0 || req.seconds > MAX_SECONDS)) {
+            return "duration out of range"
+        }
         if (req.seed < 0L) return "seed must be non-negative"
         if (req.steps !in 1..MAX_STEPS) return "steps out of range"
         if (req.guidance != null && (!req.guidance.isFinite() || req.guidance < 0.0 || req.guidance > MAX_GUIDANCE)) {

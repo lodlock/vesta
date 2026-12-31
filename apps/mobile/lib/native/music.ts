@@ -80,6 +80,7 @@ export interface LodnarbMusicNative {
   ): Promise<boolean>;
   measureScoreDuration?(abc: string): Promise<MusicScoreDurationResult>;
   estimateMemory?(request: MusicJobRequest): Promise<MusicMemoryEstimateResult>;
+  estimateAutoLength?(request: MusicJobRequest): Promise<import("../music/engine").MusicAutoLengthEstimateResult>;
   preflightCheck?(request: MusicJobRequest): Promise<MusicPreflightResult>;
   getSongDetails?(libraryId: string): Promise<MusicSongDetailsResult>;
   getSongScore?(libraryId: string): Promise<MusicSongScoreResult>;

@@ -343,6 +343,7 @@ class YuE2LikeQueueFakeEngine implements MusicEngine {
       model: "yue2-3b-q5_k_m",
       score: "full",
       adherenceMode: "creative",
+      lengthMode: "auto",
       seconds: 60,
       seed: 12345,
       lmSeed: null,

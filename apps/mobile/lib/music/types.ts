@@ -164,10 +164,14 @@ export const MUSIC_LIMITS = {
   titleMaxLength: 120,
 } as const;
 
+export const MUSIC_LENGTH_MODES = ["auto", "fixed"] as const;
+export type MusicLengthMode = (typeof MUSIC_LENGTH_MODES)[number];
+
 export interface MusicSettings {
   model: MusicBackboneId;
   score: MusicScoreMode;
   adherenceMode: MusicAdherenceMode;
+  lengthMode: MusicLengthMode;
   seconds: number;
   /** Fixed seed (0..2^53-1), or null to pick a new random seed for every song. */
   seed: number | null;
@@ -221,6 +225,7 @@ export const DEFAULT_MUSIC_SETTINGS: Readonly<MusicSettings> = {
   model: "yue2-3b-q5_k_m",
   score: "full",
   adherenceMode: "creative",
+  lengthMode: "auto",
   seconds: 60,
   seed: null,
   lmSeed: null,
@@ -376,10 +381,12 @@ export function validateMusicInput(
     errors.push({ field: "abc", code: "abc_not_allowed_when_score_off" });
   }
 
-  if (typeof settings.seconds !== "number" || !Number.isFinite(settings.seconds)) {
-    errors.push({ field: "seconds", code: "invalid_number" });
-  } else if (settings.seconds < MUSIC_LIMITS.seconds.min || settings.seconds > MUSIC_LIMITS.seconds.max) {
-    errors.push({ field: "seconds", code: "out_of_range" });
+  if (settings.lengthMode === "fixed") {
+    if (typeof settings.seconds !== "number" || !Number.isFinite(settings.seconds)) {
+      errors.push({ field: "seconds", code: "invalid_number" });
+    } else if (settings.seconds < MUSIC_LIMITS.seconds.min || settings.seconds > MUSIC_LIMITS.seconds.max) {
+      errors.push({ field: "seconds", code: "out_of_range" });
+    }
   }
 
   if (settings.seed !== null) {
@@ -640,6 +647,7 @@ export function resolveNumericDrafts(
   const next: MusicSettings = { ...settings };
   const errors: MusicValidationError[] = [];
   for (const key of keys) {
+    if (key === "seconds" && settings.lengthMode === "auto") continue;
     if (!Object.prototype.hasOwnProperty.call(drafts, key)) continue;
     const raw = drafts[key];
     if (raw === undefined) continue;
@@ -695,6 +703,7 @@ export function parseMusicSettings(raw: unknown): MusicSettings {
     model: isOneOf(src.model, MUSIC_BACKBONE_IDS) ? src.model : DEFAULT_MUSIC_SETTINGS.model,
     score: isOneOf(src.score, MUSIC_SCORES) ? src.score : DEFAULT_MUSIC_SETTINGS.score,
     adherenceMode: isOneOf(src.adherenceMode, MUSIC_ADHERENCE_MODES) ? src.adherenceMode : DEFAULT_MUSIC_SETTINGS.adherenceMode,
+    lengthMode: isOneOf(src.lengthMode, MUSIC_LENGTH_MODES) ? src.lengthMode : DEFAULT_MUSIC_SETTINGS.lengthMode,
     seconds:
       sec !== null && sec >= MUSIC_LIMITS.seconds.min && sec <= MUSIC_LIMITS.seconds.max
         ? sec

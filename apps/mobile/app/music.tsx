@@ -127,6 +127,7 @@ export default function MusicScreen() {
   const statusTone = useMusicAddonStore((s) => s.statusTone);
   const progressText = useMusicAddonStore((s) => s.progressText);
   const durationStatusText = useMusicAddonStore((s) => s.durationStatusText);
+  const autoLengthText = useMusicAddonStore((s) => s.autoLengthText);
   const memoryEstimateText = useMusicAddonStore((s) => s.memoryEstimateText);
   const preflightText = useMusicAddonStore((s) => s.preflightText);
   const heatStatusText = useMusicAddonStore((s) => s.heatStatusText);
@@ -640,6 +641,26 @@ export default function MusicScreen() {
     }
   }, [showTabNotice]);
 
+  useEffect(() => {
+    if (!loaded || !enabled || settings.lengthMode !== "auto") return;
+    const timer = setTimeout(() => {
+      void useMusicAddonStore.getState().refreshAutoLengthEstimate();
+    }, 350);
+    return () => clearTimeout(timer);
+  }, [
+    loaded,
+    enabled,
+    settings.lengthMode,
+    settings.model,
+    settings.score,
+    settings.device,
+    settings.npuSessions,
+    settings.adherenceMode,
+    draft.style,
+    draft.lyrics,
+    draft.abc,
+  ]);
+
   const controlledState = useMemo<AppStateMap>(() => {
     const numVal = (key: MusicNumericSettingKey): string | number => {
       if (Object.prototype.hasOwnProperty.call(numericDrafts, key)) {
@@ -654,6 +675,7 @@ export default function MusicScreen() {
       lyrics: draft.lyrics,
       score: settings.score,
       adherenceMode: settings.adherenceMode,
+      lengthMode: settings.lengthMode,
       abc: draft.abc,
       seconds: numVal("seconds"),
       seed: numVal("seed"),
@@ -711,6 +733,7 @@ export default function MusicScreen() {
       adherenceNoteText,
       semSamplingPresetNoteText,
       durationStatusText,
+      autoLengthText,
       memoryEstimateText,
       preflightText,
       heatStatusText,
@@ -744,6 +767,7 @@ export default function MusicScreen() {
       adherenceNoteText,
       semSamplingPresetNoteText,
       durationStatusText,
+      autoLengthText,
       memoryEstimateText,
       preflightText,
       heatStatusText,

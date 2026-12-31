@@ -136,6 +136,8 @@ export type MusicRunOutcome =
       song: MusicSongRecord;
       deviceUsed: "npu" | "cpu";
       truncated?: boolean;
+      endedBy?: import("./engine").MusicEndedBy | null;
+      limitSeconds?: number | null;
       restedSeconds?: number;
       fadedSeconds?: number;
       scoreGenerated?: boolean;
@@ -708,6 +710,9 @@ export class MusicController {
           durationSeconds: result.durationSeconds,
           sizeBytes: result.sizeBytes,
           faultCount: result.faults.length,
+          lengthMode: settings.lengthMode,
+          ...(result.limitSeconds ? { limit: result.limitSeconds } : {}),
+          ...(result.endedBy ? { endedBy: result.endedBy } : {}),
         },
       });
       outcome = {
@@ -716,6 +721,8 @@ export class MusicController {
         song,
         deviceUsed: result.deviceUsed,
         truncated: result.truncated,
+        endedBy: result.endedBy ?? null,
+        limitSeconds: result.limitSeconds ?? null,
         restedSeconds: result.restedSeconds,
         fadedSeconds: result.fadedSeconds,
         scoreGenerated: result.scoreGenerated,
