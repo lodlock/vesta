@@ -11,12 +11,19 @@ import com.facebook.react.bridge.WritableMap
 import com.facebook.react.modules.core.DeviceEventManagerModule
 import com.postcog.yue2.core.engine.ComputeDevice
 import com.postcog.yue2.core.engine.EngineOptions
+import com.postcog.yue2.core.engine.EngineRequest
 import com.postcog.yue2.core.engine.FaultMode
 import com.postcog.yue2.core.engine.HeatMode
+import com.postcog.yue2.core.engine.NpuMemoryCheck
 import com.postcog.yue2.core.engine.NpuPowerMode
 import com.postcog.yue2.core.engine.NpuSessions
+import com.postcog.yue2.core.engine.SamplingParams
+import com.postcog.yue2.core.engine.ScoreAdherenceMode
 import com.postcog.yue2.core.models.ModelAsset
 import com.postcog.yue2.core.models.ModelManifest
+import com.postcog.yue2.core.preflight.AbcInLyricsCheck
+import com.postcog.yue2.core.preflight.ScoreDuration
+import com.postcog.yue2.core.preflight.SongPreflight
 import com.postcog.yue2.core.protocol.Cot
 import com.postcog.yue2.core.protocol.SongRequest
 import com.postcog.yue2.runtime.models.ModelInstaller
@@ -84,46 +91,95 @@ class LodnarbMusicModule(reactContext: ReactApplicationContext) : ReactContextBa
         promise.resolve(null)
     }
 
+    private fun readSamplingOverride(map: ReadableMap, key: String): MusicBridgeCore.SamplingOverride? {
+        if (!map.hasKey(key) || map.isNull(key)) return null
+        val sub = map.getMap(key) ?: return null
+        if (!sub.hasKey("temperature") || !sub.hasKey("topP") || !sub.hasKey("topK") ||
+            !sub.hasKey("repetitionPenalty") || !sub.hasKey("penaltyWindow")
+        ) return null
+        return MusicBridgeCore.SamplingOverride(
+            temperature = sub.getDouble("temperature"),
+            topP = sub.getDouble("topP"),
+            topK = sub.getInt("topK"),
+            repetitionPenalty = sub.getDouble("repetitionPenalty"),
+            penaltyWindow = sub.getInt("penaltyWindow"),
+        )
+    }
+
+    private fun toSamplingParams(s: MusicBridgeCore.SamplingOverride): SamplingParams =
+        SamplingParams(
+            temperature = s.temperature,
+            topP = s.topP,
+            topK = s.topK,
+            repetitionPenalty = s.repetitionPenalty,
+            penaltyWindow = s.penaltyWindow,
+        )
+
+    private fun readValidatedRequest(requestMap: ReadableMap): MusicBridgeCore.ValidatedRequest {
+        val abc = if (requestMap.hasKey("abc") && !requestMap.isNull("abc")) requestMap.getString("abc") else null
+        val guidance = if (requestMap.hasKey("guidance") && !requestMap.isNull("guidance")) requestMap.getDouble("guidance") else null
+        val adherenceMode = if (requestMap.hasKey("adherenceMode") && !requestMap.isNull("adherenceMode")) {
+            requestMap.getString("adherenceMode") ?: "creative"
+        } else {
+            "creative"
+        }
+        val lmSeed = if (requestMap.hasKey("lmSeed") && !requestMap.isNull("lmSeed")) {
+            requestMap.getDouble("lmSeed").toLong()
+        } else {
+            null
+        }
+        val abcSampling = readSamplingOverride(requestMap, "abcSampling")
+        val rawSemanticSampling = readSamplingOverride(requestMap, "semanticSampling")
+        val effectiveSemanticSampling = MusicBridgeCore.resolveSemanticSampling(adherenceMode, rawSemanticSampling)
+        val rawEndWithScore = if (requestMap.hasKey("endWithScore")) requestMap.getBoolean("endWithScore") else true
+        val endWithScore = if (adherenceMode == "score_fidelity" && !abc.isNullOrBlank()) true else rawEndWithScore
+        return MusicBridgeCore.ValidatedRequest(
+            modelId = requestMap.getString("model") ?: "",
+            style = requestMap.getString("style") ?: "",
+            lyrics = requestMap.getString("lyrics") ?: "",
+            abc = abc,
+            score = requestMap.getString("score") ?: "full",
+            seconds = if (requestMap.hasKey("seconds")) requestMap.getDouble("seconds") else 60.0,
+            seed = if (requestMap.hasKey("seed")) requestMap.getDouble("seed").toLong() else 0L,
+            steps = if (requestMap.hasKey("steps")) requestMap.getInt("steps") else 32,
+            guidance = guidance,
+            format = requestMap.getString("format") ?: "mp3",
+            device = requestMap.getString("device") ?: "npu",
+            power = requestMap.getString("power") ?: "sustained_high_performance",
+            npuSessions = requestMap.getString("npuSessions") ?: "auto",
+            cpuThreads = if (requestMap.hasKey("cpuThreads")) requestMap.getInt("cpuThreads") else 8,
+            heat = requestMap.getString("heat") ?: "ease",
+            endWithScore = endWithScore,
+            faults = requestMap.getString("faults") ?: "ask",
+            adherenceMode = adherenceMode,
+            lmSeed = lmSeed,
+            abcSampling = abcSampling,
+            semanticSampling = effectiveSemanticSampling,
+        )
+    }
+
     @ReactMethod
     fun start(requestMap: ReadableMap, promise: Promise) {
         val jobId = requestMap.getString("jobId") ?: ""
-        val modelId = requestMap.getString("model") ?: ""
-        val style = requestMap.getString("style") ?: ""
-        val lyrics = requestMap.getString("lyrics") ?: ""
-        val abc = if (requestMap.hasKey("abc") && !requestMap.isNull("abc")) requestMap.getString("abc") else null
-        val score = requestMap.getString("score") ?: "full"
-        val seconds = if (requestMap.hasKey("seconds")) requestMap.getDouble("seconds") else 60.0
-        val seed = if (requestMap.hasKey("seed")) requestMap.getDouble("seed").toLong() else 0L
-        val steps = if (requestMap.hasKey("steps")) requestMap.getInt("steps") else 32
-        val guidance = if (requestMap.hasKey("guidance") && !requestMap.isNull("guidance")) requestMap.getDouble("guidance") else null
-        val format = requestMap.getString("format") ?: "mp3"
-        val device = requestMap.getString("device") ?: "npu"
-        val power = requestMap.getString("power") ?: "sustained_high_performance"
-        val npuSessions = requestMap.getString("npuSessions") ?: "auto"
-        val cpuThreads = if (requestMap.hasKey("cpuThreads")) requestMap.getInt("cpuThreads") else 8
-        val heat = requestMap.getString("heat") ?: "ease"
-        val endWithScore = if (requestMap.hasKey("endWithScore")) requestMap.getBoolean("endWithScore") else true
-        val faults = requestMap.getString("faults") ?: "ask"
+        val validated = readValidatedRequest(requestMap)
+        val modelId = validated.modelId
+        val style = validated.style
+        val lyrics = validated.lyrics
+        val abc = validated.abc
+        val score = validated.score
+        val seconds = validated.seconds
+        val seed = validated.seed
+        val steps = validated.steps
+        val guidance = validated.guidance
+        val format = validated.format
+        val device = validated.device
+        val power = validated.power
+        val npuSessions = validated.npuSessions
+        val cpuThreads = validated.cpuThreads
+        val heat = validated.heat
+        val endWithScore = validated.endWithScore
+        val faults = validated.faults
 
-        val validated = MusicBridgeCore.ValidatedRequest(
-            modelId = modelId,
-            style = style,
-            lyrics = lyrics,
-            abc = abc,
-            score = score,
-            seconds = seconds,
-            seed = seed,
-            steps = steps,
-            guidance = guidance,
-            format = format,
-            device = device,
-            power = power,
-            npuSessions = npuSessions,
-            cpuThreads = cpuThreads,
-            heat = heat,
-            endWithScore = endWithScore,
-            faults = faults,
-        )
         val validationError = MusicBridgeCore.validateRequest(validated)
         if (validationError != null) {
             promise.resolve(startErrorMap(jobId, "invalid_request", validationError))
@@ -163,6 +219,10 @@ class LodnarbMusicModule(reactContext: ReactApplicationContext) : ReactContextBa
                 endWithScore = endWithScore,
                 faults = FaultMode.fromWire(faults),
                 heat = HeatMode.fromWire(heat),
+                adherenceMode = ScoreAdherenceMode.fromWire(validated.adherenceMode),
+                abcSampling = validated.abcSampling?.let(::toSamplingParams),
+                semanticSampling = validated.semanticSampling?.let(::toSamplingParams),
+                lmSeed = validated.lmSeed,
             )
         } catch (e: IllegalArgumentException) {
             promise.resolve(startErrorMap(jobId, "invalid_request", MusicBridgeCore.redactSongText(e.message, style, lyrics, abc)))
@@ -252,6 +312,9 @@ class LodnarbMusicModule(reactContext: ReactApplicationContext) : ReactContextBa
             putDouble("sizeBytes", audio.length().toDouble())
             putString("deviceUsed", deviceUsed)
             putBoolean("truncated", res.truncated)
+            putDouble("restedSeconds", res.restedSeconds)
+            putDouble("fadedSeconds", res.fadedSeconds)
+            putBoolean("scoreGenerated", res.scoreGenerated)
             putArray("faults", Arguments.createArray().apply {
                 res.faults.forEach { fault ->
                     pushMap(Arguments.createMap().apply {
@@ -260,6 +323,129 @@ class LodnarbMusicModule(reactContext: ReactApplicationContext) : ReactContextBa
                     })
                 }
             })
+        })
+    }
+
+    @ReactMethod
+    fun measureScoreDuration(abc: String, promise: Promise) {
+        val res = ScoreDuration.resolveFromAbc(abc)
+        promise.resolve(Arguments.createMap().apply {
+            putBoolean("ok", res.ok)
+            if (res.nominalSeconds != null) putDouble("nominalSeconds", res.nominalSeconds!!) else putNull("nominalSeconds")
+            if (res.suggestedCapSeconds != null) putInt("suggestedCapSeconds", res.suggestedCapSeconds!!) else putNull("suggestedCapSeconds")
+            if (res.measureCount != null) putInt("measureCount", res.measureCount!!) else putNull("measureCount")
+            if (res.bpm != null) putInt("bpm", res.bpm!!) else putNull("bpm")
+            putBoolean("clampedToLimit", res.clampedToLimit)
+            if (res.scoreSha256 != null) putString("scoreSha256", res.scoreSha256) else putNull("scoreSha256")
+            val err = res.errorMessage?.let { MusicBridgeCore.redactSongText(it, abc = abc) }
+            if (err != null) putString("errorMessage", err) else putNull("errorMessage")
+            putString("infoMessage", MusicBridgeCore.redactSongText(res.infoMessage, abc = abc))
+        })
+    }
+
+    @ReactMethod
+    fun estimateMemory(requestMap: ReadableMap, promise: Promise) {
+        val validated = readValidatedRequest(requestMap)
+        val backbone = ModelManifest.BACKBONES.firstOrNull { it.id == validated.modelId }
+        if (backbone == null) {
+            promise.resolve(Arguments.createMap().apply {
+                putBoolean("ok", false)
+                putString("errorMessage", "Unknown model id")
+            })
+            return
+        }
+        val pf = SongPreflight.check(
+            style = validated.style,
+            lyrics = validated.lyrics,
+            cot = Cot.fromWire(validated.score),
+            seed = validated.seed,
+            abc = validated.abc?.takeIf { it.isNotBlank() },
+            cfgScale = validated.guidance,
+        )
+        val req = pf.request
+        if (req == null) {
+            promise.resolve(Arguments.createMap().apply {
+                putBoolean("ok", false)
+                putString("errorMessage", "Check the song first: it is not valid yet.")
+            })
+            return
+        }
+        val opt = try {
+            EngineOptions(
+                durationSeconds = validated.seconds,
+                steps = validated.steps,
+                outputFormat = validated.format,
+                cpuThreads = validated.cpuThreads,
+                device = ComputeDevice.fromWire(validated.device),
+                powerMode = NpuPowerMode.fromWire(validated.power),
+                npuSessions = NpuSessions.fromWire(validated.npuSessions),
+                endWithScore = validated.endWithScore,
+                faults = FaultMode.fromWire(validated.faults),
+                heat = HeatMode.fromWire(validated.heat),
+                adherenceMode = ScoreAdherenceMode.fromWire(validated.adherenceMode),
+                abcSampling = validated.abcSampling?.let(::toSamplingParams),
+                semanticSampling = validated.semanticSampling?.let(::toSamplingParams),
+                lmSeed = validated.lmSeed,
+            )
+        } catch (e: IllegalArgumentException) {
+            promise.resolve(Arguments.createMap().apply {
+                putBoolean("ok", false)
+                putString("errorMessage", MusicBridgeCore.redactSongText(e.message, validated.style, validated.lyrics, validated.abc))
+            })
+            return
+        }
+        val maxSeq = EngineRequest.maxSeq(req, opt)
+        val plan = NpuMemoryCheck.plan(req, opt, backbone.sizeBytes)
+        val longest = if (plan.fits) validated.seconds.toInt() else NpuMemoryCheck.longestFittingSeconds(req, opt, backbone.sizeBytes)
+        val two = plan.two
+        promise.resolve(Arguments.createMap().apply {
+            putBoolean("ok", true)
+            putInt("maxSeq", maxSeq)
+            putInt("sessions", plan.sessions)
+            putInt("splitLayer", plan.splitLayer)
+            putBoolean("fits", plan.fits)
+            putInt("lmMb", plan.one.lmMb)
+            if (two != null) putInt("firstSessionMb", two.firstMb) else putNull("firstSessionMb")
+            if (two != null) putInt("secondSessionMb", two.secondMb) else putNull("secondSessionMb")
+            putInt("kvMb", two?.kvMb ?: plan.one.kvMb)
+            putInt("kvSets", two?.kvSets ?: plan.one.kvSets)
+            putInt("marginMb", two?.marginMb ?: plan.one.marginMb)
+            putInt("windowMb", two?.windowMb ?: plan.one.windowMb)
+            if (two == null) putInt("headroomMb", plan.one.headroomMb) else putNull("headroomMb")
+            putInt("longestFittingSeconds", longest)
+            putString("description", MusicBridgeCore.redactSongText(plan.describe(), validated.style, validated.lyrics, validated.abc))
+            putNull("errorMessage")
+        })
+    }
+
+    @ReactMethod
+    fun preflightCheck(requestMap: ReadableMap, promise: Promise) {
+        val validated = readValidatedRequest(requestMap)
+        val abc = validated.abc?.takeIf { it.isNotBlank() }
+        val pf = SongPreflight.check(
+            style = validated.style,
+            lyrics = validated.lyrics,
+            cot = Cot.fromWire(validated.score),
+            seed = validated.seed,
+            abc = abc,
+            cfgScale = validated.guidance,
+        )
+        val abcInLyrics = AbcInLyricsCheck.inspect(validated.lyrics, abc)
+        val findingsArr = Arguments.createArray()
+        for (f in pf.findings) {
+            findingsArr.pushMap(Arguments.createMap().apply {
+                putString("severity", f.severity.name)
+                putString("code", f.code)
+                putString("message", MusicBridgeCore.redactSongText(f.message, validated.style, validated.lyrics, abc))
+            })
+        }
+        val dur = pf.score?.let { ScoreDuration.resolveFromAbc(abc) }
+        promise.resolve(Arguments.createMap().apply {
+            putBoolean("ok", pf.ok)
+            putArray("findings", findingsArr)
+            putBoolean("abcInLyrics", abcInLyrics.looksLikeAbc)
+            if (dur?.nominalSeconds != null) putDouble("scoreNominalSeconds", dur.nominalSeconds!!) else putNull("scoreNominalSeconds")
+            if (dur?.suggestedCapSeconds != null) putInt("scoreSuggestedCapSeconds", dur.suggestedCapSeconds!!) else putNull("scoreSuggestedCapSeconds")
         })
     }
 

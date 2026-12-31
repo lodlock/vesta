@@ -25,7 +25,14 @@ import {
   type ChatEngineSuspender,
 } from "./chat-suspender";
 import { MusicController, type MusicRunOutcome } from "./controller";
-import type { MusicEngine, MusicEngineError, MusicEngineState, MusicModelsSnapshot } from "./engine";
+import type {
+  MusicEngine,
+  MusicEngineError,
+  MusicEngineState,
+  MusicMemoryEstimateResult,
+  MusicModelsSnapshot,
+  MusicPreflightResult,
+} from "./engine";
 import { FakeMusicEngine, isRequiredModelSetInstalled, missingRequiredModels } from "./fake-engine";
 import { createDefaultMusicEngine } from "./native-engine";
 import {
@@ -45,6 +52,7 @@ import {
   type MusicSongTextStore,
 } from "./song-texts";
 import {
+  buildMusicJobRequest,
   DEFAULT_MUSIC_ADDON_CONFIG,
   DEFAULT_MUSIC_SETTINGS,
   EMPTY_MUSIC_DRAFT,
@@ -459,6 +467,77 @@ export function formatMusicSongMeta(song: MusicSongRecord): string {
   });
 }
 
+const OPTIONAL_NUMERIC_SETTING_KEYS = new Set([
+  "seed",
+  "lmSeed",
+  "guidance",
+  "abcTemp",
+  "abcTopP",
+  "abcTopK",
+  "abcRepPenalty",
+  "abcPenaltyWindow",
+  "semTemp",
+  "semTopP",
+  "semTopK",
+  "semRepPenalty",
+  "semPenaltyWindow",
+]);
+
+const SAMPLING_RESET_PATCH: Partial<MusicSettings> = {
+  lmSeed: null,
+  abcTemp: null,
+  abcTopP: null,
+  abcTopK: null,
+  abcRepPenalty: null,
+  abcPenaltyWindow: null,
+  semTemp: null,
+  semTopP: null,
+  semTopK: null,
+  semRepPenalty: null,
+  semPenaltyWindow: null,
+};
+
+function formatMemoryEstimate(est: MusicMemoryEstimateResult, device: MusicSettings["device"]): string {
+  if (!est.ok) return est.errorMessage ?? t("music.memory.invalidSong");
+  if (device === "cpu") {
+    return t("music.memory.cpuOnly", { maxSeq: est.maxSeq, desc: est.description });
+  }
+  if (est.fits) {
+    return est.sessions === 2
+      ? t("music.memory.fitsTwo", { maxSeq: est.maxSeq, desc: est.description, splitLayer: est.splitLayer })
+      : t("music.memory.fitsOne", {
+          maxSeq: est.maxSeq,
+          desc: est.description,
+          headroom: est.headroomMb ?? 0,
+        });
+  }
+  return est.longestFittingSeconds > 0
+    ? t("music.memory.doesNotFit", {
+        maxSeq: est.maxSeq,
+        desc: est.description,
+        longest: est.longestFittingSeconds,
+      })
+    : t("music.memory.doesNotFitZero", { maxSeq: est.maxSeq, desc: est.description });
+}
+
+function formatPreflight(pf: MusicPreflightResult): string {
+  if (pf.findings.length === 0) return t("music.preflight.ok");
+  return pf.findings
+    .map((f) => {
+      if (f.severity === "ERROR") return t("music.preflight.prefixError", { msg: f.message });
+      if (f.severity === "WARNING") return t("music.preflight.prefixWarning", { msg: f.message });
+      return t("music.preflight.prefixInfo", { msg: f.message });
+    })
+    .join("\n");
+}
+
+function formatProgressWithHeat(state: MusicEngineState): string {
+  const base = formatMusicProgress(state);
+  if (!state.heat) return base;
+  const heatLine = t("music.status.heatResting", { heat: state.heat });
+  return base ? `${base}\n${heatLine}` : heatLine;
+}
+
 export type MusicStatusTone = "idle" | "running" | "success" | "warning" | "danger";
 
 export interface MusicStoreState {
@@ -473,6 +552,14 @@ export interface MusicStoreState {
   statusText: string;
   statusTone: MusicStatusTone;
   progressText: string;
+  durationSource: "manual" | "score";
+  durationBoundAbc: string | null;
+  lastScoreNominalSeconds: number | null;
+  lastScoreCapSeconds: number | null;
+  durationStatusText: string;
+  memoryEstimateText: string;
+  preflightText: string;
+  lastRestedSeconds: number;
   modelsStatusText: string;
   songsStatusText: string;
   isFakeEngine: boolean;
@@ -485,6 +572,10 @@ export interface MusicStoreState {
   setEnabled: (enabled: boolean) => Promise<void>;
   updateSetting: <K extends keyof MusicSettings>(key: K, value: MusicSettings[K]) => Promise<void>;
   updateField: (key: string, value: unknown) => void;
+  resetSamplingDefaults: () => Promise<void>;
+  useScoreLength: () => Promise<void>;
+  estimateMemory: () => Promise<void>;
+  checkSong: () => Promise<MusicPreflightResult | null>;
   restoreDefaults: () => Promise<void>;
   generate: () => Promise<MusicRunOutcome>;
   cancel: () => Promise<void>;
@@ -546,12 +637,13 @@ function attachSubscriptions(): void {
   unsubEngine = deps.engine.subscribe
     ? deps.engine.subscribe((engineState) => {
         const running = engineState.status === "running" || engineState.status === "cancelling";
+        const progressWithHeat = running ? formatProgressWithHeat(engineState) : "";
         useMusicAddonStore.setState((prev) => ({
           engineState,
           isRunning: running,
-          progressText: running ? formatMusicProgress(engineState) : prev.progressText,
+          progressText: running ? progressWithHeat : prev.progressText,
           statusText: running
-            ? formatMusicProgress(engineState) || t("music.status.starting")
+            ? progressWithHeat || t("music.status.starting")
             : prev.statusText,
           statusTone: running ? "running" : prev.statusTone,
         }));
@@ -661,6 +753,14 @@ export function resetMusicDependenciesForTests(): void {
     statusText: t("music.status.idle"),
     statusTone: "idle",
     progressText: "",
+    durationSource: "manual",
+    durationBoundAbc: null,
+    lastScoreNominalSeconds: null,
+    lastScoreCapSeconds: null,
+    durationStatusText: "",
+    memoryEstimateText: "",
+    preflightText: "",
+    lastRestedSeconds: 0,
     modelsStatusText: "",
     songsStatusText: "",
     isFakeEngine: true,
@@ -683,6 +783,14 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
   statusText: t("music.status.idle"),
   statusTone: "idle",
   progressText: "",
+  durationSource: "manual",
+  durationBoundAbc: null,
+  lastScoreNominalSeconds: null,
+  lastScoreCapSeconds: null,
+  durationStatusText: "",
+  memoryEstimateText: "",
+  preflightText: "",
+  lastRestedSeconds: 0,
   modelsStatusText: "",
   songsStatusText: "",
   isFakeEngine: deps.engine.isFake || deps.suspender.isFake,
@@ -801,23 +909,134 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
 
   updateField: (key, value) => {
     if (key === "style" || key === "lyrics" || key === "abc") {
-      const fieldErrors = { ...get().fieldErrors };
+      const prevState = get();
+      const nextVal = String(value ?? "");
+      const fieldErrors = { ...prevState.fieldErrors };
       delete fieldErrors[key];
-      set((s) => ({
-        draft: { ...s.draft, [key]: String(value ?? "") },
-        fieldErrors,
-      }));
+      const nextDraft = { ...prevState.draft, [key]: nextVal };
+      if (key === "abc" && prevState.durationSource === "score" && nextVal.trim() !== (prevState.durationBoundAbc ?? "")) {
+        set({
+          draft: nextDraft,
+          fieldErrors,
+          durationStatusText: t("music.duration.stale", { seconds: prevState.config.settings.seconds }),
+        });
+        return;
+      }
+      set({ draft: nextDraft, fieldErrors });
       return;
     }
     const prevState = get();
-    const rawVal = (key === "guidance" || key === "seed") && (value === "" || value === null) ? null : value;
-    const nextSettings = parseMusicSettings({ ...prevState.config.settings, [key]: rawVal });
+    const rawVal = OPTIONAL_NUMERIC_SETTING_KEYS.has(key) && (value === "" || value === null) ? null : value;
+    const rawSettings = { ...prevState.config.settings, [key]: rawVal };
+    if (key === "adherenceMode" && rawVal === "score_fidelity" && prevState.draft.abc.trim().length > 0) {
+      rawSettings.endWithScore = true;
+    }
+    const nextSettings = parseMusicSettings(rawSettings);
     const nextConfig: MusicAddonConfig = { ...prevState.config, settings: nextSettings };
     const fieldErrors = { ...prevState.fieldErrors };
     delete fieldErrors[key];
     const statusPatch = key === "model" ? modelChoiceStatusPatch(prevState, nextSettings.model) : {};
-    set({ config: nextConfig, fieldErrors, ...statusPatch });
+    const durationPatch: Partial<MusicStoreState> =
+      key === "seconds"
+        ? {
+            durationSource: "manual",
+            durationBoundAbc: null,
+            durationStatusText:
+              prevState.lastScoreNominalSeconds !== null && nextSettings.seconds + 1e-6 < prevState.lastScoreNominalSeconds
+                ? t("music.duration.truncated", {
+                    seconds: Math.round(nextSettings.seconds),
+                    nominal: prevState.lastScoreNominalSeconds.toFixed(1),
+                    cap: prevState.lastScoreCapSeconds ?? Math.round(nextSettings.seconds),
+                  })
+                : t("music.duration.manual", { seconds: nextSettings.seconds }),
+          }
+        : {};
+    set({ config: nextConfig, fieldErrors, ...statusPatch, ...durationPatch });
     void persistConfig(nextConfig).catch(() => {});
+    if (key === "adherenceMode" && rawVal === "score_fidelity" && prevState.draft.abc.trim().length > 0) {
+      void get().useScoreLength();
+    }
+  },
+
+  resetSamplingDefaults: async () => {
+    const prevState = get();
+    const nextSettings: MusicSettings = { ...prevState.config.settings, ...SAMPLING_RESET_PATCH };
+    const nextConfig: MusicAddonConfig = { ...prevState.config, settings: nextSettings };
+    const fieldErrors = { ...prevState.fieldErrors };
+    for (const key of Object.keys(SAMPLING_RESET_PATCH)) {
+      delete fieldErrors[key];
+    }
+    set({
+      config: nextConfig,
+      fieldErrors,
+      statusText: t("music.status.samplingReset"),
+      statusTone: "success",
+    });
+    await persistConfig(nextConfig);
+  },
+
+  useScoreLength: async () => {
+    const { config, draft } = get();
+    const abc = draft.abc.trim();
+    if (!abc) {
+      set({ durationStatusText: t("music.duration.missingAbc") });
+      return;
+    }
+    if (!deps.engine.measureScoreDuration) {
+      set({ durationStatusText: t("music.duration.invalidAbc", { reason: t("music.addons.engineMissing") }) });
+      return;
+    }
+    const res = await deps.engine.measureScoreDuration(abc);
+    if (!res.ok || res.suggestedCapSeconds === null) {
+      set({
+        durationStatusText: t("music.duration.invalidAbc", {
+          reason: res.errorMessage ?? res.infoMessage,
+        }),
+      });
+      return;
+    }
+    const nextSettings: MusicSettings = { ...config.settings, seconds: res.suggestedCapSeconds };
+    const nextConfig: MusicAddonConfig = { ...config, settings: nextSettings };
+    set({
+      config: nextConfig,
+      durationSource: "score",
+      durationBoundAbc: abc,
+      lastScoreNominalSeconds: res.nominalSeconds,
+      lastScoreCapSeconds: res.suggestedCapSeconds,
+      durationStatusText: t("music.duration.fromScore", { info: res.infoMessage }),
+    });
+    await persistConfig(nextConfig).catch(() => {});
+  },
+
+  estimateMemory: async () => {
+    const { config, draft } = get();
+    if (!deps.engine.estimateMemory) {
+      set({ memoryEstimateText: t("music.addons.engineMissing") });
+      return;
+    }
+    const req = buildMusicJobRequest("estimate", config.settings, draft, config.settings.seed ?? 0);
+    const est = await deps.engine.estimateMemory(req);
+    set({ memoryEstimateText: formatMemoryEstimate(est, config.settings.device) });
+  },
+
+  checkSong: async () => {
+    const { config, draft } = get();
+    if (!deps.engine.preflightCheck) {
+      set({ preflightText: t("music.preflight.ok") });
+      return null;
+    }
+    const req = buildMusicJobRequest("preflight", config.settings, draft, config.settings.seed ?? 0);
+    const pf = await deps.engine.preflightCheck(req);
+    set({
+      preflightText: formatPreflight(pf),
+      ...(pf.scoreNominalSeconds !== null
+        ? {
+            lastScoreNominalSeconds: pf.scoreNominalSeconds,
+            lastScoreCapSeconds: pf.scoreSuggestedCapSeconds,
+          }
+        : {}),
+    });
+    return pf;
   },
 
   restoreDefaults: async () => {
@@ -837,6 +1056,14 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
     set({
       config: next,
       fieldErrors: {},
+      durationSource: "manual",
+      durationBoundAbc: null,
+      lastScoreNominalSeconds: null,
+      lastScoreCapSeconds: null,
+      durationStatusText: "",
+      memoryEstimateText: "",
+      preflightText: "",
+      lastRestedSeconds: 0,
       statusText,
       statusTone,
     });
@@ -886,15 +1113,35 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
       };
     }
 
+    let effectiveSettings = config.settings;
+    if (deps.engine.preflightCheck) {
+      const pf = await get().checkSong();
+      if (pf && !pf.ok) {
+        set({
+          statusText: t("music.preflight.blocked"),
+          statusTone: "warning",
+        });
+        return { kind: "validation_failed", errors: [] };
+      }
+      if (effectiveSettings.adherenceMode === "score_fidelity" && draft.abc.trim().length > 0) {
+        effectiveSettings = {
+          ...effectiveSettings,
+          endWithScore: true,
+          ...(pf?.scoreSuggestedCapSeconds ? { seconds: pf.scoreSuggestedCapSeconds } : {}),
+        };
+      }
+    }
+
     set({
       fieldErrors: {},
       isRunning: true,
+      lastRestedSeconds: 0,
       statusText: t("music.status.suspending"),
       statusTone: "running",
       progressText: t("music.status.suspending"),
     });
 
-    const outcome = await controller.run(config.settings, draft);
+    const outcome = await controller.run(effectiveSettings, draft);
     if (outcome.kind !== "suspend_failed" && outcome.kind !== "suspend_cancelled" && outcome.kind !== "busy" && outcome.kind !== "validation_failed" && outcome.restoreErrorKind === "no_room") {
       allowMusicRecoveryRetry();
     }
@@ -908,7 +1155,11 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
 
     if (outcome.kind === "completed") {
       const songs = await deps.songStore.list().catch(() => get().songs);
-      const completedBase = t("music.status.completed", { device: formatMusicDevice(outcome.deviceUsed) });
+      const rested = outcome.restedSeconds ?? 0;
+      const doneText = t("music.status.completed", { device: formatMusicDevice(outcome.deviceUsed) });
+      const completedBase = rested >= 1
+        ? `${doneText} ${t("music.status.heatRested", { seconds: Math.round(rested) })}`
+        : doneText;
       const base = outcome.saveError
         ? t("music.status.songSaveFailed", { status: completedBase, reason: outcome.saveError })
         : completedBase;
@@ -916,6 +1167,7 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
         isRunning: false,
         isHashing: false,
         songs,
+        lastRestedSeconds: rested,
         progressText: "",
         statusTone: outcome.restoreError || outcome.saveError ? "warning" : "success",
         statusText: formatRestoreStatus(base, outcome.restoreError, outcome.restoreErrorKind),

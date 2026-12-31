@@ -7,6 +7,7 @@ import type { PostCogUiDefinition } from "@postcog/schemas";
 import { t, type StringId } from "../strings";
 import {
   DEFAULT_MUSIC_SETTINGS,
+  MUSIC_ADHERENCE_MODES,
   MUSIC_BACKBONE_IDS,
   MUSIC_DEVICES,
   MUSIC_FAULT_MODES,
@@ -15,6 +16,7 @@ import {
   MUSIC_LIMITS,
   MUSIC_NPU_SESSIONS,
   MUSIC_POWER_MODES,
+  MUSIC_SAMPLING_DEFAULTS,
   MUSIC_SCORES,
 } from "./types";
 
@@ -31,6 +33,12 @@ const POWER_LABEL_KEYS: Readonly<Record<(typeof MUSIC_POWER_MODES)[number], Stri
   sustained_high_performance: "music.field.power.sustained",
   burst: "music.field.power.burst",
   balanced: "music.field.power.balanced",
+};
+
+const ADHERENCE_LABEL_KEYS: Readonly<Record<(typeof MUSIC_ADHERENCE_MODES)[number], StringId>> = {
+  creative: "music.field.adherenceMode.creative",
+  guided: "music.field.adherenceMode.guided",
+  score_fidelity: "music.field.adherenceMode.scoreFidelity",
 };
 
 const MODEL_LABELS: Readonly<Record<(typeof MUSIC_BACKBONE_IDS)[number], string>> = {
@@ -82,11 +90,23 @@ export const MUSIC_UI_TEMPLATE: PostCogUiDefinition = {
       style: "",
       lyrics: "",
       score: DEFAULT_MUSIC_SETTINGS.score,
+      adherenceMode: DEFAULT_MUSIC_SETTINGS.adherenceMode,
       abc: "",
       seconds: DEFAULT_MUSIC_SETTINGS.seconds,
       seed: "",
+      lmSeed: "",
       steps: DEFAULT_MUSIC_SETTINGS.steps,
       guidance: "",
+      abcTemp: "",
+      abcTopP: "",
+      abcTopK: "",
+      abcRepPenalty: "",
+      abcPenaltyWindow: "",
+      semTemp: "",
+      semTopP: "",
+      semTopK: "",
+      semRepPenalty: "",
+      semPenaltyWindow: "",
       format: DEFAULT_MUSIC_SETTINGS.format,
       device: DEFAULT_MUSIC_SETTINGS.device,
       power: DEFAULT_MUSIC_SETTINGS.power,
@@ -134,6 +154,100 @@ export const MUSIC_UI_TEMPLATE: PostCogUiDefinition = {
         label: t(`music.field.score.${v}` as StringId),
         labelKey: `music.field.score.${v}`,
       })),
+    },
+    adherenceMode: {
+      type: "option",
+      required: true,
+      default: DEFAULT_MUSIC_SETTINGS.adherenceMode,
+      options: MUSIC_ADHERENCE_MODES.map((v) => ({
+        value: v,
+        label: t(ADHERENCE_LABEL_KEYS[v]),
+        labelKey: ADHERENCE_LABEL_KEYS[v],
+      })),
+    },
+    lmSeed: {
+      type: "integer",
+      required: false,
+      min: MUSIC_LIMITS.lmSeed.min,
+      max: MUSIC_LIMITS.lmSeed.max,
+      labelKey: "music.field.lmSeed",
+      label: t("music.field.lmSeed"),
+    },
+    abcTemp: {
+      type: "number",
+      required: false,
+      min: MUSIC_LIMITS.temperature.min,
+      max: MUSIC_LIMITS.temperature.max,
+      labelKey: "music.field.samplingTemp",
+      label: t("music.field.samplingTemp"),
+    },
+    abcTopP: {
+      type: "number",
+      required: false,
+      min: 0.0001,
+      max: MUSIC_LIMITS.topP.max,
+      labelKey: "music.field.samplingTopP",
+      label: t("music.field.samplingTopP"),
+    },
+    abcTopK: {
+      type: "integer",
+      required: false,
+      min: MUSIC_LIMITS.topK.min,
+      labelKey: "music.field.samplingTopK",
+      label: t("music.field.samplingTopK"),
+    },
+    abcRepPenalty: {
+      type: "number",
+      required: false,
+      min: 0.0001,
+      labelKey: "music.field.samplingRepPenalty",
+      label: t("music.field.samplingRepPenalty"),
+    },
+    abcPenaltyWindow: {
+      type: "integer",
+      required: false,
+      min: MUSIC_LIMITS.penaltyWindow.min,
+      max: MUSIC_LIMITS.penaltyWindow.max,
+      labelKey: "music.field.samplingPenaltyWindow",
+      label: t("music.field.samplingPenaltyWindow"),
+    },
+    semTemp: {
+      type: "number",
+      required: false,
+      min: MUSIC_LIMITS.temperature.min,
+      max: MUSIC_LIMITS.temperature.max,
+      labelKey: "music.field.samplingTemp",
+      label: t("music.field.samplingTemp"),
+    },
+    semTopP: {
+      type: "number",
+      required: false,
+      min: 0.0001,
+      max: MUSIC_LIMITS.topP.max,
+      labelKey: "music.field.samplingTopP",
+      label: t("music.field.samplingTopP"),
+    },
+    semTopK: {
+      type: "integer",
+      required: false,
+      min: MUSIC_LIMITS.topK.min,
+      labelKey: "music.field.samplingTopK",
+      label: t("music.field.samplingTopK"),
+    },
+    semRepPenalty: {
+      type: "number",
+      required: false,
+      min: 0.0001,
+      labelKey: "music.field.samplingRepPenalty",
+      label: t("music.field.samplingRepPenalty"),
+    },
+    semPenaltyWindow: {
+      type: "integer",
+      required: false,
+      min: MUSIC_LIMITS.penaltyWindow.min,
+      max: MUSIC_LIMITS.penaltyWindow.max,
+      labelKey: "music.field.samplingPenaltyWindow",
+      label: t("music.field.samplingPenaltyWindow"),
     },
     abc: {
       type: "string",
@@ -424,6 +538,43 @@ export const MUSIC_UI_TEMPLATE: PostCogUiDefinition = {
               },
             },
             {
+              id: "music.compose.scoreSlowNotice",
+              type: "text",
+              visibility: { kind: "truthy", stateKey: "scoreWritesOwn" },
+              styleRefs: { tone: "warning" },
+              props: {
+                text: t("music.compose.scoreSlowNotice"),
+                textKey: "music.compose.scoreSlowNotice",
+              },
+            },
+            {
+              id: "music.field.adherenceMode",
+              type: "select",
+              field: { stateKey: "adherenceMode" },
+              props: {
+                label: t("music.field.adherenceMode"),
+                labelKey: "music.field.adherenceMode",
+              },
+            },
+            {
+              id: "music.compose.adherenceNote",
+              type: "text",
+              visibility: { kind: "truthy", stateKey: "adherenceNoteText" },
+              styleRefs: { tone: "secondary" },
+              props: {
+                textBinding: "adherenceNoteText",
+              },
+            },
+            {
+              id: "music.field.heat",
+              type: "select",
+              field: { stateKey: "heat" },
+              props: {
+                label: t("music.field.heat"),
+                labelKey: "music.field.heat",
+              },
+            },
+            {
               id: "music.field.abc",
               type: "multiline-input",
               visibility: { kind: "notEquals", stateKey: "score", value: "off" },
@@ -469,6 +620,274 @@ export const MUSIC_UI_TEMPLATE: PostCogUiDefinition = {
                   },
                 },
               ],
+            },
+            {
+              id: "music.compose.toolsRow",
+              type: "hstack",
+              styleRefs: { gap: "sm", wrap: true },
+              children: [
+                {
+                  id: "music.compose.useScoreLengthBtn",
+                  type: "button",
+                  props: {
+                    label: t("music.action.useScoreLength"),
+                    labelKey: "music.action.useScoreLength",
+                    variant: "secondary",
+                  },
+                  action: {
+                    actionId: "music.duration.fromScore",
+                    validateScreenBeforeDispatch: false,
+                  },
+                },
+                {
+                  id: "music.compose.estimateMemoryBtn",
+                  type: "button",
+                  props: {
+                    label: t("music.action.estimateMemory"),
+                    labelKey: "music.action.estimateMemory",
+                    variant: "secondary",
+                  },
+                  action: {
+                    actionId: "music.memory.estimate",
+                    validateScreenBeforeDispatch: false,
+                  },
+                },
+                {
+                  id: "music.compose.checkSongBtn",
+                  type: "button",
+                  props: {
+                    label: t("music.action.checkSong"),
+                    labelKey: "music.action.checkSong",
+                    variant: "secondary",
+                  },
+                  action: {
+                    actionId: "music.preflight.check",
+                    validateScreenBeforeDispatch: false,
+                  },
+                },
+              ],
+            },
+            {
+              id: "music.compose.durationStatus",
+              type: "text",
+              visibility: { kind: "truthy", stateKey: "durationStatusText" },
+              styleRefs: { tone: "secondary" },
+              props: {
+                textBinding: "durationStatusText",
+              },
+            },
+            {
+              id: "music.compose.memoryEstimate",
+              type: "text",
+              visibility: { kind: "truthy", stateKey: "memoryEstimateText" },
+              styleRefs: { tone: "secondary" },
+              props: {
+                textBinding: "memoryEstimateText",
+              },
+            },
+            {
+              id: "music.compose.preflightStatus",
+              type: "text",
+              visibility: { kind: "truthy", stateKey: "preflightText" },
+              styleRefs: { tone: "secondary" },
+              props: {
+                textBinding: "preflightText",
+              },
+            },
+          ],
+        },
+        {
+          id: "music.compose.samplingPanel",
+          type: "collapsible-panel",
+          customization: { collapsible: true, defaultCollapsed: true },
+          props: {
+            label: t("music.compose.samplingTitle"),
+            labelKey: "music.compose.samplingTitle",
+          },
+          children: [
+            {
+              id: "music.field.lmSeed",
+              type: "numeric-input",
+              field: { stateKey: "lmSeed" },
+              props: {
+                label: t("music.field.lmSeed"),
+                labelKey: "music.field.lmSeed",
+                helperText: t("music.field.lmSeedHelper"),
+                helperTextKey: "music.field.lmSeedHelper",
+              },
+            },
+            {
+              id: "music.compose.abcSamplingHeader",
+              type: "text",
+              styleRefs: { tone: "default" },
+              props: {
+                text: t("music.compose.abcSamplingHeader"),
+                textKey: "music.compose.abcSamplingHeader",
+              },
+            },
+            {
+              id: "music.compose.abcSamplingRow1",
+              type: "hstack",
+              styleRefs: { gap: "sm" },
+              responsive: { columns: { compact: 1, regular: 2, expanded: 2 } },
+              children: [
+                {
+                  id: "music.field.abcTemp",
+                  type: "numeric-input",
+                  field: { stateKey: "abcTemp" },
+                  props: {
+                    label: t("music.field.samplingTemp"),
+                    labelKey: "music.field.samplingTemp",
+                    placeholder: String(MUSIC_SAMPLING_DEFAULTS.abc.temperature),
+                    helperText: t("music.field.samplingTempHelper", { def: MUSIC_SAMPLING_DEFAULTS.abc.temperature }),
+                  },
+                },
+                {
+                  id: "music.field.abcTopP",
+                  type: "numeric-input",
+                  field: { stateKey: "abcTopP" },
+                  props: {
+                    label: t("music.field.samplingTopP"),
+                    labelKey: "music.field.samplingTopP",
+                    placeholder: String(MUSIC_SAMPLING_DEFAULTS.abc.topP),
+                    helperText: t("music.field.samplingTopPHelper", { def: MUSIC_SAMPLING_DEFAULTS.abc.topP }),
+                  },
+                },
+              ],
+            },
+            {
+              id: "music.compose.abcSamplingRow2",
+              type: "hstack",
+              styleRefs: { gap: "sm" },
+              responsive: { columns: { compact: 1, regular: 3, expanded: 3 } },
+              children: [
+                {
+                  id: "music.field.abcTopK",
+                  type: "numeric-input",
+                  field: { stateKey: "abcTopK" },
+                  props: {
+                    label: t("music.field.samplingTopK"),
+                    labelKey: "music.field.samplingTopK",
+                    placeholder: String(MUSIC_SAMPLING_DEFAULTS.abc.topK),
+                    helperText: t("music.field.samplingTopKHelper", { def: MUSIC_SAMPLING_DEFAULTS.abc.topK }),
+                  },
+                },
+                {
+                  id: "music.field.abcRepPenalty",
+                  type: "numeric-input",
+                  field: { stateKey: "abcRepPenalty" },
+                  props: {
+                    label: t("music.field.samplingRepPenalty"),
+                    labelKey: "music.field.samplingRepPenalty",
+                    placeholder: String(MUSIC_SAMPLING_DEFAULTS.abc.repetitionPenalty),
+                    helperText: t("music.field.samplingRepPenaltyHelper", { def: MUSIC_SAMPLING_DEFAULTS.abc.repetitionPenalty }),
+                  },
+                },
+                {
+                  id: "music.field.abcPenaltyWindow",
+                  type: "numeric-input",
+                  field: { stateKey: "abcPenaltyWindow" },
+                  props: {
+                    label: t("music.field.samplingPenaltyWindow"),
+                    labelKey: "music.field.samplingPenaltyWindow",
+                    placeholder: String(MUSIC_SAMPLING_DEFAULTS.abc.penaltyWindow),
+                    helperText: t("music.field.samplingPenaltyWindowHelper", { def: MUSIC_SAMPLING_DEFAULTS.abc.penaltyWindow }),
+                  },
+                },
+              ],
+            },
+            {
+              id: "music.compose.semSamplingHeader",
+              type: "text",
+              styleRefs: { tone: "default" },
+              props: {
+                text: t("music.compose.semSamplingHeader"),
+                textKey: "music.compose.semSamplingHeader",
+              },
+            },
+            {
+              id: "music.compose.semSamplingRow1",
+              type: "hstack",
+              styleRefs: { gap: "sm" },
+              responsive: { columns: { compact: 1, regular: 2, expanded: 2 } },
+              children: [
+                {
+                  id: "music.field.semTemp",
+                  type: "numeric-input",
+                  field: { stateKey: "semTemp" },
+                  props: {
+                    label: t("music.field.samplingTemp"),
+                    labelKey: "music.field.samplingTemp",
+                    placeholder: String(MUSIC_SAMPLING_DEFAULTS.semanticCreative.temperature),
+                    helperText: t("music.field.samplingTempHelper", { def: MUSIC_SAMPLING_DEFAULTS.semanticCreative.temperature }),
+                  },
+                },
+                {
+                  id: "music.field.semTopP",
+                  type: "numeric-input",
+                  field: { stateKey: "semTopP" },
+                  props: {
+                    label: t("music.field.samplingTopP"),
+                    labelKey: "music.field.samplingTopP",
+                    placeholder: String(MUSIC_SAMPLING_DEFAULTS.semanticCreative.topP),
+                    helperText: t("music.field.samplingTopPHelper", { def: MUSIC_SAMPLING_DEFAULTS.semanticCreative.topP }),
+                  },
+                },
+              ],
+            },
+            {
+              id: "music.compose.semSamplingRow2",
+              type: "hstack",
+              styleRefs: { gap: "sm" },
+              responsive: { columns: { compact: 1, regular: 3, expanded: 3 } },
+              children: [
+                {
+                  id: "music.field.semTopK",
+                  type: "numeric-input",
+                  field: { stateKey: "semTopK" },
+                  props: {
+                    label: t("music.field.samplingTopK"),
+                    labelKey: "music.field.samplingTopK",
+                    placeholder: String(MUSIC_SAMPLING_DEFAULTS.semanticCreative.topK),
+                    helperText: t("music.field.samplingTopKHelper", { def: MUSIC_SAMPLING_DEFAULTS.semanticCreative.topK }),
+                  },
+                },
+                {
+                  id: "music.field.semRepPenalty",
+                  type: "numeric-input",
+                  field: { stateKey: "semRepPenalty" },
+                  props: {
+                    label: t("music.field.samplingRepPenalty"),
+                    labelKey: "music.field.samplingRepPenalty",
+                    placeholder: String(MUSIC_SAMPLING_DEFAULTS.semanticCreative.repetitionPenalty),
+                    helperText: t("music.field.samplingRepPenaltyHelper", { def: MUSIC_SAMPLING_DEFAULTS.semanticCreative.repetitionPenalty }),
+                  },
+                },
+                {
+                  id: "music.field.semPenaltyWindow",
+                  type: "numeric-input",
+                  field: { stateKey: "semPenaltyWindow" },
+                  props: {
+                    label: t("music.field.samplingPenaltyWindow"),
+                    labelKey: "music.field.samplingPenaltyWindow",
+                    placeholder: String(MUSIC_SAMPLING_DEFAULTS.semanticCreative.penaltyWindow),
+                    helperText: t("music.field.samplingPenaltyWindowHelper", { def: MUSIC_SAMPLING_DEFAULTS.semanticCreative.penaltyWindow }),
+                  },
+                },
+              ],
+            },
+            {
+              id: "music.compose.resetSamplingBtn",
+              type: "button",
+              props: {
+                label: t("music.action.resetSampling"),
+                labelKey: "music.action.resetSampling",
+                variant: "secondary",
+              },
+              action: {
+                actionId: "music.sampling.reset",
+                validateScreenBeforeDispatch: false,
+              },
             },
           ],
         },
@@ -550,15 +969,6 @@ export const MUSIC_UI_TEMPLATE: PostCogUiDefinition = {
                 labelKey: "music.field.cpuThreads",
                 helperText: t("music.field.cpuThreadsHelper"),
                 helperTextKey: "music.field.cpuThreadsHelper",
-              },
-            },
-            {
-              id: "music.field.heat",
-              type: "select",
-              field: { stateKey: "heat" },
-              props: {
-                label: t("music.field.heat"),
-                labelKey: "music.field.heat",
               },
             },
             {
