@@ -17,6 +17,37 @@ internal object MusicBridgeCore {
     val ALLOWED_POWER = setOf("burst", "sustained_high_performance", "balanced")
     val ALLOWED_HEAT = setOf("ease", "cool", "full")
     val ALLOWED_FAULTS = setOf("ask", "auto")
+    val ALLOWED_ADHERENCE = setOf("creative", "guided", "score_fidelity")
+
+    data class SamplingOverride(
+        val temperature: Double,
+        val topP: Double,
+        val topK: Int,
+        val repetitionPenalty: Double,
+        val penaltyWindow: Int,
+    )
+
+    val SEMANTIC_GUIDED = SamplingOverride(0.75, 0.9, 50, 1.15, 50)
+    val SEMANTIC_FIDELITY = SamplingOverride(0.4, 0.85, 20, 1.1, 50)
+
+    fun validateSampling(s: SamplingOverride, label: String): String? {
+        if (!s.temperature.isFinite() || s.temperature < 0.0 || s.temperature > 5.0) return "$label temperature out of range"
+        if (!s.topP.isFinite() || s.topP <= 0.0 || s.topP > 1.0) return "$label topP out of range"
+        if (s.topK < 1) return "$label topK out of range"
+        if (!s.repetitionPenalty.isFinite() || s.repetitionPenalty <= 0.0) return "$label repetitionPenalty out of range"
+        if (s.penaltyWindow !in 1..100) return "$label penaltyWindow out of range"
+        return null
+    }
+
+    /** Matches YuE2's EngineSections.options(): custom override wins; otherwise preset by adherence mode. */
+    fun resolveSemanticSampling(adherenceMode: String, custom: SamplingOverride?): SamplingOverride? {
+        if (custom != null) return custom
+        return when (adherenceMode) {
+            "score_fidelity" -> SEMANTIC_FIDELITY
+            "guided" -> SEMANTIC_GUIDED
+            else -> null
+        }
+    }
 
     /** Returns true when running inside YuE2's isolated `:yue2engine` child process. */
     fun isYue2EngineProcess(processName: String?, packageName: String): Boolean {
@@ -134,6 +165,10 @@ internal object MusicBridgeCore {
         val heat: String,
         val endWithScore: Boolean,
         val faults: String,
+        val adherenceMode: String = "creative",
+        val lmSeed: Long? = null,
+        val abcSampling: SamplingOverride? = null,
+        val semanticSampling: SamplingOverride? = null,
     )
 
     fun validateRequest(req: ValidatedRequest): String? {
@@ -153,6 +188,10 @@ internal object MusicBridgeCore {
         if (req.cpuThreads !in 0..MAX_CPU_THREADS) return "cpuThreads out of range"
         if (req.heat !in ALLOWED_HEAT) return "invalid heat mode"
         if (req.faults !in ALLOWED_FAULTS) return "invalid fault mode"
+        if (req.adherenceMode !in ALLOWED_ADHERENCE) return "invalid adherence mode"
+        if (req.lmSeed != null && req.lmSeed < 0L) return "lmSeed must be non-negative"
+        req.abcSampling?.let { validateSampling(it, "abcSampling")?.let { err -> return err } }
+        req.semanticSampling?.let { validateSampling(it, "semanticSampling")?.let { err -> return err } }
         return null
     }
 }

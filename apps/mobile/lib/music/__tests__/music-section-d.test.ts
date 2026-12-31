@@ -82,7 +82,7 @@ import { t } from "../../strings";
 
 const MARKER_STYLE = "MARKER_STYLE_9911_PRIVATE";
 const MARKER_LYRICS = "MARKER_LYRICS_8822_PRIVATE";
-const MARKER_ABC = "X:1\nT:MARKER_ABC_7733_PRIVATE\nK:C\nCDEF|";
+const MARKER_ABC = "X:1\nT:MARKER_ABC_7733_PRIVATE\nM:4/4\nL:1/8\nQ:1/4=120\nK:C\nV:Vocal\nCDEF|";
 
 const PRIVATE_DRAFT = {
   style: MARKER_STYLE,

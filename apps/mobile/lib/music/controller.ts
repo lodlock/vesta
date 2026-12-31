@@ -36,6 +36,9 @@ export type MusicRunOutcome =
       jobId: string;
       song: MusicSongRecord;
       deviceUsed: "npu" | "cpu";
+      restedSeconds?: number;
+      fadedSeconds?: number;
+      scoreGenerated?: boolean;
       saveError?: string | null;
       restoreError: string | null;
       restoreErrorKind?: ChatRestoreErrorKind | null;
@@ -530,7 +533,17 @@ export class MusicController {
           faultCount: result.faults.length,
         },
       });
-      outcome = { kind: "completed", jobId, song, deviceUsed: result.deviceUsed, saveError, restoreError: null };
+      outcome = {
+        kind: "completed",
+        jobId,
+        song,
+        deviceUsed: result.deviceUsed,
+        restedSeconds: result.restedSeconds,
+        fadedSeconds: result.fadedSeconds,
+        scoreGenerated: result.scoreGenerated,
+        saveError,
+        restoreError: null,
+      };
       return outcome;
     } catch (err) {
       // Never delete if the job never started or already completed.

@@ -151,4 +151,26 @@ class MusicBridgeCoreTest {
         assertFalse(fake.isHeld)
         assertEquals(2, releases)
     }
+
+    @Test fun `validates Part A adherence mode, lmSeed, and sampling overrides`() {
+        assertNull(MusicBridgeCore.validateRequest(validReq().copy(adherenceMode = "creative")))
+        assertNull(MusicBridgeCore.validateRequest(validReq().copy(adherenceMode = "guided")))
+        assertNull(MusicBridgeCore.validateRequest(validReq().copy(adherenceMode = "score_fidelity")))
+        assertEquals("invalid adherence mode", MusicBridgeCore.validateRequest(validReq().copy(adherenceMode = "strict_invalid")))
+        assertEquals("lmSeed must be non-negative", MusicBridgeCore.validateRequest(validReq().copy(lmSeed = -1L)))
+        assertNull(MusicBridgeCore.validateRequest(validReq().copy(lmSeed = 12345L)))
+
+        val goodSampling = MusicBridgeCore.SamplingOverride(0.7, 0.9, 30, 1.05, 50)
+        assertNull(MusicBridgeCore.validateRequest(validReq().copy(abcSampling = goodSampling, semanticSampling = goodSampling)))
+        assertEquals("abcSampling temperature out of range", MusicBridgeCore.validateRequest(validReq().copy(abcSampling = goodSampling.copy(temperature = 5.1))))
+        assertEquals("abcSampling topP out of range", MusicBridgeCore.validateRequest(validReq().copy(abcSampling = goodSampling.copy(topP = 0.0))))
+        assertEquals("semanticSampling topK out of range", MusicBridgeCore.validateRequest(validReq().copy(semanticSampling = goodSampling.copy(topK = 0))))
+        assertEquals("semanticSampling repetitionPenalty out of range", MusicBridgeCore.validateRequest(validReq().copy(semanticSampling = goodSampling.copy(repetitionPenalty = 0.0))))
+        assertEquals("semanticSampling penaltyWindow out of range", MusicBridgeCore.validateRequest(validReq().copy(semanticSampling = goodSampling.copy(penaltyWindow = 101))))
+
+        assertNull(MusicBridgeCore.resolveSemanticSampling("creative", null))
+        assertEquals(0.75, MusicBridgeCore.resolveSemanticSampling("guided", null)!!.temperature, 1e-9)
+        assertEquals(0.4, MusicBridgeCore.resolveSemanticSampling("score_fidelity", null)!!.temperature, 1e-9)
+        assertEquals(0.88, MusicBridgeCore.resolveSemanticSampling("score_fidelity", goodSampling.copy(temperature = 0.88))!!.temperature, 1e-9)
+    }
 }

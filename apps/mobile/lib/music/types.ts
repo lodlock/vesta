@@ -101,23 +101,66 @@ export type MusicHeatMode = (typeof MUSIC_HEAT_MODES)[number];
 export const MUSIC_FAULT_MODES = ["ask", "auto"] as const;
 export type MusicFaultMode = (typeof MUSIC_FAULT_MODES)[number];
 
+export const MUSIC_ADHERENCE_MODES = ["creative", "guided", "score_fidelity"] as const;
+export type MusicAdherenceMode = (typeof MUSIC_ADHERENCE_MODES)[number];
+
+export interface MusicResolvedSampling {
+  temperature: number;
+  topP: number;
+  topK: number;
+  repetitionPenalty: number;
+  penaltyWindow: number;
+}
+
+/** Checkpoint defaults matching YuE2's `SamplingParams`. */
+export const MUSIC_SAMPLING_DEFAULTS: Readonly<{
+  abc: Readonly<MusicResolvedSampling>;
+  semanticCreative: Readonly<MusicResolvedSampling>;
+  semanticGuided: Readonly<MusicResolvedSampling>;
+  semanticFidelity: Readonly<MusicResolvedSampling>;
+}> = {
+  abc: { temperature: 0.7, topP: 0.9, topK: 30, repetitionPenalty: 1.005, penaltyWindow: 100 },
+  semanticCreative: { temperature: 1.0, topP: 0.95, topK: 100, repetitionPenalty: 1.2, penaltyWindow: 50 },
+  semanticGuided: { temperature: 0.75, topP: 0.9, topK: 50, repetitionPenalty: 1.15, penaltyWindow: 50 },
+  semanticFidelity: { temperature: 0.4, topP: 0.85, topK: 20, repetitionPenalty: 1.1, penaltyWindow: 50 },
+};
+
 export const MUSIC_LIMITS = {
   seconds: { min: 1, max: 600 },
   seed: { min: 0, max: Number.MAX_SAFE_INTEGER },
+  lmSeed: { min: 0, max: Number.MAX_SAFE_INTEGER },
   steps: { min: 1, max: 200 },
   guidance: { min: 0, max: 20 },
   cpuThreads: { min: 0, max: 32 },
+  temperature: { min: 0, max: 5 },
+  topP: { minExclusive: 0, max: 1 },
+  topK: { min: 1 },
+  repetitionPenalty: { minExclusive: 0 },
+  penaltyWindow: { min: 1, max: 100 },
   titleMaxLength: 120,
 } as const;
 
 export interface MusicSettings {
   model: MusicBackboneId;
   score: MusicScoreMode;
+  adherenceMode: MusicAdherenceMode;
   seconds: number;
   /** Fixed seed (0..2^53-1), or null to pick a new random seed for every song. */
   seed: number | null;
+  /** Optional independent composition seed (mirrors seed when null). */
+  lmSeed: number | null;
   steps: number;
   guidance: number | null;
+  abcTemp: number | null;
+  abcTopP: number | null;
+  abcTopK: number | null;
+  abcRepPenalty: number | null;
+  abcPenaltyWindow: number | null;
+  semTemp: number | null;
+  semTopP: number | null;
+  semTopK: number | null;
+  semRepPenalty: number | null;
+  semPenaltyWindow: number | null;
   format: MusicOutputFormat;
   device: MusicComputeDevice;
   power: MusicNpuPowerMode;
@@ -152,10 +195,22 @@ export function generateRandomMusicSeed(rng?: () => number): number {
 export const DEFAULT_MUSIC_SETTINGS: Readonly<MusicSettings> = {
   model: "yue2-3b-q5_k_m",
   score: "full",
+  adherenceMode: "creative",
   seconds: 60,
   seed: null,
+  lmSeed: null,
   steps: 32,
   guidance: null,
+  abcTemp: null,
+  abcTopP: null,
+  abcTopK: null,
+  abcRepPenalty: null,
+  abcPenaltyWindow: null,
+  semTemp: null,
+  semTopP: null,
+  semTopK: null,
+  semRepPenalty: null,
+  semPenaltyWindow: null,
   format: "mp3",
   device: "npu",
   power: "sustained_high_performance",
@@ -189,10 +244,27 @@ export const DEFAULT_MUSIC_ADDON_CONFIG: Readonly<MusicAddonConfig> = {
   settings: DEFAULT_MUSIC_SETTINGS,
 };
 
-export interface MusicJobRequest extends Omit<MusicSettings, "seed" | "keepSongTexts"> {
+export interface MusicJobRequest
+  extends Omit<
+    MusicSettings,
+    | "seed"
+    | "keepSongTexts"
+    | "abcTemp"
+    | "abcTopP"
+    | "abcTopK"
+    | "abcRepPenalty"
+    | "abcPenaltyWindow"
+    | "semTemp"
+    | "semTopP"
+    | "semTopK"
+    | "semRepPenalty"
+    | "semPenaltyWindow"
+  > {
   jobId: string;
   /** Concrete integer seed in [0, 2^53 - 1], chosen randomly when settings.seed is null. */
   seed: number;
+  abcSampling: MusicResolvedSampling | null;
+  semanticSampling: MusicResolvedSampling | null;
   style: string;
   lyrics: string;
   abc: string | null;
@@ -204,10 +276,22 @@ export type MusicFieldErrorKey =
   | "lyrics"
   | "abc"
   | "score"
+  | "adherenceMode"
   | "seconds"
   | "seed"
+  | "lmSeed"
   | "steps"
   | "guidance"
+  | "abcTemp"
+  | "abcTopP"
+  | "abcTopK"
+  | "abcRepPenalty"
+  | "abcPenaltyWindow"
+  | "semTemp"
+  | "semTopP"
+  | "semTopK"
+  | "semRepPenalty"
+  | "semPenaltyWindow"
   | "format"
   | "device"
   | "power"
@@ -316,8 +400,68 @@ export function validateMusicInput(
   if (!isOneOf(settings.faults, MUSIC_FAULT_MODES)) {
     errors.push({ field: "faults", code: "invalid_choice" });
   }
+  if (!isOneOf(settings.adherenceMode, MUSIC_ADHERENCE_MODES)) {
+    errors.push({ field: "adherenceMode", code: "invalid_choice" });
+  }
+  if (settings.lmSeed !== null) {
+    if (typeof settings.lmSeed !== "number" || !Number.isInteger(settings.lmSeed)) {
+      errors.push({ field: "lmSeed", code: "invalid_integer" });
+    } else if (settings.lmSeed < MUSIC_LIMITS.lmSeed.min || settings.lmSeed > MUSIC_LIMITS.lmSeed.max) {
+      errors.push({ field: "lmSeed", code: "out_of_range" });
+    }
+  }
+  const validateSamplingFields = (
+    temp: number | null,
+    topP: number | null,
+    topK: number | null,
+    rep: number | null,
+    win: number | null,
+    keys: [MusicFieldErrorKey, MusicFieldErrorKey, MusicFieldErrorKey, MusicFieldErrorKey, MusicFieldErrorKey],
+  ) => {
+    if (temp !== null) {
+      if (typeof temp !== "number" || !Number.isFinite(temp)) errors.push({ field: keys[0], code: "invalid_number" });
+      else if (temp < MUSIC_LIMITS.temperature.min || temp > MUSIC_LIMITS.temperature.max) errors.push({ field: keys[0], code: "out_of_range" });
+    }
+    if (topP !== null) {
+      if (typeof topP !== "number" || !Number.isFinite(topP)) errors.push({ field: keys[1], code: "invalid_number" });
+      else if (topP <= MUSIC_LIMITS.topP.minExclusive || topP > MUSIC_LIMITS.topP.max) errors.push({ field: keys[1], code: "out_of_range" });
+    }
+    if (topK !== null) {
+      if (typeof topK !== "number" || !Number.isInteger(topK)) errors.push({ field: keys[2], code: "invalid_integer" });
+      else if (topK < MUSIC_LIMITS.topK.min) errors.push({ field: keys[2], code: "out_of_range" });
+    }
+    if (rep !== null) {
+      if (typeof rep !== "number" || !Number.isFinite(rep)) errors.push({ field: keys[3], code: "invalid_number" });
+      else if (rep <= MUSIC_LIMITS.repetitionPenalty.minExclusive) errors.push({ field: keys[3], code: "out_of_range" });
+    }
+    if (win !== null) {
+      if (typeof win !== "number" || !Number.isInteger(win)) errors.push({ field: keys[4], code: "invalid_integer" });
+      else if (win < MUSIC_LIMITS.penaltyWindow.min || win > MUSIC_LIMITS.penaltyWindow.max) errors.push({ field: keys[4], code: "out_of_range" });
+    }
+  };
+  validateSamplingFields(
+    settings.abcTemp,
+    settings.abcTopP,
+    settings.abcTopK,
+    settings.abcRepPenalty,
+    settings.abcPenaltyWindow,
+    ["abcTemp", "abcTopP", "abcTopK", "abcRepPenalty", "abcPenaltyWindow"],
+  );
+  validateSamplingFields(
+    settings.semTemp,
+    settings.semTopP,
+    settings.semTopK,
+    settings.semRepPenalty,
+    settings.semPenaltyWindow,
+    ["semTemp", "semTopP", "semTopK", "semRepPenalty", "semPenaltyWindow"],
+  );
 
   return errors;
+}
+
+function parseOptionalNumber(raw: unknown): number | null {
+  if (raw === null || raw === undefined || raw === "") return null;
+  return parseFiniteNumber(raw);
 }
 
 /**
@@ -327,18 +471,36 @@ export function validateMusicInput(
 export function parseMusicSettings(raw: unknown): MusicSettings {
   const src = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
   const sec = parseFiniteNumber(src.seconds);
-  const seed = src.seed === null || src.seed === undefined || src.seed === ""
-    ? null
-    : parseFiniteNumber(src.seed);
+  const seed = parseOptionalNumber(src.seed);
+  const lmSeed = parseOptionalNumber(src.lmSeed);
   const steps = parseFiniteNumber(src.steps);
-  const guidance = src.guidance === null || src.guidance === undefined || src.guidance === ""
-    ? null
-    : parseFiniteNumber(src.guidance);
+  const guidance = parseOptionalNumber(src.guidance);
   const cpuThreads = parseFiniteNumber(src.cpuThreads);
+  const parseTemp = (v: unknown) => {
+    const n = parseOptionalNumber(v);
+    return n !== null && n >= MUSIC_LIMITS.temperature.min && n <= MUSIC_LIMITS.temperature.max ? n : null;
+  };
+  const parseTopP = (v: unknown) => {
+    const n = parseOptionalNumber(v);
+    return n !== null && n > MUSIC_LIMITS.topP.minExclusive && n <= MUSIC_LIMITS.topP.max ? n : null;
+  };
+  const parseTopK = (v: unknown) => {
+    const n = parseOptionalNumber(v);
+    return n !== null && Number.isInteger(n) && n >= MUSIC_LIMITS.topK.min ? n : null;
+  };
+  const parseRep = (v: unknown) => {
+    const n = parseOptionalNumber(v);
+    return n !== null && n > MUSIC_LIMITS.repetitionPenalty.minExclusive ? n : null;
+  };
+  const parseWin = (v: unknown) => {
+    const n = parseOptionalNumber(v);
+    return n !== null && Number.isInteger(n) && n >= MUSIC_LIMITS.penaltyWindow.min && n <= MUSIC_LIMITS.penaltyWindow.max ? n : null;
+  };
 
   return {
     model: isOneOf(src.model, MUSIC_BACKBONE_IDS) ? src.model : DEFAULT_MUSIC_SETTINGS.model,
     score: isOneOf(src.score, MUSIC_SCORES) ? src.score : DEFAULT_MUSIC_SETTINGS.score,
+    adherenceMode: isOneOf(src.adherenceMode, MUSIC_ADHERENCE_MODES) ? src.adherenceMode : DEFAULT_MUSIC_SETTINGS.adherenceMode,
     seconds:
       sec !== null && sec >= MUSIC_LIMITS.seconds.min && sec <= MUSIC_LIMITS.seconds.max
         ? sec
@@ -346,6 +508,10 @@ export function parseMusicSettings(raw: unknown): MusicSettings {
     seed:
       seed !== null && Number.isInteger(seed) && seed >= MUSIC_LIMITS.seed.min && seed <= MUSIC_LIMITS.seed.max
         ? seed
+        : null,
+    lmSeed:
+      lmSeed !== null && Number.isInteger(lmSeed) && lmSeed >= MUSIC_LIMITS.lmSeed.min && lmSeed <= MUSIC_LIMITS.lmSeed.max
+        ? lmSeed
         : null,
     steps:
       steps !== null && Number.isInteger(steps) && steps >= MUSIC_LIMITS.steps.min && steps <= MUSIC_LIMITS.steps.max
@@ -355,6 +521,16 @@ export function parseMusicSettings(raw: unknown): MusicSettings {
       guidance !== null && guidance >= MUSIC_LIMITS.guidance.min && guidance <= MUSIC_LIMITS.guidance.max
         ? guidance
         : null,
+    abcTemp: parseTemp(src.abcTemp),
+    abcTopP: parseTopP(src.abcTopP),
+    abcTopK: parseTopK(src.abcTopK),
+    abcRepPenalty: parseRep(src.abcRepPenalty),
+    abcPenaltyWindow: parseWin(src.abcPenaltyWindow),
+    semTemp: parseTemp(src.semTemp),
+    semTopP: parseTopP(src.semTopP),
+    semTopK: parseTopK(src.semTopK),
+    semRepPenalty: parseRep(src.semRepPenalty),
+    semPenaltyWindow: parseWin(src.semPenaltyWindow),
     format: isOneOf(src.format, MUSIC_FORMATS) ? src.format : DEFAULT_MUSIC_SETTINGS.format,
     device: isOneOf(src.device, MUSIC_DEVICES) ? src.device : DEFAULT_MUSIC_SETTINGS.device,
     power: isOneOf(src.power, MUSIC_POWER_MODES) ? src.power : DEFAULT_MUSIC_SETTINGS.power,
@@ -387,6 +563,34 @@ export function parseMusicAddonConfig(text: string | null): MusicAddonConfig {
   }
 }
 
+export function resolveSamplingOverride(
+  override: {
+    temperature: number | null;
+    topP: number | null;
+    topK: number | null;
+    repetitionPenalty: number | null;
+    penaltyWindow: number | null;
+  },
+  defaults: Readonly<MusicResolvedSampling>,
+): MusicResolvedSampling | null {
+  if (
+    override.temperature === null &&
+    override.topP === null &&
+    override.topK === null &&
+    override.repetitionPenalty === null &&
+    override.penaltyWindow === null
+  ) {
+    return null;
+  }
+  return {
+    temperature: override.temperature ?? defaults.temperature,
+    topP: override.topP ?? defaults.topP,
+    topK: override.topK ?? defaults.topK,
+    repetitionPenalty: override.repetitionPenalty ?? defaults.repetitionPenalty,
+    penaltyWindow: override.penaltyWindow ?? defaults.penaltyWindow,
+  };
+}
+
 export function buildMusicJobRequest(
   jobId: string,
   settings: MusicSettings,
@@ -394,20 +598,65 @@ export function buildMusicJobRequest(
   seedOverride?: number,
 ): MusicJobRequest {
   const abcTrimmed = draft.abc.trim();
-  const { seed, keepSongTexts: _keepSongTexts, ...rest } = settings;
+  const {
+    seed,
+    keepSongTexts: _keepSongTexts,
+    abcTemp,
+    abcTopP,
+    abcTopK,
+    abcRepPenalty,
+    abcPenaltyWindow,
+    semTemp,
+    semTopP,
+    semTopK,
+    semRepPenalty,
+    semPenaltyWindow,
+    ...rest
+  } = settings;
   const resolvedSeed =
     typeof seedOverride === "number" && Number.isSafeInteger(seedOverride) && seedOverride >= 0
       ? seedOverride
       : seed !== null
         ? seed
         : generateRandomMusicSeed();
+  const hasAbc = settings.score !== "off" && abcTrimmed.length > 0;
+  const abcSampling = resolveSamplingOverride(
+    {
+      temperature: abcTemp,
+      topP: abcTopP,
+      topK: abcTopK,
+      repetitionPenalty: abcRepPenalty,
+      penaltyWindow: abcPenaltyWindow,
+    },
+    MUSIC_SAMPLING_DEFAULTS.abc,
+  );
+  const customSemantic = resolveSamplingOverride(
+    {
+      temperature: semTemp,
+      topP: semTopP,
+      topK: semTopK,
+      repetitionPenalty: semRepPenalty,
+      penaltyWindow: semPenaltyWindow,
+    },
+    MUSIC_SAMPLING_DEFAULTS.semanticCreative,
+  );
+  const semanticSampling =
+    customSemantic ??
+    (settings.adherenceMode === "score_fidelity"
+      ? { ...MUSIC_SAMPLING_DEFAULTS.semanticFidelity }
+      : settings.adherenceMode === "guided"
+        ? { ...MUSIC_SAMPLING_DEFAULTS.semanticGuided }
+        : null);
   return {
     jobId,
     ...rest,
+    endWithScore: settings.adherenceMode === "score_fidelity" && hasAbc ? true : rest.endWithScore,
     seed: resolvedSeed,
+    abcSampling,
+    semanticSampling,
     style: draft.style,
     lyrics: draft.lyrics,
-    abc: settings.score === "off" || abcTrimmed.length === 0 ? null : draft.abc,
+    abc: hasAbc ? draft.abc : null,
   };
 }
 

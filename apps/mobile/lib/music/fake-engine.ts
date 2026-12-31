@@ -20,11 +20,15 @@ import type {
   MusicEngineError,
   MusicEngineState,
   MusicJobResult,
+  MusicMemoryEstimateResult,
   MusicModelActionResult,
   MusicModelDownloadOptions,
   MusicModelState,
   MusicModelsApi,
   MusicModelsSnapshot,
+  MusicPreflightFinding,
+  MusicPreflightResult,
+  MusicScoreDurationResult,
   MusicStartResult,
 } from "./engine";
 import { sanitizeMusicMessage } from "./privacy";
@@ -208,6 +212,10 @@ export class FakeMusicEngine implements MusicEngine {
       durationSeconds: overrides.durationSeconds ?? req.seconds,
       sizeBytes: overrides.sizeBytes ?? Math.max(1024, Math.round(req.seconds * 24_000)),
       deviceUsed,
+      truncated: overrides.truncated,
+      restedSeconds: overrides.restedSeconds,
+      fadedSeconds: overrides.fadedSeconds,
+      scoreGenerated: overrides.scoreGenerated ?? (req.score !== "off" && !req.abc),
       faults: overrides.faults ?? this.resultFaults,
     };
     this.results.set(req.jobId, jobResult);
@@ -291,11 +299,26 @@ export class FakeMusicEngine implements MusicEngine {
       return { ok: false, jobId: request.jobId, error: safeError };
     }
 
-    const errors = validateMusicInput(request, {
-      style: request.style,
-      lyrics: request.lyrics,
-      abc: request.abc ?? "",
-    });
+    const errors = validateMusicInput(
+      {
+        ...request,
+        abcTemp: request.abcSampling?.temperature ?? null,
+        abcTopP: request.abcSampling?.topP ?? null,
+        abcTopK: request.abcSampling?.topK ?? null,
+        abcRepPenalty: request.abcSampling?.repetitionPenalty ?? null,
+        abcPenaltyWindow: request.abcSampling?.penaltyWindow ?? null,
+        semTemp: request.semanticSampling?.temperature ?? null,
+        semTopP: request.semanticSampling?.topP ?? null,
+        semTopK: request.semanticSampling?.topK ?? null,
+        semRepPenalty: request.semanticSampling?.repetitionPenalty ?? null,
+        semPenaltyWindow: request.semanticSampling?.penaltyWindow ?? null,
+      },
+      {
+        style: request.style,
+        lyrics: request.lyrics,
+        abc: request.abc ?? "",
+      },
+    );
     if (errors.length > 0) {
       const err: MusicEngineError = {
         code: "invalid_request",
@@ -361,6 +384,116 @@ export class FakeMusicEngine implements MusicEngine {
     if (this.throwOnResult) throw this.throwOnResult;
     const found = this.results.get(jobId);
     return found ? { ...found, faults: [...found.faults] } : null;
+  }
+
+  async measureScoreDuration(abc: string): Promise<MusicScoreDurationResult> {
+    const trimmed = abc.trim();
+    if (!trimmed) {
+      return {
+        ok: false,
+        nominalSeconds: null,
+        suggestedCapSeconds: null,
+        measureCount: null,
+        bpm: null,
+        clampedToLimit: false,
+        scoreSha256: null,
+        errorMessage: "No ABC score present to measure.",
+        infoMessage: "No ABC score present to measure.",
+      };
+    }
+    const parsed = parseSimpleNativeAbc(trimmed);
+    if (!parsed) {
+      const msg = "Score is not valid native YuE2 ABC.";
+      return {
+        ok: false,
+        nominalSeconds: null,
+        suggestedCapSeconds: null,
+        measureCount: null,
+        bpm: null,
+        clampedToLimit: false,
+        scoreSha256: null,
+        errorMessage: msg,
+        infoMessage: msg,
+      };
+    }
+    const rawCap = Math.ceil(parsed.nominalSeconds + Math.max(20, 0.15 * parsed.nominalSeconds));
+    const cap = Math.max(1, Math.min(600, rawCap));
+    const clamped = rawCap > 600;
+    const infoMessage = `Score: ${parsed.nominalSeconds.toFixed(1)} s (${parsed.measureCount} ${parsed.measureCount === 1 ? "bar" : "bars"}, ${parsed.bpm} BPM) -> cap ${cap} s${clamped ? " (clamped to 600 s engine limit)" : ""}`;
+    return {
+      ok: true,
+      nominalSeconds: parsed.nominalSeconds,
+      suggestedCapSeconds: cap,
+      measureCount: parsed.measureCount,
+      bpm: parsed.bpm,
+      clampedToLimit: clamped,
+      scoreSha256: simpleHash(trimmed),
+      errorMessage: null,
+      infoMessage,
+    };
+  }
+
+  async estimateMemory(request: MusicJobRequest): Promise<MusicMemoryEstimateResult> {
+    const modelBytes = musicModelById(request.model)?.sizeBytes ?? 2_622_936_832;
+    const plan = computeFakeMemoryPlan(request, modelBytes);
+    let longest = request.seconds;
+    if (!plan.fits) {
+      longest = 0;
+      for (let s = 1; s <= 600; s++) {
+        if (computeFakeMemoryPlan({ ...request, seconds: s }, modelBytes).fits) longest = s;
+        else break;
+      }
+    }
+    return {
+      ok: true,
+      ...plan,
+      longestFittingSeconds: longest,
+      errorMessage: null,
+    };
+  }
+
+  async preflightCheck(request: MusicJobRequest): Promise<MusicPreflightResult> {
+    const findings: MusicPreflightFinding[] = [];
+    const abcText = request.abc?.trim() ?? "";
+    let scoreNominalSeconds: number | null = null;
+    let scoreSuggestedCapSeconds: number | null = null;
+    if (abcText) {
+      const dur = await this.measureScoreDuration(abcText);
+      if (!dur.ok) {
+        findings.push({
+          severity: "ERROR",
+          code: "abc",
+          message: dur.errorMessage ?? "ABC is not in YuE2's native dialect.",
+        });
+      } else {
+        scoreNominalSeconds = dur.nominalSeconds;
+        scoreSuggestedCapSeconds = dur.suggestedCapSeconds;
+      }
+    }
+    const abcInLyrics = looksLikeAbcText(request.lyrics);
+    if (abcInLyrics) {
+      findings.push({
+        severity: "WARNING",
+        code: "abc_in_lyrics",
+        message:
+          "ABC notation detected in Lyrics. Left in Lyrics, YuE2 treats it as lyrics text conditioning and writes its own score instead of using the ABC field.",
+      });
+    }
+    if (!request.style.trim()) {
+      findings.push({
+        severity: "WARNING",
+        code: "style",
+        message: "Style is empty; describe genre, instruments, voice, language and tempo.",
+      });
+    }
+    const ok = findings.every((f) => f.severity !== "ERROR");
+    return {
+      ok,
+      findings,
+      abcInLyrics,
+      scoreNominalSeconds,
+      scoreSuggestedCapSeconds,
+    };
   }
 
   private scheduleAutoRun(request: MusicJobRequest): void {
@@ -662,4 +795,124 @@ export function missingRequiredModels(
 
 export function isRequiredModelSetInstalled(models: MusicModelState[], selectedBackbone: MusicBackboneId): boolean {
   return missingRequiredModels(models, selectedBackbone).length === 0;
+}
+
+function simpleHash(text: string): string {
+  let h = 2166136261;
+  for (let i = 0; i < text.length; i++) {
+    h ^= text.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0).toString(16).padStart(8, "0");
+}
+
+function parseSimpleNativeAbc(text: string): { measureCount: number; bpm: number; nominalSeconds: number } | null {
+  if (!/^[ \t]*K:\s*[A-G]/m.test(text) || !/^[ \t]*V:\s*Vocal\b/m.test(text)) return null;
+  const meterMatch = /^[ \t]*M:\s*(\d+)\/(\d+)/m.exec(text);
+  const num = meterMatch ? Number(meterMatch[1]) : 4;
+  const den = meterMatch ? Number(meterMatch[2]) : 4;
+  const tempoMatch = /^[ \t]*Q:\s*(\d+)\/(\d+)=(\d+)/m.exec(text);
+  const bpm = tempoMatch ? Number(tempoMatch[3]) : 120;
+  if (!Number.isFinite(bpm) || bpm <= 0) return null;
+  const vocalSection = text.split(/^[ \t]*V:\s*Vocal\b[^\n]*\n/m)[1]?.split(/^[ \t]*V:\s*/m)[0] ?? "";
+  const bars = vocalSection
+    .split("|")
+    .map((b) => b.trim())
+    .filter((b) => b.length > 0 && !b.startsWith("%"));
+  const measureCount = bars.length;
+  if (measureCount <= 0) return null;
+  const beatsPerBar = num * (4 / den);
+  const nominalSeconds = (measureCount * beatsPerBar * 60) / bpm;
+  return { measureCount, bpm, nominalSeconds };
+}
+
+function looksLikeAbcText(raw: string): boolean {
+  const hasIndex = /^[ \t]*X:\s*\d+/m.test(raw);
+  const hasMeter = /^[ \t]*M:\s*(?:[1-9]\d*\/[1-9]\d*|C\|?)/m.test(raw);
+  const hasUnit = /^[ \t]*L:\s*1\/[1-9]\d*/m.test(raw);
+  const hasTempo = /^[ \t]*Q:\s*\d+\/\d+=\d+/m.test(raw);
+  const hasKey = /^[ \t]*K:\s*[A-G]/m.test(raw);
+  const hasVoice = /^[ \t]*V:\s*(?:Vocal|Ins|[A-Za-z0-9_]+)\b/m.test(raw);
+  const headers = [hasIndex, hasMeter, hasUnit, hasTempo, hasKey, hasVoice].filter(Boolean).length;
+  return (hasKey && (hasMeter || hasUnit || hasIndex || hasVoice)) || headers >= 3;
+}
+
+const KNOWN_LM_MB: Record<number, [number, number]> = {
+  2_622_936_832: [1665, 260],
+  2_943_331_072: [1831, 263],
+  3_810_232_064: [2196, 315],
+};
+
+function computeFakeMemoryPlan(request: MusicJobRequest, modelBytes: number) {
+  const windowMb = 3192;
+  const marginMb = 64;
+  const splitMarginMb = 256;
+  const layers = 28;
+  const headWindowShare = 32769 / 184704;
+  const plansScore = request.score !== "off" && !request.abc?.trim();
+  const promptTokens = Math.floor((request.style.length + request.lyrics.length + 1) / 2) + (request.abc?.length ?? 0) + 192;
+  const totalSeq = promptTokens + (plansScore ? 4096 : 0) + Math.ceil(request.seconds * 25) + 64;
+  const maxSeq = Math.max(2048, Math.min(24576, Math.floor((totalSeq + 1023) / 1024) * 1024));
+  const defaultGuidance = request.score === "off" ? 1.01 : 1.0;
+  const effectiveGuidance = request.guidance ?? defaultGuidance;
+  const kvSets = effectiveGuidance !== 1.0 ? 2 : 1;
+  const kvMb = Math.floor((2688 * maxSeq) / 24576) * kvSets;
+  const known = KNOWN_LM_MB[modelBytes];
+  const fullLm = known ? known[0] : Math.ceil((modelBytes / 1048576) * 0.62);
+  const lmMb = known ? (plansScore ? known[0] : known[0] - known[1]) : fullLm;
+  const oneNeed = lmMb + kvMb + marginMb;
+  const oneFits = oneNeed <= windowMb;
+  const useTwo = request.npuSessions === "2" || (request.npuSessions === "auto" && !oneFits);
+  if (!useTwo) {
+    return {
+      maxSeq,
+      sessions: 1,
+      splitLayer: 0,
+      fits: oneFits,
+      lmMb,
+      firstSessionMb: null,
+      secondSessionMb: null,
+      kvMb,
+      kvSets,
+      marginMb,
+      windowMb,
+      headroomMb: windowMb - oneNeed,
+      description: `needs about ${oneNeed} MB of the NPU's ${windowMb} MB window (model ${lmMb} MB + song memory ${kvMb} MB${kvSets > 1 ? ", doubled by guidance" : ""} + ${marginMb} MB working space)`,
+    };
+  }
+  const headFull = known ? known[1] / (1 - headWindowShare) : fullLm * 0.19;
+  const head = plansScore ? headFull : headFull * headWindowShare;
+  const layer = (fullLm - 2 * headFull) / layers;
+  const kvLayer = kvMb / layers;
+  let bestLayer = 1;
+  let bestMax = Infinity;
+  let bestA = 0;
+  let bestB = 0;
+  for (let s = 1; s < layers; s++) {
+    const a = Math.ceil(headFull + s * (layer + kvLayer));
+    const b = Math.ceil((layers - s) * (layer + kvLayer) + head);
+    const m = Math.max(a, b);
+    if (m < bestMax) {
+      bestMax = m;
+      bestLayer = s;
+      bestA = a;
+      bestB = b;
+    }
+  }
+  const twoFits = bestMax + splitMarginMb <= windowMb;
+  return {
+    maxSeq,
+    sessions: 2,
+    splitLayer: bestLayer,
+    fits: twoFits,
+    lmMb,
+    firstSessionMb: bestA,
+    secondSessionMb: bestB,
+    kvMb,
+    kvSets,
+    marginMb: splitMarginMb,
+    windowMb,
+    headroomMb: null,
+    description: `split at layer ${bestLayer}: about ${bestA} MB on the first NPU session and ${bestB} MB on the second (+ ${splitMarginMb} MB working space each, of ${windowMb} MB per session; song memory ${kvMb} MB${kvSets > 1 ? ", doubled by guidance" : ""})`,
+  };
 }

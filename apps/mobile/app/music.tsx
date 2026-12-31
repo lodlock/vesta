@@ -85,6 +85,9 @@ export default function MusicScreen() {
   const statusText = useMusicAddonStore((s) => s.statusText);
   const statusTone = useMusicAddonStore((s) => s.statusTone);
   const progressText = useMusicAddonStore((s) => s.progressText);
+  const durationStatusText = useMusicAddonStore((s) => s.durationStatusText);
+  const memoryEstimateText = useMusicAddonStore((s) => s.memoryEstimateText);
+  const preflightText = useMusicAddonStore((s) => s.preflightText);
   const modelsStatusText = useMusicAddonStore((s) => s.modelsStatusText);
   const songsStatusText = useMusicAddonStore((s) => s.songsStatusText);
   const isFakeEngine = useMusicAddonStore((s) => s.isFakeEngine);
@@ -116,6 +119,10 @@ export default function MusicScreen() {
     () => ({
       "music.generate": () => useMusicAddonStore.getState().generate(),
       "music.cancel": () => useMusicAddonStore.getState().cancel(),
+      "music.duration.fromScore": () => useMusicAddonStore.getState().useScoreLength(),
+      "music.memory.estimate": () => useMusicAddonStore.getState().estimateMemory(),
+      "music.preflight.check": () => useMusicAddonStore.getState().checkSong(),
+      "music.sampling.reset": () => useMusicAddonStore.getState().resetSamplingDefaults(),
       "music.settings.restore": () => useMusicAddonStore.getState().restoreDefaults(),
       "music.models.import": () => useMusicAddonStore.getState().importModel(),
       "music.models.open": () => {
@@ -299,11 +306,23 @@ export default function MusicScreen() {
       style: draft.style,
       lyrics: draft.lyrics,
       score: settings.score,
+      adherenceMode: settings.adherenceMode,
       abc: draft.abc,
       seconds: settings.seconds,
       seed: settings.seed === null ? "" : settings.seed,
+      lmSeed: settings.lmSeed === null ? "" : settings.lmSeed,
       steps: settings.steps,
       guidance: settings.guidance === null ? "" : settings.guidance,
+      abcTemp: settings.abcTemp === null ? "" : settings.abcTemp,
+      abcTopP: settings.abcTopP === null ? "" : settings.abcTopP,
+      abcTopK: settings.abcTopK === null ? "" : settings.abcTopK,
+      abcRepPenalty: settings.abcRepPenalty === null ? "" : settings.abcRepPenalty,
+      abcPenaltyWindow: settings.abcPenaltyWindow === null ? "" : settings.abcPenaltyWindow,
+      semTemp: settings.semTemp === null ? "" : settings.semTemp,
+      semTopP: settings.semTopP === null ? "" : settings.semTopP,
+      semTopK: settings.semTopK === null ? "" : settings.semTopK,
+      semRepPenalty: settings.semRepPenalty === null ? "" : settings.semRepPenalty,
+      semPenaltyWindow: settings.semPenaltyWindow === null ? "" : settings.semPenaltyWindow,
       format: settings.format,
       device: settings.device,
       power: settings.power,
@@ -322,11 +341,25 @@ export default function MusicScreen() {
     [isRunning, engineAvailable, models, settings.model],
   );
 
+  const scoreWritesOwn =
+    (settings.score === "full" || settings.score === "melody") && draft.abc.trim().length === 0;
+  const adherenceNoteText =
+    settings.adherenceMode === "score_fidelity"
+      ? t("music.field.adherenceNote.scoreFidelity")
+      : settings.adherenceMode === "guided"
+        ? t("music.field.adherenceNote.guided")
+        : t("music.field.adherenceNote.creative");
+
   const hostState = useMemo<AppStateMap>(
     () => ({
       statusText,
       statusTone,
       progressText,
+      scoreWritesOwn,
+      adherenceNoteText,
+      durationStatusText,
+      memoryEstimateText,
+      preflightText,
       isFakeEngine,
       engineAvailable,
       isRunning,
@@ -338,7 +371,23 @@ export default function MusicScreen() {
       modelsStatusText,
       songsStatusText,
     }),
-    [statusText, statusTone, progressText, isFakeEngine, engineAvailable, isRunning, modelsMissing, freeBytes, modelsStatusText, songsStatusText],
+    [
+      statusText,
+      statusTone,
+      progressText,
+      scoreWritesOwn,
+      adherenceNoteText,
+      durationStatusText,
+      memoryEstimateText,
+      preflightText,
+      isFakeEngine,
+      engineAvailable,
+      isRunning,
+      modelsMissing,
+      freeBytes,
+      modelsStatusText,
+      songsStatusText,
+    ],
   );
 
   const handleRenameSave = async () => {

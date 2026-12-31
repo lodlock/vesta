@@ -14,11 +14,14 @@ import type {
   MusicEngine,
   MusicEngineState,
   MusicJobResult,
+  MusicMemoryEstimateResult,
   MusicModelActionResult,
   MusicModelDownloadOptions,
   MusicModelState,
   MusicModelsApi,
   MusicModelsSnapshot,
+  MusicPreflightResult,
+  MusicScoreDurationResult,
   MusicStartResult,
 } from "./engine";
 import { MUSIC_MODELS, type MusicJobRequest, type MusicModelId } from "./types";
@@ -138,6 +141,60 @@ export class NativeMusicEngine implements MusicEngine {
         options?.savedAudioPaths ?? [],
       )) ?? false
     );
+  }
+
+  async measureScoreDuration(abc: string): Promise<MusicScoreDurationResult> {
+    if (!this.native.measureScoreDuration) {
+      return {
+        ok: false,
+        nominalSeconds: null,
+        suggestedCapSeconds: null,
+        measureCount: null,
+        bpm: null,
+        clampedToLimit: false,
+        scoreSha256: null,
+        errorMessage: "Score length check is not available in this build.",
+        infoMessage: "Score length check is not available in this build.",
+      };
+    }
+    return this.native.measureScoreDuration(abc);
+  }
+
+  async estimateMemory(request: MusicJobRequest): Promise<MusicMemoryEstimateResult> {
+    if (!this.native.estimateMemory) {
+      return {
+        ok: false,
+        maxSeq: 0,
+        sessions: 1,
+        splitLayer: 0,
+        fits: false,
+        lmMb: 0,
+        firstSessionMb: null,
+        secondSessionMb: null,
+        kvMb: 0,
+        kvSets: 1,
+        marginMb: 0,
+        windowMb: 3192,
+        headroomMb: null,
+        longestFittingSeconds: 0,
+        description: "",
+        errorMessage: "Memory estimate is not available in this build.",
+      };
+    }
+    return this.native.estimateMemory(request);
+  }
+
+  async preflightCheck(request: MusicJobRequest): Promise<MusicPreflightResult> {
+    if (!this.native.preflightCheck) {
+      return {
+        ok: true,
+        findings: [],
+        abcInLyrics: false,
+        scoreNominalSeconds: null,
+        scoreSuggestedCapSeconds: null,
+      };
+    }
+    return this.native.preflightCheck(request);
   }
 
   subscribe(listener: (state: MusicEngineState) => void): () => void {

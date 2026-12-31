@@ -6,8 +6,11 @@ import type {
   MusicEngineError,
   MusicEngineState,
   MusicJobResult,
+  MusicMemoryEstimateResult,
   MusicModelActionResult,
   MusicModelTransferStatus,
+  MusicPreflightResult,
+  MusicScoreDurationResult,
   MusicStartResult,
 } from "../music/engine";
 import type { MusicJobRequest, MusicModelId } from "../music/types";
@@ -57,6 +60,9 @@ export interface LodnarbMusicNative {
     beforeDirs: string[] | null,
     savedAudioPaths: string[],
   ): Promise<boolean>;
+  measureScoreDuration?(abc: string): Promise<MusicScoreDurationResult>;
+  estimateMemory?(request: MusicJobRequest): Promise<MusicMemoryEstimateResult>;
+  preflightCheck?(request: MusicJobRequest): Promise<MusicPreflightResult>;
   addListener?(eventName: string): void;
   removeListeners?(count: number): void;
 }

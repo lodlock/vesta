@@ -103,7 +103,58 @@ export interface MusicJobResult {
   deviceUsed: "npu" | "cpu";
   /** True when the engine stopped early at a cap or limit. */
   truncated?: boolean;
+  /** Seconds the engine rested because the phone was hot. */
+  restedSeconds?: number;
+  /** Seconds faded out at the end when cut at the length cap. */
+  fadedSeconds?: number;
+  /** True when the model wrote its own score instead of using a supplied ABC score. */
+  scoreGenerated?: boolean;
   faults: MusicFault[];
+}
+
+export interface MusicScoreDurationResult {
+  ok: boolean;
+  nominalSeconds: number | null;
+  suggestedCapSeconds: number | null;
+  measureCount: number | null;
+  bpm: number | null;
+  clampedToLimit: boolean;
+  scoreSha256: string | null;
+  errorMessage: string | null;
+  infoMessage: string;
+}
+
+export interface MusicMemoryEstimateResult {
+  ok: boolean;
+  maxSeq: number;
+  sessions: number;
+  splitLayer: number;
+  fits: boolean;
+  lmMb: number;
+  firstSessionMb: number | null;
+  secondSessionMb: number | null;
+  kvMb: number;
+  kvSets: number;
+  marginMb: number;
+  windowMb: number;
+  headroomMb: number | null;
+  longestFittingSeconds: number;
+  description: string;
+  errorMessage: string | null;
+}
+
+export interface MusicPreflightFinding {
+  severity: "ERROR" | "WARNING" | "INFO";
+  code: string;
+  message: string;
+}
+
+export interface MusicPreflightResult {
+  ok: boolean;
+  findings: MusicPreflightFinding[];
+  abcInLyrics: boolean;
+  scoreNominalSeconds: number | null;
+  scoreSuggestedCapSeconds: number | null;
 }
 
 export interface MusicModelDownloadOptions {
@@ -151,6 +202,9 @@ export interface MusicEngine {
   snapshotOutputDirs?(): Promise<string[] | null>;
   markJobFinished?(jobId: string): Promise<void>;
   cleanupCancelledJob?(jobId?: string | null, options?: MusicCleanupOptions): Promise<boolean>;
+  measureScoreDuration?(abc: string): Promise<MusicScoreDurationResult>;
+  estimateMemory?(request: MusicJobRequest): Promise<MusicMemoryEstimateResult>;
+  preflightCheck?(request: MusicJobRequest): Promise<MusicPreflightResult>;
   readonly models: MusicModelsApi;
   subscribe?(listener: (state: MusicEngineState) => void): () => void;
   subscribeModels?(listener: (snapshot: MusicModelsSnapshot) => void): () => void;
