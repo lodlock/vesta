@@ -75,7 +75,7 @@ object LodnarbMusicHost : Yue2Host {
         studioInstance?.let { return it }
         synchronized(this) {
             studioInstance?.let { return it }
-            check(Yue2Api.VERSION == 2) { "Expected YuE2 API v2, got ${Yue2Api.VERSION}" }
+            check(Yue2Api.VERSION == 3) { "Expected YuE2 API v3, got ${Yue2Api.VERSION}" }
             val app = context.applicationContext
             if (MusicBridgeCore.isYue2EngineProcess(currentProcessName(app), app.packageName)) {
                 error("Yue2Studio must not be created inside :yue2engine")

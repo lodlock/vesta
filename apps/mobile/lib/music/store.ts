@@ -222,9 +222,9 @@ function readMusicEngineVersion(): string | null {
   try {
     const pins = require("../../plugins/music-engine-hashes.json") as { aar?: { sha256?: string } };
     const sha = pins?.aar?.sha256;
-    return typeof sha === "string" && sha.length >= 12 ? `yue2-api-v2-${sha.slice(0, 12)}` : "yue2-api-v2";
+    return typeof sha === "string" && sha.length >= 12 ? `yue2-api-v3-${sha.slice(0, 12)}` : "yue2-api-v3";
   } catch {
-    return "yue2-api-v2";
+    return "yue2-api-v3";
   }
 }
 
