@@ -349,4 +349,45 @@ describe("Brief 079 Part D: queue, chat control, recovery, and delete-all texts"
     expect(checkQueue).toHaveBeenCalledWith("q1");
     expect(getQueueState).toHaveBeenCalledTimes(1);
   });
+
+  it("D2-bridge: NativeMusicEngine forwards enqueueFix and returns checkQueue start confirmation", async () => {
+    const enqueueFix = jest.fn(async () => ({ ok: true, id: "qf-1", errorMessage: null }));
+    const checkQueue = jest.fn(async () => ({
+      started: false,
+      jobId: null,
+      held: true,
+      note: "wait for the model transfer to finish",
+      hostWait: null,
+    }));
+    const nativeFake = {
+      setAdmitReason: jest.fn(),
+      start: jest.fn(),
+      state: jest.fn(),
+      cancel: jest.fn(),
+      result: jest.fn(),
+      modelsList: jest.fn(async () => []),
+      modelsFreeBytes: jest.fn(async () => null),
+      modelDownload: jest.fn(),
+      modelImport: jest.fn(),
+      modelVerify: jest.fn(),
+      modelCancelTransfer: jest.fn(),
+      modelDelete: jest.fn(),
+      enqueueFix,
+      checkQueue,
+    } as unknown as LodnarbMusicNative;
+
+    const nativeEngine = new NativeMusicEngine(nativeFake);
+    const fixRes = await nativeEngine.enqueueFix("song-1", true, "ease", "auto", "balanced", "npu", 8);
+    expect(fixRes).toEqual({ ok: true, id: "qf-1", errorMessage: null });
+    expect(enqueueFix).toHaveBeenCalledWith("song-1", true, "ease", "auto", "balanced", "npu", 8);
+
+    const chk = await nativeEngine.checkQueue("qf-1");
+    expect(chk).toEqual({
+      started: false,
+      jobId: null,
+      held: true,
+      note: "wait for the model transfer to finish",
+      hostWait: null,
+    });
+  });
 });

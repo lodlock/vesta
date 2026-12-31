@@ -28,10 +28,39 @@ object LodnarbMusicHost : Yue2Host {
     @Volatile private var diagnosticsStore: DiagnosticsStore? = null
 
     /**
-     * Gate controlled by JS: non-null holds jobs back while LODNARB's chat model owns the NPU.
-     * Defaults to waiting for chat model admission so a job can never run before suspend completes.
+     * One-shot named admission gate controlled by LODNARB.
+     * Always closed by default and automatically closed as soon as a launched job starts or refuses.
      */
-    @Volatile var admitReason: String? = "waiting for the chat model"
+    private val admission = MusicBridgeCore.OneShotAdmission()
+
+    /** Called when YuE2 asks `admit()` while the gate is closed (e.g., 30 s tick or post-finish check). */
+    @Volatile var onAdmitAsked: ((String) -> Unit)? = null
+
+    /** Suppresses `onAdmitAsked` while a JS-initiated `enqueue()`/`enqueueFix()` is synchronously returning. */
+    @Volatile private var suppressAdmitDepth: Int = 0
+    private val suppressLock = Any()
+
+    fun closeAdmission(reason: String? = MusicBridgeCore.OneShotAdmission.DEFAULT_ADMIT_REASON) {
+        admission.close(reason)
+    }
+
+    fun <T> withAdmission(jobId: String, maxChecks: Int = 2, block: () -> T): T {
+        admission.openFor(jobId, maxChecks)
+        return try {
+            block()
+        } finally {
+            admission.close(MusicBridgeCore.OneShotAdmission.DEFAULT_ADMIT_REASON)
+        }
+    }
+
+    fun <T> withSuppressedAdmitEvent(block: () -> T): T {
+        synchronized(suppressLock) { suppressAdmitDepth += 1 }
+        return try {
+            block()
+        } finally {
+            synchronized(suppressLock) { suppressAdmitDepth = (suppressAdmitDepth - 1).coerceAtLeast(0) }
+        }
+    }
 
     override val storageDir: File
         get() {
@@ -79,7 +108,16 @@ object LodnarbMusicHost : Yue2Host {
         }
     }
 
-    override fun admit(kind: Yue2JobKind): String? = admitReason
+    override fun admit(kind: Yue2JobKind): String? {
+        val wait = admission.admit()
+        if (wait != null) {
+            val suppressed = synchronized(suppressLock) { suppressAdmitDepth > 0 }
+            if (!suppressed) {
+                onAdmitAsked?.invoke(wait)
+            }
+        }
+        return wait
+    }
 
     /** Safe on API 27+ (minSdk 27). */
     fun currentProcessName(context: Context): String? {

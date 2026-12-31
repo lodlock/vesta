@@ -203,7 +203,12 @@ export default function MusicScreen() {
 
   const onRequestFix = useCallback(
     (song: MusicSongRecord, newEnding: boolean) => {
-      void useMusicAddonStore.getState().fixSong(song, newEnding).then(() => {
+      const state = useMusicAddonStore.getState();
+      if (state.isRunning || state.queue.items.length > 0) {
+        void state.queueFix(song, newEnding);
+        return;
+      }
+      void state.fixSong(song, newEnding).then(() => {
         selectScreen(MUSIC_SCREEN_COMPOSE);
       });
     },

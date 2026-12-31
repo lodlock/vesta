@@ -3,6 +3,7 @@
 
 import { NativeEventEmitter, NativeModules, Platform } from "react-native";
 import type {
+  MusicCheckQueueResult,
   MusicEngineError,
   MusicEngineState,
   MusicEnqueueResult,
@@ -98,9 +99,18 @@ export interface LodnarbMusicNative {
   resume?(libraryId: string, jobId: string, heat: string): Promise<MusicStartResult>;
   deleteUnfinished?(libraryId: string): Promise<boolean>;
   enqueue?(request: MusicJobRequest): Promise<MusicEnqueueResult>;
+  enqueueFix?(
+    libraryId: string,
+    newEnding: boolean,
+    heat: string,
+    npuSessions: string,
+    power: string,
+    device: string,
+    cpuThreads: number,
+  ): Promise<MusicEnqueueResult>;
   removeQueued?(libraryId: string): Promise<boolean>;
   holdQueue?(hold: boolean): Promise<void>;
-  checkQueue?(nowId: string | null): Promise<void>;
+  checkQueue?(nowId: string | null): Promise<MusicCheckQueueResult | void>;
   getQueueState?(): Promise<MusicQueueState>;
   addListener?(eventName: string): void;
   removeListeners?(count: number): void;

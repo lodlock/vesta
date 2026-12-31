@@ -785,10 +785,72 @@ export class FakeMusicEngine implements MusicEngine {
         modelId: request.model,
         format: request.format,
         score: request.score,
+        seed: request.seed,
+        steps: request.steps,
+        guidance: request.guidance,
+        styleBytes: new TextEncoder().encode(request.style).length,
+        lyricsBytes: new TextEncoder().encode(request.lyrics).length,
+        abcBytes: request.abc ? new TextEncoder().encode(request.abc).length : 0,
         isFix: false,
         newEnding: false,
       },
       request: { ...request, jobId: id },
+    });
+    return { ok: true, id, errorMessage: null };
+  }
+
+  async enqueueFix(
+    libraryId: string,
+    newEnding: boolean,
+    heat: string,
+    npuSessions: string,
+    power: string,
+    device: string,
+    cpuThreads: number,
+  ): Promise<MusicEnqueueResult> {
+    const id = `qf-${this.queueSeq++}`;
+    const request: MusicJobRequest = {
+      jobId: id,
+      model: "yue2-3b-q5_k_m",
+      score: "full",
+      adherenceMode: "creative",
+      seconds: 60,
+      seed: 1,
+      lmSeed: null,
+      steps: 32,
+      guidance: null,
+      abcSampling: null,
+      semanticSampling: null,
+      format: "mp3",
+      device: device as MusicJobRequest["device"],
+      power: power as MusicJobRequest["power"],
+      npuSessions: npuSessions as MusicJobRequest["npuSessions"],
+      cpuThreads,
+      heat: heat as MusicJobRequest["heat"],
+      endWithScore: true,
+      faults: "ask",
+      style: "",
+      lyrics: "",
+      abc: null,
+    };
+    this.queueItems.push({
+      item: {
+        id,
+        seconds: 60,
+        modelId: request.model,
+        format: request.format,
+        score: request.score,
+        seed: request.seed,
+        steps: request.steps,
+        guidance: request.guidance,
+        styleBytes: 0,
+        lyricsBytes: 0,
+        abcBytes: 0,
+        isFix: true,
+        newEnding,
+        versionOf: libraryId,
+      },
+      request,
     });
     return { ok: true, id, errorMessage: null };
   }

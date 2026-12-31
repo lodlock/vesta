@@ -70,8 +70,14 @@ class LodnarbMusicModule(reactContext: ReactApplicationContext) : ReactContextBa
 
     private val studioListener: () -> Unit = {
         if (listenerCount > 0) {
-            emitEvent("LodnarbMusicState", buildStateMap(currentJobId))
+            emitEvent("LodnarbMusicState", buildStateMap(currentJobId, admitRequested = false))
             emitEvent("LodnarbMusicModels", buildModelsSnapshotMap())
+        }
+    }
+
+    private val admitAskedListener: (String) -> Unit = { _ ->
+        if (listenerCount > 0) {
+            emitEvent("LodnarbMusicState", buildStateMap(currentJobId, admitRequested = true))
         }
     }
 
@@ -79,6 +85,7 @@ class LodnarbMusicModule(reactContext: ReactApplicationContext) : ReactContextBa
     fun addListener(eventName: String) {
         synchronized(this) {
             if (listenerCount == 0) {
+                LodnarbMusicHost.onAdmitAsked = admitAskedListener
                 studio.listen(studioListener)
             }
             listenerCount++
@@ -90,15 +97,24 @@ class LodnarbMusicModule(reactContext: ReactApplicationContext) : ReactContextBa
         synchronized(this) {
             listenerCount = (listenerCount - count).coerceAtLeast(0)
             if (listenerCount == 0) {
+                LodnarbMusicHost.onAdmitAsked = null
                 studio.unlisten(studioListener)
             }
         }
     }
 
-    /** Controls `Yue2Host.admit`: pass null when LODNARB has suspended/freed the chat model. */
+    /**
+     * Closes `Yue2Host.admit` whenever a non-null wait reason is supplied.
+     * Passing `null` never leaves admission wide open across a song: each launch
+     * (`start`, `startFix`, `resume`, `checkQueue`) opens a one-shot named ticket
+     * inside `LodnarbMusicHost.withAdmission` and closes it as soon as it returns.
+     */
     @ReactMethod
     fun setAdmitReason(reason: String?, promise: Promise) {
-        LodnarbMusicHost.admitReason = reason?.takeIf { it.isNotBlank() }
+        val clean = reason?.takeIf { it.isNotBlank() }
+        if (clean != null) {
+            LodnarbMusicHost.closeAdmission(clean)
+        }
         promise.resolve(null)
     }
 
@@ -254,7 +270,9 @@ class LodnarbMusicModule(reactContext: ReactApplicationContext) : ReactContextBa
         currentStartedAt = System.currentTimeMillis()
         currentFinishedAt = null
 
-        val refusal = studio.generate(songRequest, options, backbone, ModelManifest.VAE_F32)
+        val refusal = LodnarbMusicHost.withAdmission(jobId, maxChecks = 1) {
+            studio.generate(songRequest, options, backbone, ModelManifest.VAE_F32)
+        }
         if (refusal != null) {
             val code = MusicBridgeCore.mapRefusalErrorCode(refusal)
             promise.resolve(startErrorMap(jobId, code, MusicBridgeCore.redactSongText(refusal, style, lyrics, abc)))
@@ -439,7 +457,9 @@ class LodnarbMusicModule(reactContext: ReactApplicationContext) : ReactContextBa
         currentStartedAt = System.currentTimeMillis()
         currentFinishedAt = null
         val fix = SongFix(base.tokens, newEnding, (System.currentTimeMillis() / 1000 % 100_000).toInt())
-        val refusal = studio.generate(base.request, opt, model, ModelManifest.VAE_F32, fix = fix, versionOf = libraryId)
+        val refusal = LodnarbMusicHost.withAdmission(jobId, maxChecks = 1) {
+            studio.generate(base.request, opt, model, ModelManifest.VAE_F32, fix = fix, versionOf = libraryId)
+        }
         if (refusal != null) {
             val code = MusicBridgeCore.mapRefusalErrorCode(refusal)
             promise.resolve(startErrorMap(jobId, code, MusicBridgeCore.redactSongText(refusal, base.request.style, base.request.lyrics, base.request.abc)))
@@ -515,7 +535,9 @@ class LodnarbMusicModule(reactContext: ReactApplicationContext) : ReactContextBa
         currentSecrets = Triple(unfinished.job.request.style, unfinished.job.request.lyrics, unfinished.job.request.abc)
         currentStartedAt = System.currentTimeMillis()
         currentFinishedAt = null
-        val refusal = studio.resume(libraryId, HeatMode.fromWire(heat))
+        val refusal = LodnarbMusicHost.withAdmission(jobId, maxChecks = 1) {
+            studio.resume(libraryId, HeatMode.fromWire(heat))
+        }
         if (refusal != null) {
             val code = MusicBridgeCore.mapRefusalErrorCode(refusal)
             promise.resolve(startErrorMap(jobId, code, MusicBridgeCore.redactSongText(refusal, unfinished.job.request.style, unfinished.job.request.lyrics, unfinished.job.request.abc)))
@@ -609,12 +631,107 @@ class LodnarbMusicModule(reactContext: ReactApplicationContext) : ReactContextBa
             })
             return
         }
-        val err = studio.enqueue(songRequest, options, backbone)
+        val err = LodnarbMusicHost.withSuppressedAdmitEvent {
+            studio.enqueue(songRequest, options, backbone)
+        }
         if (err != null) {
             promise.resolve(Arguments.createMap().apply {
                 putBoolean("ok", false)
                 putNull("id")
                 putString("errorMessage", MusicBridgeCore.redactSongText(err, validated.style, validated.lyrics, validated.abc))
+            })
+            return
+        }
+        val newestId = studio.library.queued().lastOrNull()?.first
+        promise.resolve(Arguments.createMap().apply {
+            putBoolean("ok", true)
+            if (newestId != null) putString("id", newestId) else putNull("id")
+            putNull("errorMessage")
+        })
+    }
+
+    @ReactMethod
+    fun enqueueFix(
+        libraryId: String,
+        newEnding: Boolean,
+        heat: String,
+        npuSessions: String,
+        power: String,
+        device: String,
+        cpuThreads: Int,
+        promise: Promise,
+    ) {
+        val safeDir = MusicLibraryCleanup.resolveSafeSongDir(studio.outputs, libraryId)
+        if (safeDir == null) {
+            promise.resolve(Arguments.createMap().apply {
+                putBoolean("ok", false)
+                putNull("id")
+                putString("errorMessage", "Song not found.")
+            })
+            return
+        }
+        val song = studio.library.list().firstOrNull { it.id == libraryId }
+        val base = studio.library.base(libraryId)
+        if (base == null || base.tokens.isBlank()) {
+            promise.resolve(Arguments.createMap().apply {
+                putBoolean("ok", false)
+                putNull("id")
+                putString("errorMessage", "This song's music tokens were not kept or were deleted.")
+            })
+            return
+        }
+        val score = try { NativeAbc.parse(base.request.abc.orEmpty()) } catch (_: AbcException) { null }
+        if (score == null) {
+            promise.resolve(Arguments.createMap().apply {
+                putBoolean("ok", false)
+                putNull("id")
+                putString("errorMessage", "This song has no readable score to check against.")
+            })
+            return
+        }
+        val duration = maxOf(
+            base.durationSeconds ?: 0.0,
+            SongPreflight.lengthCapForScore(score.nominalSeconds).toDouble(),
+        )
+        val opt = try {
+            EngineOptions(
+                durationSeconds = duration,
+                steps = song?.info?.steps?.takeIf { it > 0 } ?: 32,
+                cpuThreads = cpuThreads,
+                device = ComputeDevice.fromWire(device),
+                powerMode = NpuPowerMode.fromWire(power),
+                npuSessions = NpuSessions.fromWire(npuSessions),
+                endWithScore = true,
+                heat = HeatMode.fromWire(heat),
+            )
+        } catch (_: IllegalArgumentException) {
+            promise.resolve(Arguments.createMap().apply {
+                putBoolean("ok", false)
+                putNull("id")
+                putString("errorMessage", "Invalid engine settings for fix.")
+            })
+            return
+        }
+        val plan = EndingPlan.of(base.request, opt)
+        if (newEnding && (plan == null || plan.outroStartFrame == 0)) {
+            promise.resolve(Arguments.createMap().apply {
+                putBoolean("ok", false)
+                putNull("id")
+                putString("errorMessage", "This song's score has no instrumental outro to play again.")
+            })
+            return
+        }
+        val model = ModelManifest.BACKBONES.firstOrNull { it.fileName == song?.info?.backbone }
+            ?: ModelManifest.BACKBONES.first()
+        val fix = SongFix(base.tokens, newEnding, (System.currentTimeMillis() / 1000 % 100_000).toInt())
+        val err = LodnarbMusicHost.withSuppressedAdmitEvent {
+            studio.enqueue(base.request, opt, model, fix = fix, versionOf = libraryId)
+        }
+        if (err != null) {
+            promise.resolve(Arguments.createMap().apply {
+                putBoolean("ok", false)
+                putNull("id")
+                putString("errorMessage", MusicBridgeCore.redactSongText(err, base.request.style, base.request.lyrics, base.request.abc))
             })
             return
         }
@@ -651,8 +768,68 @@ class LodnarbMusicModule(reactContext: ReactApplicationContext) : ReactContextBa
 
     @ReactMethod
     fun checkQueue(nowId: String?, promise: Promise) {
-        studio.checkQueue(nowId?.takeIf { it.isNotBlank() })
-        promise.resolve(null)
+        val cleanNow = nowId?.takeIf { it.isNotBlank() }
+        val queueBefore = studio.library.queued()
+        val candidate = cleanNow?.let { n -> queueBefore.firstOrNull { it.first == n } } ?: queueBefore.firstOrNull()
+        if (candidate == null) {
+            LodnarbMusicHost.closeAdmission()
+            promise.resolve(buildCheckQueueResult(started = false, jobId = null))
+            return
+        }
+        val candidateId = candidate.first
+        val candidateJob = candidate.second
+        val prevJobId = currentJobId
+        val prevDevice = currentRequestedDevice
+        val prevSecrets = currentSecrets
+        val prevStartedAt = currentStartedAt
+        val prevFinishedAt = currentFinishedAt
+        val prevTrackedJobId = trackedJobId
+        val prevTrackedLibraryId = trackedLibraryId
+        val prevTrackedBeforeDirs = trackedBeforeDirs
+        val prevTrackedJobSucceeded = trackedJobSucceeded
+
+        val beforeDirs = studio.outputs.listFiles()?.map { it.name }?.toSet()
+        currentJobId = candidateId
+        currentRequestedDevice = candidateJob.options.device.wire
+        currentSecrets = Triple(candidateJob.request.style, candidateJob.request.lyrics, candidateJob.request.abc)
+        currentStartedAt = System.currentTimeMillis()
+        currentFinishedAt = null
+        trackedJobId = candidateId
+        trackedLibraryId = null
+        trackedBeforeDirs = beforeDirs
+        trackedJobSucceeded = false
+
+        val started = try {
+            LodnarbMusicHost.withAdmission(candidateId, maxChecks = 2) {
+                studio.checkQueue(cleanNow)
+            }
+            studio.generationRunning && studio.library.queued().none { it.first == candidateId }
+        } catch (_: Throwable) {
+            false
+        }
+        if (!started) {
+            LodnarbMusicHost.closeAdmission()
+            currentJobId = prevJobId
+            currentRequestedDevice = prevDevice
+            currentSecrets = prevSecrets
+            currentStartedAt = prevStartedAt
+            currentFinishedAt = prevFinishedAt
+            trackedJobId = prevTrackedJobId
+            trackedLibraryId = prevTrackedLibraryId
+            trackedBeforeDirs = prevTrackedBeforeDirs
+            trackedJobSucceeded = prevTrackedJobSucceeded
+        }
+        promise.resolve(buildCheckQueueResult(started = started, jobId = if (started) candidateId else null))
+    }
+
+    private fun buildCheckQueueResult(started: Boolean, jobId: String?): WritableMap = Arguments.createMap().apply {
+        putBoolean("started", started)
+        if (jobId != null) putString("jobId", jobId) else putNull("jobId")
+        putBoolean("held", studio.queueHeld)
+        val note = studio.queueNote
+        if (note != null) putString("note", note) else putNull("note")
+        val wait = studio.queueHostWait
+        if (wait != null) putString("hostWait", wait) else putNull("hostWait")
     }
 
     @ReactMethod
@@ -667,8 +844,17 @@ class LodnarbMusicModule(reactContext: ReactApplicationContext) : ReactContextBa
                         putString("modelId", job.backbone)
                         putString("format", job.options.outputFormat)
                         putString("score", job.request.cot.wire)
+                        putDouble("seed", job.request.seed.toDouble())
+                        putInt("steps", job.options.steps)
+                        val g = job.request.cfgScale
+                        if (g != null) putDouble("guidance", g) else putNull("guidance")
+                        putInt("styleBytes", job.request.style.toByteArray(Charsets.UTF_8).size)
+                        putInt("lyricsBytes", job.request.lyrics.toByteArray(Charsets.UTF_8).size)
+                        putInt("abcBytes", job.request.abc?.toByteArray(Charsets.UTF_8)?.size ?: 0)
                         putBoolean("isFix", job.fix != null)
                         putBoolean("newEnding", job.fix?.newEnding == true)
+                        val ver = job.versionOf
+                        if (ver != null) putString("versionOf", ver) else putNull("versionOf")
                     })
                 }
                 val (status, battery) = studio.heatNow()
@@ -1410,6 +1596,7 @@ class LodnarbMusicModule(reactContext: ReactApplicationContext) : ReactContextBa
 
     override fun invalidate() {
         synchronized(this) {
+            LodnarbMusicHost.onAdmitAsked = null
             if (listenerCount > 0) {
                 studio.unlisten(studioListener)
                 listenerCount = 0
@@ -1422,7 +1609,7 @@ class LodnarbMusicModule(reactContext: ReactApplicationContext) : ReactContextBa
     private fun findMusicAsset(id: String): ModelAsset? =
         (ModelManifest.BACKBONES + ModelManifest.VAE_F32).firstOrNull { it.id == id }
 
-    private fun buildStateMap(jobId: String?): WritableMap {
+    private fun buildStateMap(jobId: String?, admitRequested: Boolean = false): WritableMap {
         val snap = studio.snapshot()
         val gen = snap.generation
         val res = gen?.result
@@ -1460,6 +1647,7 @@ class LodnarbMusicModule(reactContext: ReactApplicationContext) : ReactContextBa
 
         return Arguments.createMap().apply {
             putString("status", status)
+            putBoolean("admitRequested", admitRequested)
             putBoolean("paused", gen?.paused == true)
             putBoolean("pausable", gen?.pausable == true)
             if (jobId != null) putString("jobId", jobId) else putNull("jobId")

@@ -598,6 +598,11 @@ export function createMusicSongsComponent(
           >
             <Text style={[styles.title, { color: c.textPrimary }]}>{t("music.queue.title")}</Text>
             <Text style={[styles.meta, { color: c.textSecondary }]}>{queueStatus}</Text>
+            {queue.note ? (
+              <Text style={[styles.meta, { color: c.danger }]} testID="music-queue-note">
+                {queue.note}
+              </Text>
+            ) : null}
             <View style={styles.actions}>
               <ActionButton
                 label={queue.held ? t("music.queue.resume") : t("music.queue.hold")}

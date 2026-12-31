@@ -266,4 +266,65 @@ internal object MusicBridgeCore {
         req.semanticSampling?.let { validateSampling(it, "semanticSampling")?.let { err -> return err } }
         return null
     }
+
+    /**
+     * One-shot named admission gate for `Yue2Host.admit`.
+     *
+     * Closed by default so YuE2 cannot start a queued song behind LODNARB's back
+     * (for example while restoring the chat model or after a Create song finishes).
+     * Opening for a named job allows only the bounded synchronous `admit()` calls
+     * made by that launch (`1` for `start`/`resume`, `2` for `checkQueue` -> `generate`),
+     * and closes automatically once consumed or when `close()` runs in `finally`.
+     */
+    class OneShotAdmission(defaultReason: String = DEFAULT_ADMIT_REASON) {
+        companion object {
+            const val DEFAULT_ADMIT_REASON = "waiting for the chat model"
+        }
+
+        private val lock = Any()
+        private var admittedJobId: String? = null
+        private var remainingChecks: Int = 0
+        private var waitReason: String? = defaultReason
+
+        val currentJobId: String?
+            get() = synchronized(lock) { admittedJobId }
+
+        val currentReason: String?
+            get() = synchronized(lock) { if (remainingChecks > 0) null else waitReason }
+
+        val isOpen: Boolean
+            get() = synchronized(lock) { remainingChecks > 0 }
+
+        fun openFor(jobId: String, maxChecks: Int = 2) {
+            require(jobId.isNotBlank()) { "jobId must not be blank" }
+            require(maxChecks >= 1) { "maxChecks must be at least 1" }
+            synchronized(lock) {
+                admittedJobId = jobId
+                remainingChecks = maxChecks
+                waitReason = null
+            }
+        }
+
+        fun close(reason: String? = DEFAULT_ADMIT_REASON) {
+            synchronized(lock) {
+                admittedJobId = null
+                remainingChecks = 0
+                waitReason = reason?.takeIf { it.isNotBlank() } ?: DEFAULT_ADMIT_REASON
+            }
+        }
+
+        /** Returns null if admitted for the current named job, or the wait reason if closed. */
+        fun admit(): String? = synchronized(lock) {
+            if (remainingChecks > 0) {
+                remainingChecks -= 1
+                if (remainingChecks == 0) {
+                    admittedJobId = null
+                    waitReason = DEFAULT_ADMIT_REASON
+                }
+                null
+            } else {
+                waitReason ?: DEFAULT_ADMIT_REASON
+            }
+        }
+    }
 }

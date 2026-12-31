@@ -88,6 +88,8 @@ export interface MusicEngineState {
   heat?: string | null;
   /** Optional short status line from YuE2 statusLine(). */
   statusLine?: string | null;
+  /** True when native `Yue2Host.admit()` was asked while closed (drives queue coordinator). */
+  admitRequested?: boolean;
   paused?: boolean;
   pausable?: boolean;
   error: MusicEngineError | null;
@@ -266,8 +268,23 @@ export interface MusicQueuedItem {
   modelId: string;
   format: string;
   score: string;
+  seed?: number;
+  steps?: number;
+  guidance?: number | null;
+  styleBytes?: number;
+  lyricsBytes?: number;
+  abcBytes?: number;
   isFix: boolean;
   newEnding: boolean;
+  versionOf?: string | null;
+}
+
+export interface MusicCheckQueueResult {
+  started: boolean;
+  jobId: string | null;
+  held: boolean;
+  note: string | null;
+  hostWait: string | null;
 }
 
 export interface MusicQueueState {
@@ -357,9 +374,18 @@ export interface MusicEngine {
   resume?(libraryId: string, jobId: string, heat: string): Promise<MusicStartResult>;
   deleteUnfinished?(libraryId: string): Promise<boolean>;
   enqueue?(request: MusicJobRequest): Promise<MusicEnqueueResult>;
+  enqueueFix?(
+    libraryId: string,
+    newEnding: boolean,
+    heat: string,
+    npuSessions: string,
+    power: string,
+    device: string,
+    cpuThreads: number,
+  ): Promise<MusicEnqueueResult>;
   removeQueued?(libraryId: string): Promise<boolean>;
   holdQueue?(hold: boolean): Promise<void>;
-  checkQueue?(nowId?: string | null): Promise<void>;
+  checkQueue?(nowId?: string | null): Promise<MusicCheckQueueResult | void>;
   getQueueState?(): Promise<MusicQueueState>;
   readonly models: MusicModelsApi;
   subscribe?(listener: (state: MusicEngineState) => void): () => void;

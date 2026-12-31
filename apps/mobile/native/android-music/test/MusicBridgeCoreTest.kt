@@ -217,4 +217,34 @@ class MusicBridgeCoreTest {
         assertFalse(MusicBridgeCore.shouldKeepChatSuspendedAfterSong(hasMoreQueued = true, held = false, isCool = true, outcomeStatus = "cancelled"))
         assertFalse(MusicBridgeCore.shouldKeepChatSuspendedAfterSong(hasMoreQueued = true, held = false, isCool = true, outcomeStatus = "paused"))
     }
+
+    @Test fun `D2 one-shot admission closes automatically after bounded checks and on close`() {
+        val gate = MusicBridgeCore.OneShotAdmission()
+        assertFalse(gate.isOpen)
+        assertEquals(MusicBridgeCore.OneShotAdmission.DEFAULT_ADMIT_REASON, gate.admit())
+
+        // checkQueue() -> generate() calls admit() twice synchronously for one named job.
+        gate.openFor("q-1", maxChecks = 2)
+        assertTrue(gate.isOpen)
+        assertEquals("q-1", gate.currentJobId)
+        assertNull(gate.admit()) // checkQueue check
+        assertTrue(gate.isOpen)
+        assertNull(gate.admit()) // generate check
+        assertFalse(gate.isOpen) // automatically closed!
+        assertNull(gate.currentJobId)
+        assertEquals(MusicBridgeCore.OneShotAdmission.DEFAULT_ADMIT_REASON, gate.admit())
+
+        // Refusal or early exit closes immediately even with remaining checks.
+        gate.openFor("q-2", maxChecks = 2)
+        assertNull(gate.admit())
+        gate.close("waiting for the current chat answer to finish")
+        assertFalse(gate.isOpen)
+        assertEquals("waiting for the current chat answer to finish", gate.admit())
+
+        // start() / resume() only needs 1 check and stays closed during the whole song.
+        gate.openFor("song-1", maxChecks = 1)
+        assertNull(gate.admit())
+        assertFalse(gate.isOpen)
+        assertEquals(MusicBridgeCore.OneShotAdmission.DEFAULT_ADMIT_REASON, gate.admit())
+    }
 }

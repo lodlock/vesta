@@ -11,6 +11,7 @@ import {
   type NativeMusicModelsSnapshot,
 } from "../native/music";
 import type {
+  MusicCheckQueueResult,
   MusicEngine,
   MusicEngineState,
   MusicEnqueueResult,
@@ -328,6 +329,21 @@ export class NativeMusicEngine implements MusicEngine {
     return this.native.enqueue(request);
   }
 
+  async enqueueFix(
+    libraryId: string,
+    newEnding: boolean,
+    heat: string,
+    npuSessions: string,
+    power: string,
+    device: string,
+    cpuThreads: number,
+  ): Promise<MusicEnqueueResult> {
+    if (!this.native.enqueueFix) {
+      return { ok: false, id: null, errorMessage: NOT_IN_BUILD_ERROR.detail };
+    }
+    return this.native.enqueueFix(libraryId, newEnding, heat, npuSessions, power, device, cpuThreads);
+  }
+
   async removeQueued(libraryId: string): Promise<boolean> {
     return (await this.native.removeQueued?.(libraryId)) ?? false;
   }
@@ -336,8 +352,8 @@ export class NativeMusicEngine implements MusicEngine {
     await this.native.holdQueue?.(hold);
   }
 
-  async checkQueue(nowId?: string | null): Promise<void> {
-    await this.native.checkQueue?.(nowId ?? null);
+  async checkQueue(nowId?: string | null): Promise<MusicCheckQueueResult | void> {
+    return this.native.checkQueue?.(nowId ?? null);
   }
 
   async getQueueState(): Promise<MusicQueueState> {

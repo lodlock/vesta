@@ -10,7 +10,7 @@ import {
   type ChatSuspendToken,
 } from "./chat-suspender";
 import type { ModelHashProgress } from "../bigmoe/model-hash";
-import type { MusicEngine, MusicEngineError, MusicEngineState } from "./engine";
+import type { MusicEngine, MusicEngineError, MusicEngineState, MusicJobResult } from "./engine";
 import {
   noopMusicLogger,
   safeMusicJobSummary,
@@ -24,11 +24,106 @@ import type { MusicSongTextStore } from "./song-texts";
 import {
   buildMusicJobRequest,
   validateMusicInput,
+  type MusicBackboneId,
   type MusicDraft,
+  type MusicScoreMode,
   type MusicSettings,
   type MusicSongRecord,
+  type MusicSongTexts,
   type MusicValidationError,
 } from "./types";
+
+export interface PersistSongInput {
+  jobId: string;
+  result: MusicJobResult;
+  createdAt: number;
+  modelId: MusicBackboneId;
+  seed: number;
+  steps: number;
+  score: MusicScoreMode;
+  guidance: number | null;
+  styleBytes: number;
+  lyricsBytes: number;
+  abcBytes: number;
+  /** When `true` and `texts` is provided, save into `songTextStore`. When `false`, scrub disk. */
+  keepSongTexts: boolean;
+  texts?: MusicSongTexts | null;
+  /** Draft used only to redact any error messages logged/returned. */
+  redactDraft?: MusicDraft;
+}
+
+export interface PersistSongDeps {
+  songStore: MusicSongStore;
+  songTextStore?: MusicSongTextStore;
+  engine: Pick<MusicEngine, "scrubSongTexts">;
+  logger?: MusicLogger;
+}
+
+/**
+ * Shared song-record persistence for Create, Fix/Resume, and Queued songs (Brief 079 D2.4).
+ * Always names songs with the phone's local date/time (`defaultSongTitle(createdAt)`).
+ */
+export async function persistCompletedSongRecord(
+  deps: PersistSongDeps,
+  input: PersistSongInput,
+): Promise<{ song: MusicSongRecord; saveError: string | null }> {
+  const logger = deps.logger ?? noopMusicLogger;
+  const song: MusicSongRecord = {
+    id: input.jobId,
+    title: defaultSongTitle(input.createdAt),
+    filePath: input.result.filePath,
+    format: input.result.format,
+    durationSeconds: input.result.durationSeconds,
+    sizeBytes: input.result.sizeBytes,
+    createdAt: input.createdAt,
+    updatedAt: input.createdAt,
+    deviceUsed: input.result.deviceUsed,
+    modelId: input.modelId,
+    seed: input.seed,
+    steps: input.steps,
+    score: input.score,
+    guidance: input.guidance,
+    faultCount: input.result.faults.length,
+    styleBytes: input.styleBytes,
+    lyricsBytes: input.lyricsBytes,
+    abcBytes: input.abcBytes,
+  };
+  let saveError: string | null = null;
+  try {
+    await deps.songStore.save(song);
+  } catch (saveErr) {
+    saveError = sanitizeMusicMessage(
+      saveErr instanceof Error ? saveErr.message : String(saveErr),
+      input.redactDraft,
+    );
+    logger({
+      level: "error",
+      event: "music.song_save_failed",
+      fields: sanitizeMusicLogFields({ jobId: input.jobId, detail: saveError }, input.redactDraft),
+    });
+  }
+  if (!saveError && input.keepSongTexts && input.texts && deps.songTextStore) {
+    try {
+      await deps.songTextStore.save(input.jobId, input.texts);
+    } catch (textErr) {
+      logger({
+        level: "warn",
+        event: "music.song_texts_save_failed",
+        fields: sanitizeMusicLogFields(
+          {
+            jobId: input.jobId,
+            detail: textErr instanceof Error ? textErr.message : String(textErr),
+          },
+          input.redactDraft,
+        ),
+      });
+    }
+  } else if (!input.keepSongTexts) {
+    const libraryId = input.result.libraryId ?? extractSongLibraryId(song);
+    await deps.engine.scrubSongTexts?.(libraryId).catch(() => false);
+  }
+  return { song, saveError };
+}
 
 export type MusicRunOutcome =
   | {
@@ -486,60 +581,34 @@ export class MusicController {
 
       const createdAt = this.now();
       const content = summarizeMusicContent(request);
-      const song: MusicSongRecord = {
-        id: jobId,
-        title: defaultSongTitle(createdAt),
-        filePath: result.filePath,
-        format: result.format,
-        durationSeconds: result.durationSeconds,
-        sizeBytes: result.sizeBytes,
-        createdAt,
-        updatedAt: createdAt,
-        deviceUsed: result.deviceUsed,
-        modelId: settings.model,
-        seed: request.seed,
-        steps: settings.steps,
-        score: settings.score,
-        guidance: settings.guidance,
-        faultCount: result.faults.length,
-        styleBytes: content.styleBytes,
-        lyricsBytes: content.lyricsBytes,
-        abcBytes: content.abcBytes,
-      };
-      let saveError: string | null = null;
-      try {
-        await this.songStore.save(song);
-      } catch (saveErr) {
-        // Keep the finished audio file on disk and tell the user honestly.
-        saveError = sanitizeMusicMessage(saveErr instanceof Error ? saveErr.message : String(saveErr), draft);
-        this.logger({
-          level: "error",
-          event: "music.song_save_failed",
-          fields: sanitizeMusicLogFields({ jobId, detail: saveError }, draft),
-        });
-      }
-      if (!saveError && settings.keepSongTexts && this.songTextStore) {
-        try {
-          await this.songTextStore.save(jobId, {
+      const { song, saveError } = await persistCompletedSongRecord(
+        {
+          songStore: this.songStore,
+          songTextStore: this.songTextStore,
+          engine: this.engine,
+          logger: this.logger,
+        },
+        {
+          jobId,
+          result,
+          createdAt,
+          modelId: settings.model,
+          seed: request.seed,
+          steps: settings.steps,
+          score: settings.score,
+          guidance: settings.guidance,
+          styleBytes: content.styleBytes,
+          lyricsBytes: content.lyricsBytes,
+          abcBytes: content.abcBytes,
+          keepSongTexts: settings.keepSongTexts,
+          texts: {
             style: request.style,
             lyrics: request.lyrics,
             abc: request.abc ?? "",
-          });
-        } catch (textErr) {
-          this.logger({
-            level: "warn",
-            event: "music.song_texts_save_failed",
-            fields: sanitizeMusicLogFields(
-              { jobId, detail: textErr instanceof Error ? textErr.message : String(textErr) },
-              draft,
-            ),
-          });
-        }
-      } else if (!settings.keepSongTexts) {
-        // User opted out of keeping song texts: remove replay/job/info files and embedded tags on disk.
-        const libraryId = result.libraryId ?? extractSongLibraryId(song);
-        await this.engine.scrubSongTexts?.(libraryId).catch(() => false);
-      }
+          },
+          redactDraft: draft,
+        },
+      );
 
       this.logger({
         level: "info",
@@ -767,32 +836,29 @@ export class MusicController {
         return outcome;
       }
       const createdAt = this.now();
-      const song: MusicSongRecord = {
-        id: jobId,
-        title: defaultSongTitle(createdAt),
-        filePath: result.filePath,
-        format: result.format,
-        durationSeconds: result.durationSeconds,
-        sizeBytes: result.sizeBytes,
-        createdAt,
-        updatedAt: createdAt,
-        deviceUsed: result.deviceUsed,
-        modelId: settings.model,
-        seed: settings.seed ?? 0,
-        steps: settings.steps,
-        score: settings.score,
-        guidance: settings.guidance,
-        faultCount: result.faults.length,
-        styleBytes: 0,
-        lyricsBytes: 0,
-        abcBytes: 0,
-      };
-      let saveError: string | null = null;
-      try {
-        await this.songStore.save(song);
-      } catch (saveErr) {
-        saveError = sanitizeMusicMessage(saveErr instanceof Error ? saveErr.message : String(saveErr));
-      }
+      const { song, saveError } = await persistCompletedSongRecord(
+        {
+          songStore: this.songStore,
+          songTextStore: this.songTextStore,
+          engine: this.engine,
+          logger: this.logger,
+        },
+        {
+          jobId,
+          result,
+          createdAt,
+          modelId: settings.model,
+          seed: settings.seed ?? 0,
+          steps: settings.steps,
+          score: settings.score,
+          guidance: settings.guidance,
+          styleBytes: 0,
+          lyricsBytes: 0,
+          abcBytes: 0,
+          keepSongTexts: options?.keepTexts ?? settings.keepSongTexts,
+          texts: null,
+        },
+      );
       outcome = {
         kind: "completed",
         jobId,
