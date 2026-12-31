@@ -9,6 +9,11 @@ import com.facebook.react.bridge.ReactMethod
 import com.facebook.react.bridge.ReadableMap
 import com.facebook.react.bridge.WritableMap
 import com.facebook.react.modules.core.DeviceEventManagerModule
+import com.postcog.yue2.core.abc.AbcException
+import com.postcog.yue2.core.abc.AbcInputNormalizer
+import com.postcog.yue2.core.abc.MidiFile
+import com.postcog.yue2.core.abc.NativeAbc
+import com.postcog.yue2.core.abc.convert.ScoreComparison
 import com.postcog.yue2.core.engine.ComputeDevice
 import com.postcog.yue2.core.engine.EngineOptions
 import com.postcog.yue2.core.engine.EngineRequest
@@ -26,9 +31,12 @@ import com.postcog.yue2.core.preflight.ScoreDuration
 import com.postcog.yue2.core.preflight.SongPreflight
 import com.postcog.yue2.core.protocol.Cot
 import com.postcog.yue2.core.protocol.SongRequest
+import com.postcog.yue2.core.song.SongTags
+import com.postcog.yue2.runtime.library.SongDetails
 import com.postcog.yue2.runtime.models.ModelInstaller
 import com.postcog.yue2.runtime.studio.Yue2Studio
 import java.io.File
+import java.security.MessageDigest
 import java.util.concurrent.Executors
 
 /**
@@ -534,6 +542,319 @@ class LodnarbMusicModule(reactContext: ReactApplicationContext) : ReactContextBa
         }
         studio.delete(asset)
         promise.resolve(modelActionOk(asset.id))
+    }
+
+    @ReactMethod
+    fun getSongDetails(libraryId: String, promise: Promise) {
+        worker.execute {
+            try {
+                val safeDir = MusicLibraryCleanup.resolveSafeSongDir(studio.outputs, libraryId)
+                if (safeDir == null) {
+                    promise.resolve(Arguments.createMap().apply {
+                        putBoolean("ok", false)
+                        putString("text", "")
+                        putArray("items", Arguments.createArray())
+                        putBoolean("hasScore", false)
+                        putBoolean("hasLyrics", false)
+                        putBoolean("textsMissing", true)
+                        putString("errorMessage", "Song not found.")
+                    })
+                    return@execute
+                }
+                val song = studio.library.list().firstOrNull { it.id == libraryId }
+                if (song == null) {
+                    promise.resolve(Arguments.createMap().apply {
+                        putBoolean("ok", false)
+                        putString("text", "")
+                        putArray("items", Arguments.createArray())
+                        putBoolean("hasScore", false)
+                        putBoolean("hasLyrics", false)
+                        putBoolean("textsMissing", true)
+                        putString("errorMessage", "Song not found.")
+                    })
+                    return@execute
+                }
+                val base = studio.library.base(libraryId)
+                val details = SongDetails.of(song.id, song.info, base, song.audio.extension)
+                val items = Arguments.createArray()
+                for ((label, value) in details) {
+                    items.pushMap(Arguments.createMap().apply {
+                        putString("label", label)
+                        putString("value", value)
+                    })
+                }
+                val hasScore = song.score?.isFile == true || !base?.request?.abc.isNullOrBlank()
+                val hasLyrics = !base?.request?.lyrics.isNullOrBlank()
+                promise.resolve(Arguments.createMap().apply {
+                    putBoolean("ok", true)
+                    putString("text", SongDetails.text(details))
+                    putArray("items", items)
+                    putBoolean("hasScore", hasScore)
+                    putBoolean("hasLyrics", hasLyrics)
+                    putBoolean("textsMissing", base == null)
+                    putNull("errorMessage")
+                })
+            } catch (_: Throwable) {
+                promise.resolve(Arguments.createMap().apply {
+                    putBoolean("ok", false)
+                    putString("text", "")
+                    putArray("items", Arguments.createArray())
+                    putBoolean("hasScore", false)
+                    putBoolean("hasLyrics", false)
+                    putBoolean("textsMissing", true)
+                    putString("errorMessage", "Could not read song details.")
+                })
+            }
+        }
+    }
+
+    @ReactMethod
+    fun getSongScore(libraryId: String, promise: Promise) {
+        worker.execute {
+            try {
+                val safeDir = MusicLibraryCleanup.resolveSafeSongDir(studio.outputs, libraryId)
+                if (safeDir == null) {
+                    promise.resolve(Arguments.createMap().apply {
+                        putBoolean("ok", false)
+                        putNull("abc")
+                        putNull("inputAbc")
+                        putNull("scoreGenerated")
+                        putBoolean("textsMissing", true)
+                        putString("errorMessage", "Song not found.")
+                    })
+                    return@execute
+                }
+                val song = studio.library.list().firstOrNull { it.id == libraryId }
+                val base = studio.library.base(libraryId)
+                val scoreFileAbc = song?.score?.takeIf { it.isFile }?.let {
+                    runCatching { it.readText(Charsets.UTF_8) }.getOrNull()
+                }
+                val inputAbc = base?.request?.abc?.takeIf { it.isNotBlank() }
+                val abc = scoreFileAbc?.takeIf { it.isNotBlank() } ?: inputAbc
+                promise.resolve(Arguments.createMap().apply {
+                    putBoolean("ok", true)
+                    if (abc != null) putString("abc", abc) else putNull("abc")
+                    if (inputAbc != null) putString("inputAbc", inputAbc) else putNull("inputAbc")
+                    if (song?.info?.scoreGenerated != null) putBoolean("scoreGenerated", song.info!!.scoreGenerated!!) else putNull("scoreGenerated")
+                    putBoolean("textsMissing", abc == null && base == null)
+                    putNull("errorMessage")
+                })
+            } catch (_: Throwable) {
+                promise.resolve(Arguments.createMap().apply {
+                    putBoolean("ok", false)
+                    putNull("abc")
+                    putNull("inputAbc")
+                    putNull("scoreGenerated")
+                    putBoolean("textsMissing", true)
+                    putString("errorMessage", "Could not read song score.")
+                })
+            }
+        }
+    }
+
+    @ReactMethod
+    fun stripChords(abc: String, promise: Promise) {
+        try {
+            val norm = AbcInputNormalizer.normalize(abc)
+            val stripped = NativeAbc.stripChords(norm.normalized)
+            promise.resolve(Arguments.createMap().apply {
+                putBoolean("ok", true)
+                putString("abc", stripped)
+                putNull("errorMessage")
+            })
+        } catch (e: AbcException) {
+            promise.resolve(Arguments.createMap().apply {
+                putBoolean("ok", false)
+                putNull("abc")
+                putString("errorMessage", MusicBridgeCore.redactSongText(e.message, abc = abc))
+            })
+        }
+    }
+
+    @ReactMethod
+    fun renderMelodyMidi(abc: String, promise: Promise) {
+        worker.execute {
+            try {
+                val score = NativeAbc.parse(AbcInputNormalizer.normalize(abc).normalized)
+                if (score.voices.values.all { it.notes.isEmpty() && it.chords.isEmpty() }) {
+                    promise.resolve(Arguments.createMap().apply {
+                        putBoolean("ok", false)
+                        putNull("filePath")
+                        putString("errorMessage", "The score has no notes.")
+                    })
+                    return@execute
+                }
+                val hash = MessageDigest.getInstance("SHA-256")
+                    .digest(abc.toByteArray(Charsets.UTF_8))
+                    .take(8)
+                    .joinToString("") { "%02x".format(it) }
+                val cache = reactApplicationContext.cacheDir
+                val file = File(cache, "melody-$hash.mid")
+                cache.listFiles { f -> f.name.startsWith("melody-") && f != file }?.forEach { it.delete() }
+                if (!file.isFile) {
+                    file.writeBytes(MidiFile.of(score))
+                }
+                promise.resolve(Arguments.createMap().apply {
+                    putBoolean("ok", true)
+                    putString("filePath", file.absolutePath)
+                    putNull("errorMessage")
+                })
+            } catch (e: AbcException) {
+                promise.resolve(Arguments.createMap().apply {
+                    putBoolean("ok", false)
+                    putNull("filePath")
+                    putString("errorMessage", MusicBridgeCore.redactSongText(e.message, abc = abc))
+                })
+            } catch (_: Throwable) {
+                promise.resolve(Arguments.createMap().apply {
+                    putBoolean("ok", false)
+                    putNull("filePath")
+                    putString("errorMessage", "Could not build melody preview.")
+                })
+            }
+        }
+    }
+
+    @ReactMethod
+    fun compareScores(inputAbc: String, outputAbc: String, promise: Promise) {
+        try {
+            val report = ScoreComparison.compare(inputAbc, outputAbc)
+            promise.resolve(Arguments.createMap().apply {
+                putBoolean("ok", true)
+                putBoolean("match", report.match)
+                putString("summary", MusicBridgeCore.redactSongText(report.formatSummary(), abc = outputAbc))
+                putNull("errorMessage")
+            })
+        } catch (e: Throwable) {
+            promise.resolve(Arguments.createMap().apply {
+                putBoolean("ok", false)
+                putBoolean("match", false)
+                putString("summary", "")
+                putString("errorMessage", "Could not compare scores.")
+            })
+        }
+    }
+
+    @ReactMethod
+    fun getSongTags(libraryId: String, promise: Promise) {
+        worker.execute {
+            try {
+                val safeDir = MusicLibraryCleanup.resolveSafeSongDir(studio.outputs, libraryId)
+                if (safeDir == null) {
+                    promise.resolve(Arguments.createMap().apply {
+                        putBoolean("ok", false)
+                        putNull("tags")
+                        putString("errorMessage", "Song not found.")
+                    })
+                    return@execute
+                }
+                val song = studio.library.list().firstOrNull { it.id == libraryId }
+                if (song == null) {
+                    promise.resolve(Arguments.createMap().apply {
+                        putBoolean("ok", false)
+                        putNull("tags")
+                        putString("errorMessage", "Song not found.")
+                    })
+                    return@execute
+                }
+                val tags = song.info?.songTags() ?: SongTags(studio.library.title(song))
+                val customArr = Arguments.createArray()
+                for ((k, v) in tags.custom) {
+                    customArr.pushMap(Arguments.createMap().apply {
+                        putString("key", k)
+                        putString("value", v)
+                    })
+                }
+                promise.resolve(Arguments.createMap().apply {
+                    putBoolean("ok", true)
+                    putMap("tags", Arguments.createMap().apply {
+                        putString("title", tags.title)
+                        putString("artist", tags.artist)
+                        putString("album", tags.album)
+                        putString("albumArtist", tags.albumArtist)
+                        putString("track", tags.track)
+                        putString("disc", tags.disc)
+                        putString("year", tags.year)
+                        putString("genre", tags.genre)
+                        putString("composer", tags.composer)
+                        putString("comment", tags.comment)
+                        putArray("custom", customArr)
+                    })
+                    putNull("errorMessage")
+                })
+            } catch (_: Throwable) {
+                promise.resolve(Arguments.createMap().apply {
+                    putBoolean("ok", false)
+                    putNull("tags")
+                    putString("errorMessage", "Could not read song tags.")
+                })
+            }
+        }
+    }
+
+    @ReactMethod
+    fun retagSong(libraryId: String, tagsMap: ReadableMap, promise: Promise) {
+        worker.execute {
+            try {
+                val safeDir = MusicLibraryCleanup.resolveSafeSongDir(studio.outputs, libraryId)
+                if (safeDir == null) {
+                    promise.resolve(Arguments.createMap().apply {
+                        putBoolean("ok", false)
+                        putNull("title")
+                        putString("errorMessage", "Song not found.")
+                    })
+                    return@execute
+                }
+                val title = (tagsMap.getString("title") ?: "").trim()
+                val customPairs = mutableListOf<Pair<String, String>>()
+                if (tagsMap.hasKey("custom") && !tagsMap.isNull("custom")) {
+                    val arr = tagsMap.getArray("custom")
+                    if (arr != null) {
+                        for (i in 0 until arr.size()) {
+                            val row = arr.getMap(i) ?: continue
+                            val k = (row.getString("key") ?: "").trim()
+                            val v = row.getString("value") ?: ""
+                            if (k.isNotEmpty()) customPairs += k to v
+                        }
+                    }
+                }
+                val validationErr = MusicBridgeCore.validateTags(title, customPairs.map { it.first })
+                if (validationErr != null || customPairs.any { !SongTags.validKey(it.first) }) {
+                    promise.resolve(Arguments.createMap().apply {
+                        putBoolean("ok", false)
+                        putNull("title")
+                        putString("errorMessage", validationErr ?: "Invalid field name.")
+                    })
+                    return@execute
+                }
+                val tags = SongTags(
+                    title = title,
+                    artist = (tagsMap.getString("artist") ?: "").trim(),
+                    album = (tagsMap.getString("album") ?: "").trim(),
+                    albumArtist = (tagsMap.getString("albumArtist") ?: "").trim(),
+                    track = (tagsMap.getString("track") ?: "").trim(),
+                    disc = (tagsMap.getString("disc") ?: "").trim(),
+                    year = (tagsMap.getString("year") ?: "").trim(),
+                    genre = (tagsMap.getString("genre") ?: "").trim(),
+                    composer = (tagsMap.getString("composer") ?: "").trim(),
+                    comment = (tagsMap.getString("comment") ?: "").trim(),
+                    custom = customPairs.toMap(),
+                )
+                // LodnarbMusicHost.inputsInAudioFile is false, so retag writes ONLY the tags the user set.
+                studio.library.retag(libraryId, tags)
+                promise.resolve(Arguments.createMap().apply {
+                    putBoolean("ok", true)
+                    putString("title", tags.title)
+                    putNull("errorMessage")
+                })
+            } catch (_: Throwable) {
+                promise.resolve(Arguments.createMap().apply {
+                    putBoolean("ok", false)
+                    putNull("title")
+                    putString("errorMessage", "Could not save tags.")
+                })
+            }
+        }
     }
 
     @ReactMethod

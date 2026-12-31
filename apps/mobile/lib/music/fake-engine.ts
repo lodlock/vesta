@@ -20,6 +20,7 @@ import type {
   MusicEngineError,
   MusicEngineState,
   MusicJobResult,
+  MusicMelodyMidiResult,
   MusicMemoryEstimateResult,
   MusicModelActionResult,
   MusicModelDownloadOptions,
@@ -28,8 +29,13 @@ import type {
   MusicModelsSnapshot,
   MusicPreflightFinding,
   MusicPreflightResult,
+  MusicRetagResult,
+  MusicScoreCompareResult,
   MusicScoreDurationResult,
+  MusicSongTags,
+  MusicSongTagsResult,
   MusicStartResult,
+  MusicStripChordsResult,
 } from "./engine";
 import { sanitizeMusicMessage } from "./privacy";
 
@@ -90,6 +96,7 @@ export class FakeMusicEngine implements MusicEngine {
   private currentState: MusicEngineState = idleState();
   private activeRequest: MusicJobRequest | null = null;
   private results = new Map<string, MusicJobResult>();
+  private songTagsById = new Map<string, MusicSongTags>();
   private stateListeners = new Set<(state: MusicEngineState) => void>();
   private modelListeners = new Set<(snapshot: MusicModelsSnapshot) => void>();
   private modelStates = new Map<MusicModelId, MusicModelState>();
@@ -496,6 +503,73 @@ export class FakeMusicEngine implements MusicEngine {
     };
   }
 
+  async stripChords(abc: string): Promise<MusicStripChordsResult> {
+    const trimmed = abc.trim();
+    if (!trimmed) return { ok: false, abc: null, errorMessage: "No ABC score to strip." };
+    const stripped = trimmed.replace(/"[^"]*"/g, "");
+    return { ok: true, abc: stripped, errorMessage: null };
+  }
+
+  async renderMelodyMidi(abc: string): Promise<MusicMelodyMidiResult> {
+    const parsed = parseSimpleNativeAbc(abc.trim());
+    if (!parsed) {
+      return { ok: false, filePath: null, errorMessage: "Score is not valid native YuE2 ABC." };
+    }
+    return {
+      ok: true,
+      filePath: `fake://cache/melody-${simpleHash(abc.trim())}.mid`,
+      errorMessage: null,
+    };
+  }
+
+  async compareScores(inputAbc: string, outputAbc: string): Promise<MusicScoreCompareResult> {
+    const a = parseSimpleNativeAbc(inputAbc.trim());
+    const b = parseSimpleNativeAbc(outputAbc.trim());
+    if (!a || !b) {
+      return { ok: false, match: false, summary: "", errorMessage: "Could not compare scores." };
+    }
+    const diffs: string[] = [];
+    if (a.bpm !== b.bpm) diffs.push(`Tempo changed from ${a.bpm} BPM to ${b.bpm} BPM`);
+    if (a.measureCount !== b.measureCount) diffs.push(`Measures changed from ${a.measureCount} to ${b.measureCount}`);
+    const exact = inputAbc.trim() === outputAbc.trim();
+    if (!exact && diffs.length === 0) diffs.push("Score text differs.");
+    const summary = [
+      `Score comparison: ${exact ? "MATCH (exact symbolic equality)" : "DIFFERENCES FOUND"}`,
+      `Tempo: ${a.bpm} BPM -> ${b.bpm} BPM`,
+      `Measures: ${a.measureCount} -> ${b.measureCount}`,
+      ...(diffs.length > 0 ? ["Summary of changes:", ...diffs.map((d) => `  - ${d}`)] : []),
+    ].join("\n");
+    return { ok: true, match: exact, summary, errorMessage: null };
+  }
+
+  async getSongTags(libraryId: string): Promise<MusicSongTagsResult> {
+    const saved = this.songTagsById.get(libraryId);
+    if (!saved) {
+      return { ok: false, tags: null, errorMessage: null };
+    }
+    return {
+      ok: true,
+      tags: { ...saved, custom: saved.custom.map((c) => ({ ...c })) },
+      errorMessage: null,
+    };
+  }
+
+  async retagSong(libraryId: string, tags: MusicSongTags): Promise<MusicRetagResult> {
+    const err = validateCustomSongTags(tags);
+    if (err) {
+      return { ok: false, title: null, errorMessage: err };
+    }
+    const cleaned: MusicSongTags = {
+      ...tags,
+      title: tags.title.trim(),
+      custom: tags.custom
+        .map((c) => ({ key: c.key.trim(), value: c.value }))
+        .filter((c) => c.key.length > 0),
+    };
+    this.songTagsById.set(libraryId, cleaned);
+    return { ok: true, title: cleaned.title, errorMessage: null };
+  }
+
   private scheduleAutoRun(request: MusicJobRequest): void {
     const steps: MusicProgress[] = [
       makeProgress("load_lm"),
@@ -795,6 +869,38 @@ export function missingRequiredModels(
 
 export function isRequiredModelSetInstalled(models: MusicModelState[], selectedBackbone: MusicBackboneId): boolean {
   return missingRequiredModels(models, selectedBackbone).length === 0;
+}
+
+const RESERVED_TAG_KEYS = new Set([
+  "TITLE",
+  "ARTIST",
+  "ALBUM",
+  "ALBUMARTIST",
+  "TRACKNUMBER",
+  "DISCNUMBER",
+  "DATE",
+  "GENRE",
+  "COMPOSER",
+  "COMMENT",
+  "LYRICS",
+  "UNSYNCEDLYRICS",
+  "YEAR",
+  "YUE2_RECIPE",
+]);
+const CUSTOM_TAG_KEY_RE = /^[A-Za-z0-9 _.-]{1,40}$/;
+
+export function isValidCustomTagKey(key: string): boolean {
+  return CUSTOM_TAG_KEY_RE.test(key) && key.trim() === key && !RESERVED_TAG_KEYS.has(key.toUpperCase());
+}
+
+export function validateCustomSongTags(tags: MusicSongTags): string | null {
+  if (!tags.title.trim()) return "A song needs a title.";
+  const keys = tags.custom.map((c) => c.key.trim()).filter((k) => k.length > 0);
+  const bad = keys.find((k) => !isValidCustomTagKey(k));
+  if (bad) return "Invalid field name: use letters, digits, spaces, _ . or -, and not a standard field name.";
+  const seen = new Set(keys.map((k) => k.toLowerCase()));
+  if (seen.size < keys.length) return "Each field name can be used once.";
+  return null;
 }
 
 function simpleHash(text: string): string {

@@ -2,6 +2,7 @@
 // and share/save dialogs (SystemActionsModule) for generated music outputs.
 // Fakes remain exported for unit tests.
 
+import { Clipboard, Share } from "react-native";
 import * as DocumentPicker from "expo-document-picker";
 import {
   lodnarbMusicPlayerNative,
@@ -44,6 +45,8 @@ export interface MusicSharer {
   readonly isFake: boolean;
   share(song: MusicSongRecord): Promise<MusicShareResult>;
   save(song: MusicSongRecord): Promise<MusicSaveResult>;
+  copyText?(title: string, text: string): Promise<boolean>;
+  shareText?(title: string, text: string): Promise<MusicShareResult>;
 }
 
 export interface MusicPickedFile {
@@ -189,6 +192,24 @@ export class NativeMusicSharer implements MusicSharer {
       return { ok: false, reason: "failed" };
     }
   }
+
+  async copyText(_title: string, text: string): Promise<boolean> {
+    try {
+      Clipboard.setString(text);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  async shareText(title: string, text: string): Promise<MusicShareResult> {
+    try {
+      const res = await Share.share({ title, message: text });
+      return res.action === Share.sharedAction ? { ok: true } : { ok: false, reason: "cancelled" };
+    } catch {
+      return { ok: false, reason: "failed" };
+    }
+  }
 }
 
 /**
@@ -321,6 +342,8 @@ export class FakeMusicSharer implements MusicSharer {
   readonly isFake = true;
   readonly sharedSongIds: string[] = [];
   readonly savedSongIds: string[] = [];
+  readonly copiedTexts: Array<{ title: string; text: string }> = [];
+  readonly sharedTexts: Array<{ title: string; text: string }> = [];
   nextResult: MusicShareResult = { ok: false, reason: "unavailable" };
   nextSaveResult: MusicSaveResult = { ok: false, reason: "unavailable" };
 
@@ -332,6 +355,16 @@ export class FakeMusicSharer implements MusicSharer {
   async save(song: MusicSongRecord): Promise<MusicSaveResult> {
     this.savedSongIds.push(song.id);
     return this.nextSaveResult;
+  }
+
+  async copyText(title: string, text: string): Promise<boolean> {
+    this.copiedTexts.push({ title, text });
+    return true;
+  }
+
+  async shareText(title: string, text: string): Promise<MusicShareResult> {
+    this.sharedTexts.push({ title, text });
+    return { ok: true };
   }
 }
 

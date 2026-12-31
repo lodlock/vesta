@@ -429,7 +429,10 @@ describe("Brief 066: real-PTE music page tests", () => {
     await flush();
     expect(stopSpy).toHaveBeenCalledTimes(1);
 
-    // Share & Save exact song
+    // Share & Save exact song (via three-dot song menu, Part G)
+    await act(async () => {
+      tree!.root.findByProps({ testID: "music-song-menu-s2" }).props.onPress();
+    });
     await act(async () => {
       tree!.root.findByProps({ testID: "music-song-share-s2" }).props.onPress();
     });
@@ -437,12 +440,18 @@ describe("Brief 066: real-PTE music page tests", () => {
     expect(shareSpy).toHaveBeenCalledWith(expect.objectContaining({ id: "s2" }));
 
     await act(async () => {
+      tree!.root.findByProps({ testID: "music-song-menu-s2" }).props.onPress();
+    });
+    await act(async () => {
       tree!.root.findByProps({ testID: "music-song-save-s2" }).props.onPress();
     });
     await flush();
     expect(saveSpy).toHaveBeenCalledWith(expect.objectContaining({ id: "s2" }));
 
-    // Rename exact song via modal
+    // Rename exact song via menu + modal
+    await act(async () => {
+      tree!.root.findByProps({ testID: "music-song-menu-s1" }).props.onPress();
+    });
     await act(async () => {
       tree!.root.findByProps({ testID: "music-song-rename-s1" }).props.onPress();
     });
@@ -455,8 +464,11 @@ describe("Brief 066: real-PTE music page tests", () => {
     await flush();
     expect(useMusicAddonStore.getState().songs.find((s) => s.id === "s1")?.title).toBe("Renamed One");
 
-    // Delete exact song (with Alert confirmation)
+    // Delete exact song via menu (with Alert confirmation)
     const alertsBeforeSongDelete = alertSpy.mock.calls.length;
+    await act(async () => {
+      tree!.root.findByProps({ testID: "music-song-menu-s1" }).props.onPress();
+    });
     await act(async () => {
       tree!.root.findByProps({ testID: "music-song-delete-s1" }).props.onPress();
     });
@@ -467,7 +479,10 @@ describe("Brief 066: real-PTE music page tests", () => {
     // Restore texts for s2 after deleteTextsBtn intentionally cleared them above.
     await songTextStore.save("s2", { style: "Jazz", lyrics: "Late night brass", abc: "" });
 
-    // Open again switches back to Compose tab and loads texts
+    // Open again via menu switches back to Compose tab and loads texts (after confirm)
+    await act(async () => {
+      tree!.root.findByProps({ testID: "music-song-menu-s2" }).props.onPress();
+    });
     await act(async () => {
       tree!.root.findByProps({ testID: "music-song-open-again-s2" }).props.onPress();
     });
@@ -491,6 +506,9 @@ describe("Brief 066: real-PTE music page tests", () => {
 
     await act(async () => {
       tree!.root.findByProps({ testID: "music-tab-music.songs" }).props.onPress();
+    });
+    await act(async () => {
+      tree!.root.findByProps({ testID: "music-song-menu-dup1" }).props.onPress();
     });
     const deleteBtn = tree!.root.findByProps({ testID: "music-song-delete-dup1" });
     await act(async () => {
@@ -714,18 +732,27 @@ describe("Brief 066: real-PTE music page tests", () => {
     expect(useMusicAddonStore.getState().playback).toMatchObject({ songId, playing: false });
 
     await act(async () => {
+      tree!.root.findByProps({ testID: "music-song-menu-" + songId }).props.onPress();
+    });
+    await act(async () => {
       tree!.root.findByProps({ testID: "music-song-save-" + songId }).props.onPress();
     });
     await flush();
     expect(freshSharer.savedSongIds).toEqual([songId]);
 
     await act(async () => {
+      tree!.root.findByProps({ testID: "music-song-menu-" + songId }).props.onPress();
+    });
+    await act(async () => {
       tree!.root.findByProps({ testID: "music-song-share-" + songId }).props.onPress();
     });
     await flush();
     expect(freshSharer.sharedSongIds).toEqual([songId]);
 
-    // Open again switches back to Compose with texts restored
+    // Open again via menu switches back to Compose with texts restored
+    await act(async () => {
+      tree!.root.findByProps({ testID: "music-song-menu-" + songId }).props.onPress();
+    });
     await act(async () => {
       tree!.root.findByProps({ testID: "music-song-open-again-" + songId }).props.onPress();
     });
@@ -734,9 +761,12 @@ describe("Brief 066: real-PTE music page tests", () => {
     expect(useMusicAddonStore.getState().draft.style).toBe("Warm lo-fi synth");
     expect(useMusicAddonStore.getState().draft.lyrics).toBe("[Verse]\nNight drive home");
 
-    // Back to Songs and delete with Alert confirmation
+    // Back to Songs and delete via menu with Alert confirmation
     await act(async () => {
       tree!.root.findByProps({ testID: "music-tab-music.songs" }).props.onPress();
+    });
+    await act(async () => {
+      tree!.root.findByProps({ testID: "music-song-menu-" + songId }).props.onPress();
     });
     await act(async () => {
       tree!.root.findByProps({ testID: "music-song-delete-" + songId }).props.onPress();

@@ -14,6 +14,7 @@ import type {
   MusicEngine,
   MusicEngineState,
   MusicJobResult,
+  MusicMelodyMidiResult,
   MusicMemoryEstimateResult,
   MusicModelActionResult,
   MusicModelDownloadOptions,
@@ -21,8 +22,15 @@ import type {
   MusicModelsApi,
   MusicModelsSnapshot,
   MusicPreflightResult,
+  MusicRetagResult,
+  MusicScoreCompareResult,
   MusicScoreDurationResult,
+  MusicSongDetailsResult,
+  MusicSongScoreResult,
+  MusicSongTags,
+  MusicSongTagsResult,
   MusicStartResult,
+  MusicStripChordsResult,
 } from "./engine";
 import { MUSIC_MODELS, type MusicJobRequest, type MusicModelId } from "./types";
 
@@ -195,6 +203,70 @@ export class NativeMusicEngine implements MusicEngine {
       };
     }
     return this.native.preflightCheck(request);
+  }
+
+  async getSongDetails(libraryId: string): Promise<MusicSongDetailsResult> {
+    if (!this.native.getSongDetails) {
+      return {
+        ok: false,
+        text: "",
+        items: [],
+        hasScore: false,
+        hasLyrics: false,
+        textsMissing: true,
+        errorMessage: "Song details are not available in this build.",
+      };
+    }
+    return this.native.getSongDetails(libraryId);
+  }
+
+  async getSongScore(libraryId: string): Promise<MusicSongScoreResult> {
+    if (!this.native.getSongScore) {
+      return {
+        ok: false,
+        abc: null,
+        inputAbc: null,
+        scoreGenerated: null,
+        textsMissing: true,
+        errorMessage: "Song score is not available in this build.",
+      };
+    }
+    return this.native.getSongScore(libraryId);
+  }
+
+  async stripChords(abc: string): Promise<MusicStripChordsResult> {
+    if (!this.native.stripChords) {
+      return { ok: false, abc: null, errorMessage: "Chord removal is not available in this build." };
+    }
+    return this.native.stripChords(abc);
+  }
+
+  async renderMelodyMidi(abc: string): Promise<MusicMelodyMidiResult> {
+    if (!this.native.renderMelodyMidi) {
+      return { ok: false, filePath: null, errorMessage: "Melody playback is not available in this build." };
+    }
+    return this.native.renderMelodyMidi(abc);
+  }
+
+  async compareScores(inputAbc: string, outputAbc: string): Promise<MusicScoreCompareResult> {
+    if (!this.native.compareScores) {
+      return { ok: false, match: false, summary: "", errorMessage: "Score comparison is not available in this build." };
+    }
+    return this.native.compareScores(inputAbc, outputAbc);
+  }
+
+  async getSongTags(libraryId: string): Promise<MusicSongTagsResult> {
+    if (!this.native.getSongTags) {
+      return { ok: false, tags: null, errorMessage: "Song tags are not available in this build." };
+    }
+    return this.native.getSongTags(libraryId);
+  }
+
+  async retagSong(libraryId: string, tags: MusicSongTags): Promise<MusicRetagResult> {
+    if (!this.native.retagSong) {
+      return { ok: false, title: null, errorMessage: "Saving song tags is not available in this build." };
+    }
+    return this.native.retagSong(libraryId, tags);
   }
 
   subscribe(listener: (state: MusicEngineState) => void): () => void {

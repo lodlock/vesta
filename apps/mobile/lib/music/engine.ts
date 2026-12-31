@@ -157,6 +157,75 @@ export interface MusicPreflightResult {
   scoreSuggestedCapSeconds: number | null;
 }
 
+export interface MusicSongCustomTag {
+  key: string;
+  value: string;
+}
+
+export interface MusicSongTags {
+  title: string;
+  artist: string;
+  album: string;
+  albumArtist: string;
+  track: string;
+  disc: string;
+  year: string;
+  genre: string;
+  composer: string;
+  comment: string;
+  custom: MusicSongCustomTag[];
+}
+
+export interface MusicSongDetailsResult {
+  ok: boolean;
+  text: string;
+  items: Array<{ label: string; value: string }>;
+  hasScore: boolean;
+  hasLyrics: boolean;
+  textsMissing: boolean;
+  errorMessage: string | null;
+}
+
+export interface MusicSongScoreResult {
+  ok: boolean;
+  abc: string | null;
+  inputAbc: string | null;
+  scoreGenerated: boolean | null;
+  textsMissing: boolean;
+  errorMessage: string | null;
+}
+
+export interface MusicStripChordsResult {
+  ok: boolean;
+  abc: string | null;
+  errorMessage: string | null;
+}
+
+export interface MusicMelodyMidiResult {
+  ok: boolean;
+  filePath: string | null;
+  errorMessage: string | null;
+}
+
+export interface MusicScoreCompareResult {
+  ok: boolean;
+  match: boolean;
+  summary: string;
+  errorMessage: string | null;
+}
+
+export interface MusicSongTagsResult {
+  ok: boolean;
+  tags: MusicSongTags | null;
+  errorMessage: string | null;
+}
+
+export interface MusicRetagResult {
+  ok: boolean;
+  title: string | null;
+  errorMessage: string | null;
+}
+
 export interface MusicModelDownloadOptions {
   resume?: boolean;
 }
@@ -205,6 +274,13 @@ export interface MusicEngine {
   measureScoreDuration?(abc: string): Promise<MusicScoreDurationResult>;
   estimateMemory?(request: MusicJobRequest): Promise<MusicMemoryEstimateResult>;
   preflightCheck?(request: MusicJobRequest): Promise<MusicPreflightResult>;
+  getSongDetails?(libraryId: string): Promise<MusicSongDetailsResult>;
+  getSongScore?(libraryId: string): Promise<MusicSongScoreResult>;
+  stripChords?(abc: string): Promise<MusicStripChordsResult>;
+  renderMelodyMidi?(abc: string): Promise<MusicMelodyMidiResult>;
+  compareScores?(inputAbc: string, outputAbc: string): Promise<MusicScoreCompareResult>;
+  getSongTags?(libraryId: string): Promise<MusicSongTagsResult>;
+  retagSong?(libraryId: string, tags: MusicSongTags): Promise<MusicRetagResult>;
   readonly models: MusicModelsApi;
   subscribe?(listener: (state: MusicEngineState) => void): () => void;
   subscribeModels?(listener: (snapshot: MusicModelsSnapshot) => void): () => void;

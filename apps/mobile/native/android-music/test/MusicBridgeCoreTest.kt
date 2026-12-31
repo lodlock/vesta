@@ -173,4 +173,18 @@ class MusicBridgeCoreTest {
         assertEquals(0.4, MusicBridgeCore.resolveSemanticSampling("score_fidelity", null)!!.temperature, 1e-9)
         assertEquals(0.88, MusicBridgeCore.resolveSemanticSampling("score_fidelity", goodSampling.copy(temperature = 0.88))!!.temperature, 1e-9)
     }
+
+    @Test fun `validates Part B custom tag keys and song tag updates`() {
+        assertTrue(MusicBridgeCore.isValidCustomTagKey("Mood"))
+        assertTrue(MusicBridgeCore.isValidCustomTagKey("Band_Role-1.0"))
+        assertFalse(MusicBridgeCore.isValidCustomTagKey(""))
+        assertFalse(MusicBridgeCore.isValidCustomTagKey("TITLE"))
+        assertFalse(MusicBridgeCore.isValidCustomTagKey("artist"))
+        assertFalse(MusicBridgeCore.isValidCustomTagKey("YUE2_RECIPE"))
+        assertFalse(MusicBridgeCore.isValidCustomTagKey("bad/key"))
+        assertNull(MusicBridgeCore.validateTags("My Song", listOf("Mood", "Session")))
+        assertEquals("A song needs a title.", MusicBridgeCore.validateTags("   ", emptyList()))
+        assertTrue(MusicBridgeCore.validateTags("My Song", listOf("ARTIST"))!!.contains("field name"))
+        assertEquals("Each field name can be used once.", MusicBridgeCore.validateTags("My Song", listOf("Mood", "mood")))
+    }
 }

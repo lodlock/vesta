@@ -182,9 +182,12 @@ describe("Brief 070 Part B", () => {
     await flush();
     expect(downloadSpy).toHaveBeenCalledTimes(2);
 
-    // Songs tab: rejecting share handler
+    // Songs tab: rejecting share handler (via three-dot menu, Part G)
     await act(async () => {
       tree!.root.findByProps({ testID: "music-tab-music.songs" }).props.onPress();
+    });
+    await act(async () => {
+      tree!.root.findByProps({ testID: "music-song-menu-s1" }).props.onPress();
     });
     await act(async () => {
       tree!.root.findByProps({ testID: "music-song-share-s1" }).props.onPress();

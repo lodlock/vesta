@@ -4,7 +4,7 @@
 // - music:songs   (saved song list with play, rename, share, delete)
 // Colours come exclusively from the resolved PTE theme provided by LODNARB.
 
-import React from "react";
+import React, { useState } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import type { PteComponentProps } from "@postcog/components-react-native";
 import { formatBytes, formatDuration } from "../../lib/models/format";
@@ -15,6 +15,12 @@ import {
 } from "../../lib/music/store";
 import type { MusicSongRecord } from "../../lib/music/types";
 import { t } from "../../lib/strings";
+import {
+  ACTION_MENU_MIN_TARGET,
+  ActionMenuButton,
+  ActionMenuModal,
+  type ActionMenuItem,
+} from "./ActionMenuModal";
 
 export interface MusicHostActionRequest {
   actionId: string;
@@ -341,12 +347,146 @@ export function createMusicPlayerComponent(
   return MusicPlayerView;
 }
 
+function buildSongMenuItems(
+  song: MusicSongRecord,
+  dispatchHostAction: MusicHostActionDispatcher,
+  onRequestRename: (song: MusicSongRecord) => void,
+  callbacks?: {
+    onRequestDetails?: (song: MusicSongRecord) => void;
+    onRequestLyrics?: (song: MusicSongRecord) => void;
+    onRequestScore?: (song: MusicSongRecord) => void;
+    onRequestEditTags?: (song: MusicSongRecord) => void;
+    extraMenuItems?: (song: MusicSongRecord) => ActionMenuItem[];
+  },
+): ActionMenuItem[] {
+  const items: ActionMenuItem[] = [];
+  if (callbacks?.onRequestDetails) {
+    items.push({
+      id: "details",
+      label: t("music.songs.details"),
+      testID: `music-song-details-${song.id}`,
+      onPress: () => callbacks.onRequestDetails?.(song),
+    });
+  }
+  if (callbacks?.extraMenuItems) {
+    items.push(...callbacks.extraMenuItems(song));
+  }
+  items.push({
+    id: "openAgain",
+    label: t("music.songs.openAgain"),
+    testID: `music-song-open-again-${song.id}`,
+    onPress: () => {
+      void dispatchHostAction({
+        actionId: "music.song.openAgain",
+        staticParams: { songId: song.id },
+        guardKey: `music.song.${song.id}.openAgain`,
+        confirmationRequired: {
+          title: t("music.songs.openAgainTitle"),
+          titleKey: "music.songs.openAgainTitle",
+          message: t("music.songs.openAgainMessage"),
+          messageKey: "music.songs.openAgainMessage",
+          confirmLabel: t("music.songs.openAgainConfirm"),
+          cancelLabel: t("music.action.cancelLabel"),
+        },
+      });
+    },
+  });
+  if (callbacks?.onRequestEditTags) {
+    items.push({
+      id: "editTags",
+      label: t("music.songs.editTags"),
+      testID: `music-song-tags-${song.id}`,
+      onPress: () => callbacks.onRequestEditTags?.(song),
+    });
+  }
+  if (callbacks?.onRequestScore) {
+    items.push({
+      id: "score",
+      label: t("music.songs.score"),
+      testID: `music-song-score-${song.id}`,
+      onPress: () => callbacks.onRequestScore?.(song),
+    });
+  }
+  if (callbacks?.onRequestLyrics) {
+    items.push({
+      id: "lyrics",
+      label: t("music.songs.lyrics"),
+      testID: `music-song-lyrics-${song.id}`,
+      onPress: () => callbacks.onRequestLyrics?.(song),
+    });
+  }
+  items.push(
+    {
+      id: "rename",
+      label: t("music.action.rename"),
+      testID: `music-song-rename-${song.id}`,
+      onPress: () => onRequestRename(song),
+    },
+    {
+      id: "save",
+      label: t("music.action.saveSong"),
+      testID: `music-song-save-${song.id}`,
+      onPress: () => {
+        void dispatchHostAction({
+          actionId: "music.song.save",
+          staticParams: { songId: song.id },
+          guardKey: `music.song.${song.id}.save`,
+        });
+      },
+    },
+    {
+      id: "share",
+      label: t("music.action.share"),
+      testID: `music-song-share-${song.id}`,
+      onPress: () => {
+        void dispatchHostAction({
+          actionId: "music.song.share",
+          staticParams: { songId: song.id },
+          guardKey: `music.song.${song.id}.share`,
+        });
+      },
+    },
+    {
+      id: "delete",
+      label: t("music.action.deleteSong"),
+      destructive: true,
+      separatorBefore: true,
+      testID: `music-song-delete-${song.id}`,
+      onPress: () => {
+        void dispatchHostAction({
+          actionId: "music.song.delete",
+          staticParams: { songId: song.id },
+          guardKey: `music.song.${song.id}.delete`,
+          confirmationRequired: {
+            title: t("music.action.deleteSongTitle"),
+            titleKey: "music.action.deleteSongTitle",
+            message: t("music.action.deleteSongMessage"),
+            messageKey: "music.action.deleteSongMessage",
+            confirmLabel: t("music.action.deleteSong"),
+            cancelLabel: t("music.action.cancelLabel"),
+          },
+        });
+      },
+    },
+  );
+  return items;
+}
+
 export function createMusicSongsComponent(
   dispatchHostAction: MusicHostActionDispatcher,
   onRequestRename: (song: MusicSongRecord) => void,
+  callbacks?: {
+    onRequestDetails?: (song: MusicSongRecord) => void;
+    onRequestLyrics?: (song: MusicSongRecord) => void;
+    onRequestScore?: (song: MusicSongRecord) => void;
+    onRequestEditTags?: (song: MusicSongRecord) => void;
+    extraMenuItems?: (song: MusicSongRecord) => ActionMenuItem[];
+  },
 ): React.FC<PteComponentProps> {
   const MusicSongsView: React.FC<PteComponentProps> = ({ theme }) => {
     const songs = useMusicAddonStore((s) => s.songs);
+    const playback = useMusicAddonStore((s) => s.playback);
+    const [menuSongId, setMenuSongId] = useState<string | null>(null);
     const c = theme.colors;
 
     if (songs.length === 0) {
@@ -357,128 +497,87 @@ export function createMusicSongsComponent(
       );
     }
 
+    const menuSong = menuSongId ? songs.find((s) => s.id === menuSongId) ?? null : null;
+    const menuItems = menuSong
+      ? buildSongMenuItems(menuSong, dispatchHostAction, onRequestRename, callbacks)
+      : [];
+
     return (
       <View style={styles.list} testID="music-songs-list">
-        {songs.map((song) => (
-          <View
-            key={song.id}
-            style={[styles.card, { backgroundColor: c.surface, borderColor: c.border }]}
-            testID={`music-song-${song.id}`}
-          >
-            <Text style={[styles.title, { color: c.textPrimary }]}>{song.title}</Text>
-            <Text style={[styles.meta, { color: c.textSecondary }]}>{formatMusicSongMeta(song)}</Text>
-            {song.faultCount > 0 ? (
-              <Text style={[styles.meta, { color: c.warning }]}>
-                {t("music.songs.faults", { count: song.faultCount })}
-              </Text>
-            ) : null}
-            <View style={styles.actions}>
-              <ActionButton
-                label={t("music.action.play")}
-                bg={c.accent}
-                fg={c.textOnAccent}
-                disabledBg={c.disabledSurface}
-                disabledFg={c.disabledText}
-                disabledBorder={c.disabledBorder}
-                testID={`music-song-play-${song.id}`}
-                onPress={() => {
-                  void dispatchHostAction({
-                    actionId: "music.song.play",
-                    staticParams: { songId: song.id },
-                    guardKey: `music.song.${song.id}.play`,
-                  });
-                }}
-              />
-              <ActionButton
-                label={t("music.songs.openAgain")}
-                bg={c.surfaceMuted}
-                fg={c.textPrimary}
-                disabledBg={c.disabledSurface}
-                disabledFg={c.disabledText}
-                disabledBorder={c.disabledBorder}
-                borderColor={c.border}
-                testID={`music-song-open-again-${song.id}`}
-                onPress={() => {
-                  void dispatchHostAction({
-                    actionId: "music.song.openAgain",
-                    staticParams: { songId: song.id },
-                    guardKey: `music.song.${song.id}.openAgain`,
-                  });
-                }}
-              />
-              <ActionButton
-                label={t("music.action.rename")}
-                bg={c.surfaceMuted}
-                fg={c.textPrimary}
-                disabledBg={c.disabledSurface}
-                disabledFg={c.disabledText}
-                disabledBorder={c.disabledBorder}
-                borderColor={c.border}
-                testID={`music-song-rename-${song.id}`}
-                onPress={() => onRequestRename(song)}
-              />
-              <ActionButton
-                label={t("music.action.share")}
-                bg={c.surfaceMuted}
-                fg={c.textPrimary}
-                disabledBg={c.disabledSurface}
-                disabledFg={c.disabledText}
-                disabledBorder={c.disabledBorder}
-                borderColor={c.border}
-                testID={`music-song-share-${song.id}`}
-                onPress={() => {
-                  void dispatchHostAction({
-                    actionId: "music.song.share",
-                    staticParams: { songId: song.id },
-                    guardKey: `music.song.${song.id}.share`,
-                  });
-                }}
-              />
-              <ActionButton
-                label={t("music.action.saveSong")}
-                bg={c.surfaceMuted}
-                fg={c.textPrimary}
-                disabledBg={c.disabledSurface}
-                disabledFg={c.disabledText}
-                disabledBorder={c.disabledBorder}
-                borderColor={c.border}
-                testID={`music-song-save-${song.id}`}
-                onPress={() => {
-                  void dispatchHostAction({
-                    actionId: "music.song.save",
-                    staticParams: { songId: song.id },
-                    guardKey: `music.song.${song.id}.save`,
-                  });
-                }}
-              />
-              <ActionButton
-                label={t("music.action.deleteSong")}
-                bg={c.surface}
-                fg={c.danger}
-                disabledBg={c.disabledSurface}
-                disabledFg={c.disabledText}
-                disabledBorder={c.disabledBorder}
-                borderColor={c.danger}
-                testID={`music-song-delete-${song.id}`}
-                onPress={() => {
-                  void dispatchHostAction({
-                    actionId: "music.song.delete",
-                    staticParams: { songId: song.id },
-                    guardKey: `music.song.${song.id}.delete`,
-                    confirmationRequired: {
-                      title: t("music.action.deleteSongTitle"),
-                      titleKey: "music.action.deleteSongTitle",
-                      message: t("music.action.deleteSongMessage"),
-                      messageKey: "music.action.deleteSongMessage",
-                      confirmLabel: t("music.action.deleteSong"),
-                      cancelLabel: t("music.action.cancelLabel"),
-                    },
-                  });
-                }}
-              />
+        {songs.map((song) => {
+          const isPlayingThis = playback.songId === song.id && playback.playing;
+          return (
+            <View
+              key={song.id}
+              style={[styles.card, { backgroundColor: c.surface, borderColor: c.border }]}
+              testID={`music-song-${song.id}`}
+            >
+              <Text style={[styles.title, { color: c.textPrimary }]}>{song.title}</Text>
+              <Text style={[styles.meta, { color: c.textSecondary }]}>{formatMusicSongMeta(song)}</Text>
+              {song.faultCount > 0 ? (
+                <Text style={[styles.meta, { color: c.warning }]}>
+                  {t("music.songs.faults", { count: song.faultCount })}
+                </Text>
+              ) : null}
+              <View style={styles.songRowActions}>
+                <Pressable
+                  onPress={() => {
+                    void dispatchHostAction(
+                      isPlayingThis
+                        ? {
+                            actionId: "music.song.pause",
+                            guardKey: `music.song.${song.id}.pause`,
+                          }
+                        : {
+                            actionId: "music.song.play",
+                            staticParams: { songId: song.id },
+                            guardKey: `music.song.${song.id}.play`,
+                          },
+                    );
+                  }}
+                  accessibilityRole="button"
+                  testID={`music-song-play-${song.id}`}
+                  style={[
+                    styles.songPlayBtn,
+                    { backgroundColor: c.accent, borderColor: c.accent },
+                  ]}
+                >
+                  <Text style={[styles.btnText, { color: c.textOnAccent }]}>
+                    {isPlayingThis ? t("music.action.pause") : t("music.action.play")}
+                  </Text>
+                </Pressable>
+                <ActionMenuButton
+                  accessibilityLabel={t("music.songs.menuLabel", { title: song.title })}
+                  testID={`music-song-menu-${song.id}`}
+                  colors={{
+                    surfaceMuted: c.surfaceMuted,
+                    border: c.border,
+                    textPrimary: c.textPrimary,
+                  }}
+                  onPress={() => setMenuSongId(song.id)}
+                />
+              </View>
             </View>
-          </View>
-        ))}
+          );
+        })}
+        <ActionMenuModal
+          visible={menuSong !== null}
+          title={menuSong ? t("music.songs.menuTitle", { title: menuSong.title }) : ""}
+          items={menuItems}
+          onClose={() => setMenuSongId(null)}
+          closeLabel={t("music.songs.close")}
+          testID="music-song-action-menu"
+          colors={{
+            surface: c.surface,
+            surfaceMuted: c.surfaceMuted,
+            border: c.border,
+            textPrimary: c.textPrimary,
+            textSecondary: c.textSecondary,
+            disabledText: c.disabledText,
+            danger: c.danger,
+            overlay: "rgba(0,0,0,0.45)",
+          }}
+        />
       </View>
     );
   };
@@ -496,6 +595,16 @@ const styles = StyleSheet.create({
   title: { fontSize: 15, fontWeight: "600" },
   meta: { fontSize: 13 },
   actions: { flexDirection: "row", flexWrap: "wrap", gap: 8, marginTop: 4 },
+  songRowActions: { flexDirection: "row", alignItems: "center", gap: 8, marginTop: 4 },
+  songPlayBtn: {
+    minHeight: ACTION_MENU_MIN_TARGET,
+    minWidth: ACTION_MENU_MIN_TARGET,
+    borderWidth: 1,
+    borderRadius: 8,
+    paddingHorizontal: 14,
+    justifyContent: "center",
+    alignItems: "center",
+  },
   btn: {
     borderWidth: 1,
     borderRadius: 8,

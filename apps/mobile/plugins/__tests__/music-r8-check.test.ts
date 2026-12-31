@@ -24,6 +24,11 @@ const PART_A_CLASSES = [
   "com/postcog/yue2/core/preflight/ScoreDuration.class",
   "com/postcog/yue2/core/preflight/SongPreflight.class",
   "com/postcog/yue2/core/preflight/AbcInLyricsCheck.class",
+  "com/postcog/yue2/runtime/library/SongDetails.class",
+  "com/postcog/yue2/core/song/SongTags.class",
+  "com/postcog/yue2/core/abc/NativeAbc.class",
+  "com/postcog/yue2/core/abc/MidiFile.class",
+  "com/postcog/yue2/core/abc/convert/ScoreComparison.class",
 ];
 
 describe("Music R8 keep rules check (Brief 079 Part A)", () => {
@@ -60,6 +65,14 @@ describe("Music R8 keep rules check (Brief 079 Part A)", () => {
       "semanticSampling",
       "lmSeed",
       "restedSeconds",
+      "SongDetails",
+      "SongTags",
+      "NativeAbc",
+      "MidiFile",
+      "ScoreComparison",
+      "stripChords",
+      "retag",
+      "validKey",
     ]) {
       expect(kt).toContain(symbol);
     }

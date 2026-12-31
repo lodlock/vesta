@@ -6,6 +6,7 @@ import {
   Alert,
   Modal,
   Pressable,
+  ScrollView,
   StyleSheet,
   Text,
   TextInput,
@@ -38,10 +39,47 @@ import {
   MUSIC_UI_TEMPLATE,
   translateMusicKey,
 } from "../lib/music/template";
+import type { MusicSongTags } from "../lib/music/engine";
 import { LODNARB_PTE_THEME } from "../lib/music/theme";
 import type { MusicModelId, MusicSongRecord } from "../lib/music/types";
 import { t } from "../lib/strings";
 import { colors, radii, spacing, typography } from "../lib/theme";
+
+type SongTextModalState = {
+  kind: "details" | "lyrics" | "score" | "compare";
+  song: MusicSongRecord;
+  title: string;
+  body: string;
+  copyable: boolean;
+  inputAbc?: string | null;
+};
+
+const STANDARD_TAG_FIELDS: ReadonlyArray<{
+  key: Exclude<keyof MusicSongTags, "custom">;
+  labelId:
+    | "music.songs.tagTitle"
+    | "music.songs.tagArtist"
+    | "music.songs.tagAlbum"
+    | "music.songs.tagAlbumArtist"
+    | "music.songs.tagTrack"
+    | "music.songs.tagDisc"
+    | "music.songs.tagYear"
+    | "music.songs.tagGenre"
+    | "music.songs.tagComposer"
+    | "music.songs.tagComment";
+  multiline?: boolean;
+}> = [
+  { key: "title", labelId: "music.songs.tagTitle" },
+  { key: "artist", labelId: "music.songs.tagArtist" },
+  { key: "album", labelId: "music.songs.tagAlbum" },
+  { key: "albumArtist", labelId: "music.songs.tagAlbumArtist" },
+  { key: "track", labelId: "music.songs.tagTrack" },
+  { key: "disc", labelId: "music.songs.tagDisc" },
+  { key: "year", labelId: "music.songs.tagYear" },
+  { key: "genre", labelId: "music.songs.tagGenre" },
+  { key: "composer", labelId: "music.songs.tagComposer" },
+  { key: "comment", labelId: "music.songs.tagComment", multiline: true },
+];
 
 const ACTION_PREFIXES = [MUSIC_ACTION_PREFIX];
 
@@ -99,6 +137,10 @@ export default function MusicScreen() {
   const [activeScreenId, setActiveScreenId] = useState<string>(MUSIC_SCREEN_COMPOSE);
   const [renameTarget, setRenameTarget] = useState<MusicSongRecord | null>(null);
   const [renameText, setRenameText] = useState("");
+  const [textModal, setTextModal] = useState<SongTextModalState | null>(null);
+  const [tagsTarget, setTagsTarget] = useState<MusicSongRecord | null>(null);
+  const [tagsDraft, setTagsDraft] = useState<MusicSongTags | null>(null);
+  const [tagsError, setTagsError] = useState("");
 
   useEffect(() => {
     if (!loaded) {
@@ -109,6 +151,49 @@ export default function MusicScreen() {
   const onRequestRename = useCallback((song: MusicSongRecord) => {
     setRenameTarget(song);
     setRenameText(song.title);
+  }, []);
+
+  const onRequestDetails = useCallback(async (song: MusicSongRecord) => {
+    const res = await useMusicAddonStore.getState().loadSongDetails(song);
+    setTextModal({
+      kind: "details",
+      song,
+      title: t("music.songs.details"),
+      body: res.text || t("music.songs.textsMissing"),
+      copyable: res.text.length > 0,
+    });
+  }, []);
+
+  const onRequestLyrics = useCallback(async (song: MusicSongRecord) => {
+    const res = await useMusicAddonStore.getState().loadSongLyrics(song);
+    setTextModal({
+      kind: "lyrics",
+      song,
+      title: t("music.songs.lyrics"),
+      body: res.lyrics ?? res.notice,
+      copyable: Boolean(res.lyrics),
+    });
+  }, []);
+
+  const onRequestScore = useCallback(async (song: MusicSongRecord) => {
+    const res = await useMusicAddonStore.getState().loadSongScore(song);
+    setTextModal({
+      kind: "score",
+      song,
+      title: t("music.songs.score"),
+      body: res.abc ?? res.notice,
+      copyable: Boolean(res.abc),
+      inputAbc: res.inputAbc,
+    });
+  }, []);
+
+  const onRequestEditTags = useCallback(async (song: MusicSongRecord) => {
+    const res = await useMusicAddonStore.getState().loadSongTags(song);
+    if (res.ok && res.tags) {
+      setTagsTarget(song);
+      setTagsDraft(res.tags);
+      setTagsError("");
+    }
   }, []);
 
   const selectScreen = useCallback((id: string) => {
@@ -272,9 +357,17 @@ export default function MusicScreen() {
     const registry = createDefaultComponentRegistry();
     registry.register("music:models", createMusicModelsComponent(dispatchHostAction));
     registry.register("music:player", createMusicPlayerComponent(dispatchHostAction));
-    registry.register("music:songs", createMusicSongsComponent(dispatchHostAction, onRequestRename));
+    registry.register(
+      "music:songs",
+      createMusicSongsComponent(dispatchHostAction, onRequestRename, {
+        onRequestDetails,
+        onRequestLyrics,
+        onRequestScore,
+        onRequestEditTags,
+      }),
+    );
     return registry;
-  }, [dispatchHostAction, onRequestRename]);
+  }, [dispatchHostAction, onRequestRename, onRequestDetails, onRequestLyrics, onRequestScore, onRequestEditTags]);
 
   const onProblem = useCallback((problems: PteDiagnostic[], context?: HostedPageProblemContext) => {
     // Structural PTE diagnostics only: never state values, messages, style, lyrics, or ABC.
@@ -399,6 +492,18 @@ export default function MusicScreen() {
     }
   };
 
+  const handleTagsSave = async () => {
+    if (!tagsTarget || !tagsDraft) return;
+    const res = await useMusicAddonStore.getState().saveSongTags(tagsTarget, tagsDraft);
+    if (res.ok) {
+      setTagsTarget(null);
+      setTagsDraft(null);
+      setTagsError("");
+    } else {
+      setTagsError(res.errorMessage ?? t("music.error.engineFailed"));
+    }
+  };
+
   const tabs = useMemo(
     () => [
       { id: MUSIC_SCREEN_COMPOSE, label: t("music.tab.compose") },
@@ -505,6 +610,250 @@ export default function MusicScreen() {
           </View>
         </View>
       </Modal>
+
+      <Modal
+        visible={textModal !== null}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setTextModal(null)}
+      >
+        <View style={styles.modalBackdrop}>
+          <View style={[styles.modalCard, styles.tallModalCard]}>
+            <Text style={styles.modalTitle}>{textModal?.title ?? ""}</Text>
+            {textModal?.copyable ? (
+              <View style={styles.modalWrapActions}>
+                <Pressable
+                  style={styles.modalBtnSecondary}
+                  accessibilityRole="button"
+                  testID="music-viewer-copy"
+                  onPress={() => {
+                    void useMusicAddonStore.getState().copySongText(textModal.title, textModal.body);
+                  }}
+                >
+                  <Text style={styles.modalBtnSecondaryText}>{t("music.songs.copy")}</Text>
+                </Pressable>
+                <Pressable
+                  style={styles.modalBtnSecondary}
+                  accessibilityRole="button"
+                  testID="music-viewer-share"
+                  onPress={() => {
+                    void useMusicAddonStore.getState().shareSongText(textModal.title, textModal.body);
+                  }}
+                >
+                  <Text style={styles.modalBtnSecondaryText}>{t("music.action.share")}</Text>
+                </Pressable>
+                {textModal.kind === "score" ? (
+                  <>
+                    <Pressable
+                      style={styles.modalBtnSecondary}
+                      accessibilityRole="button"
+                      testID="music-viewer-copy-melody"
+                      onPress={() => {
+                        void useMusicAddonStore.getState().copyMelodyOnly(textModal.body);
+                      }}
+                    >
+                      <Text style={styles.modalBtnSecondaryText}>{t("music.songs.copyMelodyOnly")}</Text>
+                    </Pressable>
+                    <Pressable
+                      style={styles.modalBtnSecondary}
+                      accessibilityRole="button"
+                      testID="music-viewer-play-melody"
+                      onPress={() => {
+                        void useMusicAddonStore.getState().playScoreMelody(textModal.song, textModal.body);
+                      }}
+                    >
+                      <Text style={styles.modalBtnSecondaryText}>{t("music.songs.playMelody")}</Text>
+                    </Pressable>
+                    {textModal.inputAbc ? (
+                      <Pressable
+                        style={styles.modalBtnSecondary}
+                        accessibilityRole="button"
+                        testID="music-viewer-compare"
+                        onPress={() => {
+                          const inputAbc = textModal.inputAbc;
+                          if (!inputAbc) return;
+                          void useMusicAddonStore
+                            .getState()
+                            .compareScoreWithPasted(inputAbc, textModal.body)
+                            .then((cmp) => {
+                              setTextModal({
+                                kind: "compare",
+                                song: textModal.song,
+                                title: t("music.songs.compareTitle"),
+                                body: cmp.ok ? cmp.summary : (cmp.errorMessage ?? t("music.songs.compareUnavailable")),
+                                copyable: cmp.ok,
+                              });
+                            });
+                        }}
+                      >
+                        <Text style={styles.modalBtnSecondaryText}>{t("music.songs.compareWithPasted")}</Text>
+                      </Pressable>
+                    ) : null}
+                  </>
+                ) : null}
+              </View>
+            ) : null}
+            <ScrollView style={styles.modalScroll}>
+              <Text selectable style={styles.modalBodyText}>
+                {textModal?.body ?? ""}
+              </Text>
+            </ScrollView>
+            <View style={styles.modalWrapActions}>
+              {textModal?.copyable && textModal.kind === "lyrics" ? (
+                <Pressable
+                  style={styles.modalBtnPrimary}
+                  accessibilityRole="button"
+                  testID="music-viewer-use-lyrics"
+                  onPress={() => {
+                    useMusicAddonStore.getState().useSongLyricsInCreate(textModal.body);
+                    setTextModal(null);
+                    selectScreen(MUSIC_SCREEN_COMPOSE);
+                  }}
+                >
+                  <Text style={styles.modalBtnPrimaryText}>{t("music.songs.useInCreate")}</Text>
+                </Pressable>
+              ) : null}
+              {textModal?.copyable && textModal.kind === "score" ? (
+                <Pressable
+                  style={styles.modalBtnPrimary}
+                  accessibilityRole="button"
+                  testID="music-viewer-use-score"
+                  onPress={() => {
+                    useMusicAddonStore.getState().useSongScoreInCreate(textModal.body);
+                    setTextModal(null);
+                    selectScreen(MUSIC_SCREEN_COMPOSE);
+                  }}
+                >
+                  <Text style={styles.modalBtnPrimaryText}>{t("music.songs.useInCreate")}</Text>
+                </Pressable>
+              ) : null}
+              <Pressable
+                style={styles.modalBtnSecondary}
+                accessibilityRole="button"
+                testID="music-viewer-close"
+                onPress={() => setTextModal(null)}
+              >
+                <Text style={styles.modalBtnSecondaryText}>{t("music.songs.close")}</Text>
+              </Pressable>
+            </View>
+          </View>
+        </View>
+      </Modal>
+
+      <Modal
+        visible={tagsTarget !== null && tagsDraft !== null}
+        transparent
+        animationType="fade"
+        onRequestClose={() => {
+          setTagsTarget(null);
+          setTagsDraft(null);
+        }}
+      >
+        <View style={styles.modalBackdrop}>
+          <View style={[styles.modalCard, styles.tallModalCard]}>
+            <Text style={styles.modalTitle}>{t("music.songs.tagsTitle")}</Text>
+            <Text style={styles.modalNoteText}>{t("music.songs.tagsNote")}</Text>
+            {tagsError ? <Text style={styles.modalErrorText}>{tagsError}</Text> : null}
+            <ScrollView style={styles.modalScroll}>
+              {tagsDraft ? (
+                <View style={styles.tagsForm}>
+                  {STANDARD_TAG_FIELDS.map((field) => (
+                    <View key={field.key} style={styles.tagField}>
+                      <Text style={styles.tagLabel}>{t(field.labelId)}</Text>
+                      <TextInput
+                        value={tagsDraft[field.key]}
+                        onChangeText={(value) => {
+                          setTagsDraft((prev) => (prev ? { ...prev, [field.key]: value } : prev));
+                        }}
+                        multiline={field.multiline}
+                        style={styles.modalInput}
+                        testID={`music-tag-${field.key}`}
+                      />
+                    </View>
+                  ))}
+                  <Text style={styles.modalNoteText}>{t("music.songs.tagsCustomHint")}</Text>
+                  {tagsDraft.custom.map((row, idx) => (
+                    <View key={idx} style={styles.customTagRow}>
+                      <TextInput
+                        value={row.key}
+                        placeholder={t("music.songs.tagsFieldName")}
+                        placeholderTextColor={colors.textPlaceholder}
+                        onChangeText={(value) => {
+                          setTagsDraft((prev) => {
+                            if (!prev) return prev;
+                            const next = prev.custom.map((c, i) => (i === idx ? { ...c, key: value } : c));
+                            return { ...prev, custom: next };
+                          });
+                        }}
+                        style={[styles.modalInput, styles.customTagInput]}
+                      />
+                      <TextInput
+                        value={row.value}
+                        placeholder={t("music.songs.tagsFieldValue")}
+                        placeholderTextColor={colors.textPlaceholder}
+                        onChangeText={(value) => {
+                          setTagsDraft((prev) => {
+                            if (!prev) return prev;
+                            const next = prev.custom.map((c, i) => (i === idx ? { ...c, value } : c));
+                            return { ...prev, custom: next };
+                          });
+                        }}
+                        style={[styles.modalInput, styles.customTagValue]}
+                      />
+                      <Pressable
+                        style={styles.modalBtnSecondary}
+                        accessibilityRole="button"
+                        onPress={() => {
+                          setTagsDraft((prev) =>
+                            prev ? { ...prev, custom: prev.custom.filter((_, i) => i !== idx) } : prev,
+                          );
+                        }}
+                      >
+                        <Text style={styles.modalBtnSecondaryText}>{t("music.songs.tagsRemoveField")}</Text>
+                      </Pressable>
+                    </View>
+                  ))}
+                  <Pressable
+                    style={styles.modalBtnSecondary}
+                    accessibilityRole="button"
+                    testID="music-tags-add-field"
+                    onPress={() => {
+                      setTagsDraft((prev) =>
+                        prev ? { ...prev, custom: [...prev.custom, { key: "", value: "" }] } : prev,
+                      );
+                    }}
+                  >
+                    <Text style={styles.modalBtnSecondaryText}>{t("music.songs.tagsAddField")}</Text>
+                  </Pressable>
+                </View>
+              ) : null}
+            </ScrollView>
+            <View style={styles.modalActions}>
+              <Pressable
+                style={styles.modalBtnSecondary}
+                accessibilityRole="button"
+                testID="music-tags-cancel"
+                onPress={() => {
+                  setTagsTarget(null);
+                  setTagsDraft(null);
+                }}
+              >
+                <Text style={styles.modalBtnSecondaryText}>{t("music.action.cancelLabel")}</Text>
+              </Pressable>
+              <Pressable
+                style={styles.modalBtnPrimary}
+                accessibilityRole="button"
+                testID="music-tags-save"
+                onPress={() => {
+                  void handleTagsSave();
+                }}
+              >
+                <Text style={styles.modalBtnPrimaryText}>{t("music.action.save")}</Text>
+              </Pressable>
+            </View>
+          </View>
+        </View>
+      </Modal>
     </View>
   );
 }
@@ -594,4 +943,16 @@ const styles = StyleSheet.create({
     paddingVertical: spacing.sm,
   },
   modalBtnPrimaryText: { ...typography.button, color: colors.onAccent },
+  tallModalCard: { maxHeight: "88%" },
+  modalScroll: { maxHeight: 380 },
+  modalWrapActions: { flexDirection: "row", flexWrap: "wrap", gap: spacing.xs },
+  modalBodyText: { ...typography.body, color: colors.textPrimary },
+  modalNoteText: { ...typography.caption, color: colors.textSecondary },
+  modalErrorText: { ...typography.caption, color: colors.error },
+  tagsForm: { gap: spacing.sm },
+  tagField: { gap: 4 },
+  tagLabel: { ...typography.caption, fontWeight: "600", color: colors.textSecondary },
+  customTagRow: { flexDirection: "row", flexWrap: "wrap", gap: spacing.xs, alignItems: "center" },
+  customTagInput: { minWidth: 100, flex: 1 },
+  customTagValue: { minWidth: 120, flex: 2 },
 });

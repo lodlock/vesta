@@ -6,12 +6,20 @@ import type {
   MusicEngineError,
   MusicEngineState,
   MusicJobResult,
+  MusicMelodyMidiResult,
   MusicMemoryEstimateResult,
   MusicModelActionResult,
   MusicModelTransferStatus,
   MusicPreflightResult,
+  MusicRetagResult,
+  MusicScoreCompareResult,
   MusicScoreDurationResult,
+  MusicSongDetailsResult,
+  MusicSongScoreResult,
+  MusicSongTags,
+  MusicSongTagsResult,
   MusicStartResult,
+  MusicStripChordsResult,
 } from "../music/engine";
 import type { MusicJobRequest, MusicModelId } from "../music/types";
 
@@ -63,6 +71,13 @@ export interface LodnarbMusicNative {
   measureScoreDuration?(abc: string): Promise<MusicScoreDurationResult>;
   estimateMemory?(request: MusicJobRequest): Promise<MusicMemoryEstimateResult>;
   preflightCheck?(request: MusicJobRequest): Promise<MusicPreflightResult>;
+  getSongDetails?(libraryId: string): Promise<MusicSongDetailsResult>;
+  getSongScore?(libraryId: string): Promise<MusicSongScoreResult>;
+  stripChords?(abc: string): Promise<MusicStripChordsResult>;
+  renderMelodyMidi?(abc: string): Promise<MusicMelodyMidiResult>;
+  compareScores?(inputAbc: string, outputAbc: string): Promise<MusicScoreCompareResult>;
+  getSongTags?(libraryId: string): Promise<MusicSongTagsResult>;
+  retagSong?(libraryId: string, tags: MusicSongTags): Promise<MusicRetagResult>;
   addListener?(eventName: string): void;
   removeListeners?(count: number): void;
 }

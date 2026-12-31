@@ -19,6 +19,28 @@ internal object MusicBridgeCore {
     val ALLOWED_FAULTS = setOf("ask", "auto")
     val ALLOWED_ADHERENCE = setOf("creative", "guided", "score_fidelity")
 
+    private val STANDARD_TAG_KEYS = setOf(
+        "TITLE", "ARTIST", "ALBUM", "ALBUMARTIST", "TRACKNUMBER",
+        "DISCNUMBER", "DATE", "GENRE", "COMPOSER", "COMMENT",
+    )
+    private val RESERVED_TAG_KEYS = STANDARD_TAG_KEYS + setOf("LYRICS", "UNSYNCEDLYRICS", "YEAR", "YUE2_RECIPE")
+    private val CUSTOM_TAG_KEY_RE = Regex("[A-Za-z0-9 _.-]{1,40}")
+
+    /** Mirrors YuE2's `SongTags.validKey`. */
+    fun isValidCustomTagKey(key: String): Boolean =
+        CUSTOM_TAG_KEY_RE.matches(key) && key.trim() == key && key.uppercase() !in RESERVED_TAG_KEYS
+
+    /** Validates title and custom field names before calling `SongLibrary.retag`. */
+    fun validateTags(title: String, customKeys: List<String>): String? {
+        if (title.isBlank()) return "A song needs a title."
+        val bad = customKeys.firstOrNull { !isValidCustomTagKey(it) }
+        if (bad != null) return "Invalid field name: use letters, digits, spaces, _ . or -, and not a standard field name."
+        if (customKeys.map { it.lowercase() }.toSet().size < customKeys.size) {
+            return "Each field name can be used once."
+        }
+        return null
+    }
+
     data class SamplingOverride(
         val temperature: Double,
         val topP: Double,

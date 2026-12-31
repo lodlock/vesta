@@ -29,11 +29,23 @@ import type {
   MusicEngine,
   MusicEngineError,
   MusicEngineState,
+  MusicMelodyMidiResult,
   MusicMemoryEstimateResult,
   MusicModelsSnapshot,
   MusicPreflightResult,
+  MusicRetagResult,
+  MusicScoreCompareResult,
+  MusicSongDetailsResult,
+  MusicSongTags,
+  MusicSongTagsResult,
+  MusicStripChordsResult,
 } from "./engine";
-import { FakeMusicEngine, isRequiredModelSetInstalled, missingRequiredModels } from "./fake-engine";
+import {
+  FakeMusicEngine,
+  isRequiredModelSetInstalled,
+  missingRequiredModels,
+  validateCustomSongTags,
+} from "./fake-engine";
 import { createDefaultMusicEngine } from "./native-engine";
 import {
   allowMusicRecoveryRetry,
@@ -593,6 +605,18 @@ export interface MusicStoreState {
   stopPlayback: () => Promise<void>;
   renameSong: (id: string, title: string) => Promise<boolean>;
   openSongAgain: (song: MusicSongRecord) => Promise<boolean>;
+  loadSongDetails: (song: MusicSongRecord) => Promise<MusicSongDetailsResult>;
+  loadSongLyrics: (song: MusicSongRecord) => Promise<{ ok: boolean; lyrics: string | null; textsMissing: boolean; notice: string }>;
+  loadSongScore: (song: MusicSongRecord) => Promise<{ ok: boolean; abc: string | null; inputAbc: string | null; textsMissing: boolean; notice: string }>;
+  copySongText: (title: string, text: string) => Promise<boolean>;
+  shareSongText: (title: string, text: string) => Promise<void>;
+  copyMelodyOnly: (abc: string) => Promise<MusicStripChordsResult>;
+  playScoreMelody: (song: MusicSongRecord, abc: string) => Promise<MusicMelodyMidiResult>;
+  compareScoreWithPasted: (inputAbc: string, outputAbc: string) => Promise<MusicScoreCompareResult>;
+  useSongLyricsInCreate: (lyrics: string) => void;
+  useSongScoreInCreate: (abc: string) => void;
+  loadSongTags: (song: MusicSongRecord) => Promise<MusicSongTagsResult>;
+  saveSongTags: (song: MusicSongRecord, tags: MusicSongTags) => Promise<MusicRetagResult>;
   shareSong: (song: MusicSongRecord) => Promise<void>;
   saveSong: (song: MusicSongRecord) => Promise<void>;
   deleteSong: (id: string) => Promise<void>;
@@ -1476,6 +1500,251 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
     });
     await persistConfig(nextConfig).catch(() => {});
     return texts !== null;
+  },
+
+  loadSongDetails: async (song) => {
+    const libraryId = extractSongLibraryId(song);
+    const texts = await deps.songTextStore.get(song.id).catch(() => null);
+    if (deps.engine.getSongDetails && !deps.engine.isFake) {
+      const nativeDetails = await deps.engine.getSongDetails(libraryId);
+      if (nativeDetails.ok) {
+        if (nativeDetails.textsMissing && !texts) {
+          const note = t("music.songs.textsMissing");
+          return {
+            ...nativeDetails,
+            text: nativeDetails.text ? `${nativeDetails.text}\n\n${note}` : note,
+          };
+        }
+        return nativeDetails;
+      }
+    }
+    const items: Array<{ label: string; value: string }> = [
+      { label: "Title", value: song.title },
+      { label: "Format", value: song.format },
+      { label: "Length", value: formatDuration(song.durationSeconds) },
+      { label: "Model", value: song.modelId },
+      { label: "Ran on", value: formatMusicDevice(song.deviceUsed) },
+      { label: "Flow steps", value: String(song.steps) },
+      { label: "Seed", value: String(song.seed) },
+      { label: "Mode", value: song.score },
+    ];
+    if (song.guidance !== null) items.push({ label: "Guidance", value: String(song.guidance) });
+    if (song.faultCount > 0) items.push({ label: "Problems found", value: String(song.faultCount) });
+    if (texts) {
+      if (texts.style.trim()) items.push({ label: "Style (prompt)", value: texts.style.trim() });
+      if (texts.lyrics.trim()) items.push({ label: "Lyrics", value: texts.lyrics.trim() });
+      if (texts.abc.trim()) items.push({ label: "Score (ABC)", value: texts.abc.trim() });
+    }
+    const text = items
+      .map((item) => (item.value.includes("\n") || item.value.length > 60 ? `\n${item.label}:\n${item.value}\n` : `${item.label}: ${item.value}`))
+      .join("\n")
+      .trim();
+    const textsMissing = texts === null;
+    return {
+      ok: true,
+      text: textsMissing ? `${text}\n\n${t("music.songs.textsMissing")}` : text,
+      items,
+      hasScore: Boolean(texts?.abc.trim()),
+      hasLyrics: Boolean(texts?.lyrics.trim()),
+      textsMissing,
+      errorMessage: null,
+    };
+  },
+
+  loadSongLyrics: async (song) => {
+    const texts = await deps.songTextStore.get(song.id).catch(() => null);
+    if (!texts) {
+      return { ok: true, lyrics: null, textsMissing: true, notice: t("music.songs.textsMissing") };
+    }
+    if (!texts.lyrics.trim()) {
+      return { ok: true, lyrics: null, textsMissing: false, notice: t("music.songs.noLyrics") };
+    }
+    return { ok: true, lyrics: texts.lyrics, textsMissing: false, notice: "" };
+  },
+
+  loadSongScore: async (song) => {
+    const libraryId = extractSongLibraryId(song);
+    const texts = await deps.songTextStore.get(song.id).catch(() => null);
+    const inputAbc = texts?.abc.trim() ? texts.abc : null;
+    if (deps.engine.getSongScore && !deps.engine.isFake) {
+      const res = await deps.engine.getSongScore(libraryId);
+      if (res.ok && res.abc) {
+        return {
+          ok: true,
+          abc: res.abc,
+          inputAbc: res.inputAbc ?? inputAbc,
+          textsMissing: false,
+          notice: "",
+        };
+      }
+      if (res.ok && !res.abc && !inputAbc) {
+        return {
+          ok: true,
+          abc: null,
+          inputAbc: null,
+          textsMissing: res.textsMissing,
+          notice: res.textsMissing ? t("music.songs.textsMissing") : t("music.songs.noScore"),
+        };
+      }
+    }
+    if (!texts) {
+      return { ok: true, abc: null, inputAbc: null, textsMissing: true, notice: t("music.songs.textsMissing") };
+    }
+    if (!inputAbc) {
+      return { ok: true, abc: null, inputAbc: null, textsMissing: false, notice: t("music.songs.noScore") };
+    }
+    return { ok: true, abc: inputAbc, inputAbc, textsMissing: false, notice: "" };
+  },
+
+  copySongText: async (title, text) => {
+    const ok = (await deps.sharer.copyText?.(title, text)) ?? false;
+    set({
+      songsStatusText: ok ? t("music.songs.copied", { title }) : t("music.songs.copyFailed"),
+    });
+    return ok;
+  },
+
+  shareSongText: async (title, text) => {
+    const res = await deps.sharer.shareText?.(title, text);
+    if (res && !res.ok && res.reason === "failed") {
+      set({ songsStatusText: t("music.songs.shareFailed") });
+    }
+  },
+
+  copyMelodyOnly: async (abc) => {
+    if (!deps.engine.stripChords) {
+      set({ songsStatusText: t("music.songs.melodyStripFailed", { reason: t("music.addons.engineMissing") }) });
+      return { ok: false, abc: null, errorMessage: t("music.addons.engineMissing") };
+    }
+    const res = await deps.engine.stripChords(abc);
+    if (!res.ok || !res.abc) {
+      const reason = res.errorMessage ?? t("music.error.engineFailed");
+      set({ songsStatusText: t("music.songs.melodyStripFailed", { reason }) });
+      return res;
+    }
+    await deps.sharer.copyText?.(t("music.songs.score"), res.abc);
+    set({ songsStatusText: t("music.songs.melodyCopied") });
+    return res;
+  },
+
+  playScoreMelody: async (song, abc) => {
+    if (!deps.engine.renderMelodyMidi) {
+      set({ songsStatusText: t("music.songs.playMelodyFailed", { reason: t("music.addons.engineMissing") }) });
+      return { ok: false, filePath: null, errorMessage: t("music.addons.engineMissing") };
+    }
+    const res = await deps.engine.renderMelodyMidi(abc);
+    if (!res.ok || !res.filePath) {
+      const reason = res.errorMessage ?? t("music.error.engineFailed");
+      set({ songsStatusText: t("music.songs.playMelodyFailed", { reason }) });
+      return res;
+    }
+    try {
+      await deps.player.play({ ...song, id: `melody:${song.id}`, filePath: res.filePath });
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : t("music.songs.playerUnavailable");
+      set({ songsStatusText: t("music.songs.playMelodyFailed", { reason }) });
+      return { ok: false, filePath: null, errorMessage: reason };
+    }
+    return res;
+  },
+
+  compareScoreWithPasted: async (inputAbc, outputAbc) => {
+    if (!inputAbc.trim()) {
+      return { ok: false, match: false, summary: "", errorMessage: t("music.songs.compareUnavailable") };
+    }
+    if (!deps.engine.compareScores) {
+      return { ok: false, match: false, summary: "", errorMessage: t("music.addons.engineMissing") };
+    }
+    return deps.engine.compareScores(inputAbc, outputAbc);
+  },
+
+  useSongLyricsInCreate: (lyrics) => {
+    set((s) => {
+      const fieldErrors = { ...s.fieldErrors };
+      delete fieldErrors.lyrics;
+      return {
+        draft: { ...s.draft, lyrics },
+        fieldErrors,
+        statusText: t("music.songs.lyricsLoaded"),
+        statusTone: "success",
+      };
+    });
+  },
+
+  useSongScoreInCreate: (abc) => {
+    set((s) => {
+      const fieldErrors = { ...s.fieldErrors };
+      delete fieldErrors.abc;
+      return {
+        draft: { ...s.draft, abc },
+        fieldErrors,
+        statusText: t("music.songs.scoreLoaded"),
+        statusTone: "success",
+      };
+    });
+  },
+
+  loadSongTags: async (song) => {
+    const libraryId = extractSongLibraryId(song);
+    if (deps.engine.getSongTags) {
+      const res = await deps.engine.getSongTags(libraryId);
+      if (res.ok && res.tags) {
+        return { ok: true, tags: { ...res.tags, title: song.title }, errorMessage: null };
+      }
+    }
+    return {
+      ok: true,
+      tags: {
+        title: song.title,
+        artist: "",
+        album: "",
+        albumArtist: "",
+        track: "",
+        disc: "",
+        year: "",
+        genre: "",
+        composer: "",
+        comment: "",
+        custom: [],
+      },
+      errorMessage: null,
+    };
+  },
+
+  saveSongTags: async (song, tags) => {
+    const validationErr = validateCustomSongTags(tags);
+    if (validationErr) {
+      set({ songsStatusText: t("music.songs.tagsSaveFailed", { reason: validationErr }) });
+      return { ok: false, title: null, errorMessage: validationErr };
+    }
+    const cleanTags: MusicSongTags = {
+      title: tags.title.trim(),
+      artist: tags.artist.trim(),
+      album: tags.album.trim(),
+      albumArtist: tags.albumArtist.trim(),
+      track: tags.track.trim(),
+      disc: tags.disc.trim(),
+      year: tags.year.trim(),
+      genre: tags.genre.trim(),
+      composer: tags.composer.trim(),
+      comment: tags.comment.trim(),
+      custom: tags.custom
+        .map((c) => ({ key: c.key.trim(), value: c.value }))
+        .filter((c) => c.key.length > 0),
+    };
+    const libraryId = extractSongLibraryId(song);
+    if (deps.engine.retagSong) {
+      const res = await deps.engine.retagSong(libraryId, cleanTags);
+      if (!res.ok) {
+        const reason = res.errorMessage ?? t("music.error.engineFailed");
+        set({ songsStatusText: t("music.songs.tagsSaveFailed", { reason }) });
+        return res;
+      }
+    }
+    const renamed = await deps.songStore.rename(song.id, cleanTags.title);
+    const songs = await deps.songStore.list();
+    set({ songs, songsStatusText: t("music.songs.tagsSaved") });
+    return { ok: true, title: renamed?.title ?? cleanTags.title, errorMessage: null };
   },
 
   shareSong: async (song) => {
