@@ -23,6 +23,7 @@ import { defaultSongTitle, extractSongLibraryId, type MusicSongStore } from "./s
 import type { MusicSongTextStore } from "./song-texts";
 import {
   buildMusicJobRequest,
+  MUSIC_BACKBONE_IDS,
   validateMusicInput,
   type MusicBackboneId,
   type MusicDraft,
@@ -298,6 +299,94 @@ function waitForTerminalState(
       timer = setInterval(poll, Math.max(10, interval));
     }
   });
+}
+
+export interface CompletedSongMetaInput {
+  modelId?: MusicBackboneId | string | null;
+  seed?: number | null;
+  steps?: number | null;
+  score?: MusicScoreMode | string | null;
+  guidance?: number | null;
+  styleBytes?: number | null;
+  lyricsBytes?: number | null;
+  abcBytes?: number | null;
+}
+
+/**
+ * Resolves metadata for a finished Fix/Continue/Queued song strictly from the song's own record
+ * or parent metadata (brief 086 Q7). Unknown values stay unknown (`seed: -1`, `steps: 0`,
+ * `guidance: null`) and never fall back to today's live Create settings.
+ */
+export async function resolveCompletedSongMeta(
+  engine: Pick<MusicEngine, "getSongRecordMeta">,
+  libraryId: string | null | undefined,
+  fallbackMeta?: CompletedSongMetaInput | null,
+  savedTexts?: MusicSongTexts | null,
+): Promise<{
+  modelId: MusicBackboneId;
+  seed: number;
+  steps: number;
+  score: MusicScoreMode;
+  guidance: number | null;
+  styleBytes: number;
+  lyricsBytes: number;
+  abcBytes: number;
+}> {
+  const libMeta =
+    libraryId && engine.getSongRecordMeta
+      ? await engine.getSongRecordMeta(libraryId).catch(() => null)
+      : null;
+  const rawModel =
+    fallbackMeta?.modelId ?? (libMeta?.ok ? libMeta.modelId : null) ?? "yue2-3b-q5_k_m";
+  const modelId: MusicBackboneId = MUSIC_BACKBONE_IDS.includes(rawModel as MusicBackboneId)
+    ? (rawModel as MusicBackboneId)
+    : "yue2-3b-q5_k_m";
+  const rawScore = fallbackMeta?.score ?? (libMeta?.ok ? libMeta.score : null);
+  const score: MusicScoreMode =
+    rawScore === "full" || rawScore === "melody" || rawScore === "off" ? rawScore : "full";
+  const seed =
+    typeof fallbackMeta?.seed === "number" && fallbackMeta.seed >= 0
+      ? fallbackMeta.seed
+      : libMeta?.ok && typeof libMeta.seed === "number" && libMeta.seed >= 0
+        ? libMeta.seed
+        : -1;
+  const steps =
+    typeof fallbackMeta?.steps === "number" && fallbackMeta.steps > 0
+      ? fallbackMeta.steps
+      : libMeta?.ok && typeof libMeta.steps === "number" && libMeta.steps > 0
+        ? libMeta.steps
+        : 0;
+  const guidance =
+    fallbackMeta && Object.prototype.hasOwnProperty.call(fallbackMeta, "guidance")
+      ? (fallbackMeta.guidance ?? null)
+      : libMeta?.ok
+        ? (libMeta.guidance ?? null)
+        : null;
+  const styleBytes =
+    typeof fallbackMeta?.styleBytes === "number"
+      ? fallbackMeta.styleBytes
+      : libMeta?.ok && typeof libMeta.styleBytes === "number"
+        ? libMeta.styleBytes
+        : savedTexts
+          ? new TextEncoder().encode(savedTexts.style).length
+          : 0;
+  const lyricsBytes =
+    typeof fallbackMeta?.lyricsBytes === "number"
+      ? fallbackMeta.lyricsBytes
+      : libMeta?.ok && typeof libMeta.lyricsBytes === "number"
+        ? libMeta.lyricsBytes
+        : savedTexts
+          ? new TextEncoder().encode(savedTexts.lyrics).length
+          : 0;
+  const abcBytes =
+    typeof fallbackMeta?.abcBytes === "number"
+      ? fallbackMeta.abcBytes
+      : libMeta?.ok && typeof libMeta.abcBytes === "number"
+        ? libMeta.abcBytes
+        : savedTexts
+          ? new TextEncoder().encode(savedTexts.abc).length
+          : 0;
+  return { modelId, seed, steps, score, guidance, styleBytes, lyricsBytes, abcBytes };
 }
 
 export class MusicController {
@@ -713,6 +802,8 @@ export class MusicController {
       keepTexts?: boolean;
       saveEmptyTextNotice?: boolean;
       skipSaveRecord?: boolean;
+      sourceLibraryId?: string | null;
+      recordMeta?: CompletedSongMetaInput | null;
     },
   ): Promise<MusicRunOutcome> {
     if (this.activeJobId !== null) {
@@ -855,6 +946,12 @@ export class MusicController {
           abcBytes: 0,
         };
       } else {
+        const meta = await resolveCompletedSongMeta(
+          this.engine,
+          result.libraryId ?? options?.sourceLibraryId ?? null,
+          options?.recordMeta ?? null,
+          null,
+        );
         const persisted = await persistCompletedSongRecord(
           {
             songStore: this.songStore,
@@ -866,14 +963,14 @@ export class MusicController {
             jobId,
             result,
             createdAt,
-            modelId: settings.model,
-            seed: settings.seed ?? -1,
-            steps: settings.steps,
-            score: settings.score,
-            guidance: settings.guidance,
-            styleBytes: 0,
-            lyricsBytes: 0,
-            abcBytes: 0,
+            modelId: meta.modelId,
+            seed: meta.seed,
+            steps: meta.steps,
+            score: meta.score,
+            guidance: meta.guidance,
+            styleBytes: meta.styleBytes,
+            lyricsBytes: meta.lyricsBytes,
+            abcBytes: meta.abcBytes,
             keepSongTexts: options?.keepTexts ?? settings.keepSongTexts,
             texts: null,
           },
