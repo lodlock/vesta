@@ -26,6 +26,7 @@ const KOTLIN = Object.freeze([
   "LodnarbModuleHostModule.kt",
 ]);
 const KOTLIN_TESTS = Object.freeze([
+  "TestHttpServer.kt",
   "ModuleWorkerProcessTest.kt",
   "ModuleFileInstallerTest.kt",
   "ModuleContainmentTest.kt",

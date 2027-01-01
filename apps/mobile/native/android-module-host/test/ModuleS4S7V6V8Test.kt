@@ -1,13 +1,11 @@
 package com.postcog.lodnarb
 
-import com.sun.net.httpserver.HttpServer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.ByteArrayInputStream
 import java.io.File
-import java.net.InetSocketAddress
 import java.nio.file.Files
 import java.security.MessageDigest
 import java.util.zip.ZipEntry
@@ -23,13 +21,7 @@ class ModuleS4S7V6V8Test {
     @Test
     fun s4RejectsHtmlResponseAndDeletesBadPartFile() {
         val html = "<!DOCTYPE html><html><body>Login required</body></html>".toByteArray()
-        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
-        server.createContext("/model.bin") { ex ->
-            ex.responseHeaders.add("Content-Type", "text/html; charset=utf-8")
-            ex.sendResponseHeaders(200, html.size.toLong())
-            ex.responseBody.use { it.write(html) }
-        }
-        server.start()
+        val server = TestHttpServer { TestHttpServer.Answer(200, html, mapOf("Content-Type" to "text/html; charset=utf-8")) }
         val dir = tempRoot("lodnarb_s4_")
         try {
             val target = File(dir, "model.bin")
@@ -38,7 +30,7 @@ class ModuleS4S7V6V8Test {
             var threw = false
             try {
                 ModuleFileInstaller.downloadModelResumable(
-                    url = "http://127.0.0.1:${server.address.port}/model.bin",
+                    url = server.url,
                     expectedSize = 4096L,
                     expectedSha256 = "a".repeat(64),
                     target = target,
@@ -51,7 +43,7 @@ class ModuleS4S7V6V8Test {
             assertFalse("Bad .part must be deleted, not kept", part.exists())
             assertFalse(target.exists())
         } finally {
-            server.stop(0)
+            server.close()
             dir.deleteRecursively()
         }
     }

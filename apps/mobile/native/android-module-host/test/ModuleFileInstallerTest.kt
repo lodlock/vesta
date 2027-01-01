@@ -1,13 +1,11 @@
 package com.postcog.lodnarb
 
-import com.sun.net.httpserver.HttpServer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.ByteArrayInputStream
 import java.io.File
-import java.net.InetSocketAddress
 import java.security.MessageDigest
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
@@ -106,29 +104,24 @@ class ModuleFileInstallerTest {
     fun resumableDownloadResumesFromPartFileAndVerifiesHash() {
         val data = ByteArray(4096) { (it * 31 and 0xFF).toByte() }
         val expectedSha = sha256(data)
-        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
         var sawRange = false
-        server.createContext("/model.bin") { ex ->
-            val range = ex.requestHeaders.getFirst("Range")
+        val server = TestHttpServer { headers ->
+            val range = headers["range"]
             if (range != null && range.startsWith("bytes=")) {
                 sawRange = true
                 val start = range.removePrefix("bytes=").removeSuffix("-").toInt()
                 val slice = data.copyOfRange(start, data.size)
-                ex.responseHeaders.add("Content-Range", "bytes $start-${data.size - 1}/${data.size}")
-                ex.sendResponseHeaders(206, slice.size.toLong())
-                ex.responseBody.use { it.write(slice) }
+                TestHttpServer.Answer(206, slice, mapOf("Content-Range" to "bytes $start-${data.size - 1}/${data.size}"))
             } else {
-                ex.sendResponseHeaders(200, data.size.toLong())
-                ex.responseBody.use { it.write(data) }
+                TestHttpServer.Answer(200, data)
             }
         }
-        server.start()
         val dir = createTempDir("lodnarb_dl_")
         try {
             val target = File(dir, "model.bin")
             val part = File("${target.path}.part")
             part.writeBytes(data.copyOfRange(0, 1024))
-            val url = "http://127.0.0.1:${server.address.port}/model.bin"
+            val url = server.url
             ModuleFileInstaller.downloadModelResumable(
                 url = url,
                 expectedSize = data.size.toLong(),
@@ -141,7 +134,7 @@ class ModuleFileInstallerTest {
             assertFalse(part.exists())
             assertTrue(ModuleFileInstaller.isModelVerified(target, data.size.toLong(), expectedSha))
         } finally {
-            server.stop(0)
+            server.close()
             dir.deleteRecursively()
         }
     }
