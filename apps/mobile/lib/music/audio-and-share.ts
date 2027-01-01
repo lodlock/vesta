@@ -243,7 +243,7 @@ export class DocumentPickerMusicFilePicker implements MusicFilePicker {
     const res = await DocumentPicker.getDocumentAsync({
       type: "audio/*",
       multiple: false,
-      copyToCacheDirectory: true,
+      copyToCacheDirectory: false,
     });
     if (res.canceled || !res.assets || res.assets.length === 0) {
       return null;
@@ -255,6 +255,24 @@ export class DocumentPickerMusicFilePicker implements MusicFilePicker {
       name: asset.name ?? "recording.wav",
       sizeBytes: typeof asset.size === "number" ? asset.size : null,
     };
+  }
+}
+
+/** Deletes a picked audio file copy only when it lives inside DocumentPicker's cache directory. */
+export async function deleteCachedPickedAudio(uri: string): Promise<void> {
+  if (!uri || !uri.startsWith("file://")) return;
+  try {
+    const FS = require("expo-file-system") as {
+      cacheDirectory?: string | null;
+      deleteAsync?: (fileUri: string, opts?: { idempotent?: boolean }) => Promise<void>;
+    };
+    const cacheDir = FS?.cacheDirectory;
+    if (!cacheDir || typeof FS.deleteAsync !== "function") return;
+    const prefix = `${cacheDir.replace(/\/+$/, "")}/DocumentPicker/`;
+    if (!uri.startsWith(prefix)) return;
+    await FS.deleteAsync(uri, { idempotent: true });
+  } catch {
+    // Non-fatal: cache cleanup is best-effort.
   }
 }
 

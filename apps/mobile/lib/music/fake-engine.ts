@@ -1454,6 +1454,9 @@ export function isValidCustomTagKey(key: string): boolean {
 
 export function validateCustomSongTags(tags: MusicSongTags): string | null {
   if (!tags.title.trim()) return "A song needs a title.";
+  if (tags.custom.some((c) => !c.key.trim() && c.value.trim().length > 0)) {
+    return "A custom field with a value needs a name.";
+  }
   const keys = tags.custom.map((c) => c.key.trim()).filter((k) => k.length > 0);
   const bad = keys.find((k) => !isValidCustomTagKey(k));
   if (bad) return "Invalid field name: use letters, digits, spaces, _ . or -, and not a standard field name.";

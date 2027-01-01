@@ -279,6 +279,8 @@ export interface MusicSongScoreResult {
   ok: boolean;
   abc: string | null;
   inputAbc: string | null;
+  /** True only when the song has a real saved output score distinct from the pasted input. */
+  hasOutputScore?: boolean;
   scoreGenerated: boolean | null;
   textsMissing: boolean;
   errorMessage: string | null;

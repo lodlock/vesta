@@ -1743,6 +1743,7 @@ class LodnarbMusicModule(reactContext: ReactApplicationContext) : ReactContextBa
                     putBoolean("ok", true)
                     if (abc != null) putString("abc", abc) else putNull("abc")
                     if (inputAbc != null) putString("inputAbc", inputAbc) else putNull("inputAbc")
+                    putBoolean("hasOutputScore", !scoreFileAbc.isNullOrBlank())
                     if (song?.info?.scoreGenerated != null) putBoolean("scoreGenerated", song.info!!.scoreGenerated!!) else putNull("scoreGenerated")
                     putBoolean("textsMissing", abc == null && base == null)
                     putNull("errorMessage")
@@ -1922,6 +1923,14 @@ class LodnarbMusicModule(reactContext: ReactApplicationContext) : ReactContextBa
                             val row = arr.getMap(i) ?: continue
                             val k = (row.getString("key") ?: "").trim()
                             val v = row.getString("value") ?: ""
+                            if (k.isEmpty() && v.trim().isNotEmpty()) {
+                                promise.resolve(Arguments.createMap().apply {
+                                    putBoolean("ok", false)
+                                    putNull("title")
+                                    putString("errorMessage", "A custom field with a value needs a name.")
+                                })
+                                return@execute
+                            }
                             if (k.isNotEmpty()) customPairs += k to v
                         }
                     }

@@ -112,6 +112,8 @@ function confirmWithAlert(request: ConfirmationRequest): Promise<boolean> {
   });
 }
 
+let converterReqSeq = 0;
+
 export default function MusicScreen() {
   const router = useRouter();
   const loaded = useMusicAddonStore((s) => s.loaded);
@@ -134,6 +136,7 @@ export default function MusicScreen() {
   const scoreSourceText = useMusicAddonStore((s) => s.scoreSourceText);
   const abcInLyricsDetected = useMusicAddonStore((s) => s.abcInLyricsDetected);
   const hasPreviousAbc = useMusicAddonStore((s) => s.previousAbc !== null);
+  const lastTranscribedScore = useMusicAddonStore((s) => s.lastTranscribedScore);
   const modelsStatusText = useMusicAddonStore((s) => s.modelsStatusText);
   const songsStatusText = useMusicAddonStore((s) => s.songsStatusText);
   const unsavedSongs = useMusicAddonStore((s) => s.unsavedSongs);
@@ -152,6 +155,7 @@ export default function MusicScreen() {
   const [tagsTarget, setTagsTarget] = useState<MusicSongRecord | null>(null);
   const [tagsDraft, setTagsDraft] = useState<MusicSongTags | null>(null);
   const [tagsError, setTagsError] = useState("");
+  const [tagsLoadError, setTagsLoadError] = useState("");
   const [converterOpen, setConverterOpen] = useState(false);
   const [converterSrc, setConverterSrc] = useState("");
   const [converterArrangement, setConverterArrangement] = useState<"INSTRUMENTAL" | "VOCAL_MELODY" | "PRESERVE_VOICES">("INSTRUMENTAL");
@@ -159,6 +163,11 @@ export default function MusicScreen() {
   const [converterOutro, setConverterOutro] = useState<"NONE" | "MARK_FINAL_GROUP" | "MARK_ENTIRE_PIECE">("NONE");
   const [converterStatus, setConverterStatus] = useState("");
   const [converterResult, setConverterResult] = useState<MusicAbcConvertResult | null>(null);
+  const invalidateConverter = useCallback(() => {
+    converterReqSeq += 1;
+    setConverterResult(null);
+    setConverterStatus("");
+  }, []);
 
   useEffect(() => {
     if (!loaded) {
@@ -231,9 +240,14 @@ export default function MusicScreen() {
 
   const onRequestEditTags = useCallback(async (song: MusicSongRecord) => {
     const res = await useMusicAddonStore.getState().loadSongTags(song);
+    setTagsTarget(song);
     if (res.ok && res.tags) {
-      setTagsTarget(song);
       setTagsDraft(res.tags);
+      setTagsLoadError("");
+      setTagsError("");
+    } else {
+      setTagsDraft(null);
+      setTagsLoadError(res.errorMessage ?? t("music.error.engineFailed"));
       setTagsError("");
     }
   }, []);
@@ -253,7 +267,7 @@ export default function MusicScreen() {
         selectScreen(MUSIC_SCREEN_COMPOSE);
       });
     },
-    [selectScreen],
+    [selectScreen, invalidateConverter],
   );
 
   const onRequestTranscribe = useCallback(
@@ -286,7 +300,7 @@ export default function MusicScreen() {
         ],
       );
     },
-    [selectScreen],
+    [selectScreen, invalidateConverter],
   );
 
   const handlers = useMemo<Record<string, ActionHandler>>(
@@ -373,9 +387,8 @@ export default function MusicScreen() {
         }),
       "music.abc.restorePrevious": () => useMusicAddonStore.getState().restorePreviousAbc(),
       "music.abc.openConverter": () => {
+        invalidateConverter();
         setConverterSrc(useMusicAddonStore.getState().draft.abc);
-        setConverterStatus("");
-        setConverterResult(null);
         setConverterOpen(true);
       },
       "music.transcribe.recording": () =>
@@ -524,7 +537,7 @@ export default function MusicScreen() {
       "music.songs.retryUnsaved": () => useMusicAddonStore.getState().retryUnsavedSongs(),
       "music.texts.deleteAll": () => useMusicAddonStore.getState().deleteAllSongTexts(),
     }),
-    [selectScreen],
+    [selectScreen, invalidateConverter],
   );
 
   const showTabNotice = useCallback(
@@ -796,11 +809,12 @@ export default function MusicScreen() {
   };
 
   const handleTagsSave = async () => {
-    if (!tagsTarget || !tagsDraft) return;
+    if (!tagsTarget || !tagsDraft || tagsLoadError) return;
     const res = await useMusicAddonStore.getState().saveSongTags(tagsTarget, tagsDraft);
     if (res.ok) {
       setTagsTarget(null);
       setTagsDraft(null);
+      setTagsLoadError("");
       setTagsError("");
     } else {
       setTagsError(res.errorMessage ?? t("music.error.engineFailed"));
@@ -858,6 +872,55 @@ export default function MusicScreen() {
           );
         })}
       </View>
+      {lastTranscribedScore ? (
+        <View style={[styles.tabBar, { justifyContent: "space-between", alignItems: "center" }]}>
+          <Pressable
+            style={styles.modalBtnSecondary}
+            accessibilityRole="button"
+            testID="music-view-last-transcription"
+            onPress={() => {
+              setTextModal({
+                kind: "score",
+                song: {
+                  id: "transcribed",
+                  title: t("music.songs.score"),
+                  filePath: "",
+                  format: "mp3",
+                  durationSeconds: 0,
+                  sizeBytes: 0,
+                  createdAt: Date.now(),
+                  updatedAt: Date.now(),
+                  deviceUsed: "cpu",
+                  modelId: useMusicAddonStore.getState().config.settings.model,
+                  seed: -1,
+                  steps: 0,
+                  score: "melody",
+                  guidance: null,
+                  faultCount: 0,
+                  styleBytes: 0,
+                  lyricsBytes: 0,
+                  abcBytes: lastTranscribedScore.length,
+                },
+                title: t("music.songs.score"),
+                body: lastTranscribedScore,
+                copyable: true,
+              });
+            }}
+          >
+            <Text style={styles.modalBtnSecondaryText}>{t("music.action.viewLastTranscription")}</Text>
+          </Pressable>
+          <Pressable
+            style={styles.modalBtnSecondary}
+            accessibilityRole="button"
+            testID="music-discard-last-transcription"
+            onPress={() => {
+              void useMusicAddonStore.getState().discardLastTranscribedScore();
+            }}
+          >
+            <Text style={styles.modalBtnSecondaryText}>{t("music.action.discardTranscription")}</Text>
+          </Pressable>
+        </View>
+      ) : null}
       <HostedPage
         definition={MUSIC_UI_TEMPLATE}
         hostId="lodnarb"
@@ -987,7 +1050,7 @@ export default function MusicScreen() {
                     >
                       <Text style={styles.modalBtnSecondaryText}>{t("music.songs.playMelody")}</Text>
                     </Pressable>
-                    {textModal.inputAbc ? (
+                    {textModal.inputAbc && textModal.inputAbc !== textModal.body ? (
                       <Pressable
                         style={styles.modalBtnSecondary}
                         accessibilityRole="button"
@@ -1064,12 +1127,13 @@ export default function MusicScreen() {
       </Modal>
 
       <Modal
-        visible={tagsTarget !== null && tagsDraft !== null}
+        visible={tagsTarget !== null}
         transparent
         animationType="fade"
         onRequestClose={() => {
           setTagsTarget(null);
           setTagsDraft(null);
+          setTagsLoadError("");
         }}
       >
         <View
@@ -1081,6 +1145,21 @@ export default function MusicScreen() {
           <View style={[styles.modalCard, styles.tallModalCard]}>
             <Text style={styles.modalTitle}>{t("music.songs.tagsTitle")}</Text>
             <Text style={styles.modalNoteText}>{t("music.songs.tagsNote")}</Text>
+            {tagsLoadError ? (
+              <View>
+                <Text style={styles.modalErrorText}>{t("music.songs.tagsLoadFailed", { reason: tagsLoadError })}</Text>
+                <Pressable
+                  style={styles.modalBtnSecondary}
+                  accessibilityRole="button"
+                  testID="music-tags-retry"
+                  onPress={() => {
+                    if (tagsTarget) void onRequestEditTags(tagsTarget);
+                  }}
+                >
+                  <Text style={styles.modalBtnSecondaryText}>{t("music.songs.tagsRetry")}</Text>
+                </Pressable>
+              </View>
+            ) : null}
             {tagsError ? <Text style={styles.modalErrorText}>{tagsError}</Text> : null}
             <ScrollView style={styles.modalScroll}>
               {tagsDraft ? (
@@ -1164,6 +1243,7 @@ export default function MusicScreen() {
                 onPress={() => {
                   setTagsTarget(null);
                   setTagsDraft(null);
+                  setTagsLoadError("");
                 }}
               >
                 <Text style={styles.modalBtnSecondaryText}>{t("music.action.cancelLabel")}</Text>
@@ -1172,6 +1252,7 @@ export default function MusicScreen() {
                 style={styles.modalBtnPrimary}
                 accessibilityRole="button"
                 testID="music-tags-save"
+                disabled={Boolean(tagsLoadError) || !tagsDraft}
                 onPress={() => {
                   void handleTagsSave();
                 }}
@@ -1187,7 +1268,10 @@ export default function MusicScreen() {
         visible={converterOpen}
         transparent
         animationType="fade"
-        onRequestClose={() => setConverterOpen(false)}
+        onRequestClose={() => {
+          invalidateConverter();
+          setConverterOpen(false);
+        }}
       >
         <View
           style={styles.modalBackdrop}
@@ -1202,7 +1286,10 @@ export default function MusicScreen() {
               <Text style={styles.tagLabel}>{t("music.converter.sourceLabel")}</Text>
               <TextInput
                 value={converterSrc}
-                onChangeText={setConverterSrc}
+                onChangeText={(value) => {
+                  setConverterSrc(value);
+                  invalidateConverter();
+                }}
                 multiline
                 style={[styles.modalInput, styles.modalBodyText]}
                 testID="music-converter-source"
@@ -1212,10 +1299,17 @@ export default function MusicScreen() {
                   <Pressable
                     key={m}
                     style={converterArrangement === m ? styles.modalBtnPrimary : styles.modalBtnSecondary}
-                    onPress={() => setConverterArrangement(m)}
+                    onPress={() => {
+                      setConverterArrangement(m);
+                      invalidateConverter();
+                    }}
                   >
                     <Text style={converterArrangement === m ? styles.modalBtnPrimaryText : styles.modalBtnSecondaryText}>
-                      {m === "INSTRUMENTAL" ? "Ins" : m === "VOCAL_MELODY" ? "Vocal" : "Voices"}
+                      {m === "INSTRUMENTAL"
+                        ? t("music.converter.arrangement.instrumental")
+                        : m === "VOCAL_MELODY"
+                          ? t("music.converter.arrangement.vocalMelody")
+                          : t("music.converter.arrangement.preserveVoices")}
                     </Text>
                   </Pressable>
                 ))}
@@ -1225,10 +1319,15 @@ export default function MusicScreen() {
                   <Pressable
                     key={p}
                     style={converterPolicy === p ? styles.modalBtnPrimary : styles.modalBtnSecondary}
-                    onPress={() => setConverterPolicy(p)}
+                    onPress={() => {
+                      setConverterPolicy(p);
+                      invalidateConverter();
+                    }}
                   >
                     <Text style={converterPolicy === p ? styles.modalBtnPrimaryText : styles.modalBtnSecondaryText}>
-                      {p === "STRICT" ? "Strict" : "Best effort"}
+                      {p === "STRICT"
+                        ? t("music.converter.policy.strict")
+                        : t("music.converter.policy.bestEffort")}
                     </Text>
                   </Pressable>
                 ))}
@@ -1236,10 +1335,15 @@ export default function MusicScreen() {
                   <Pressable
                     key={o}
                     style={converterOutro === o ? styles.modalBtnPrimary : styles.modalBtnSecondary}
-                    onPress={() => setConverterOutro(o)}
+                    onPress={() => {
+                      setConverterOutro(o);
+                      invalidateConverter();
+                    }}
                   >
                     <Text style={converterOutro === o ? styles.modalBtnPrimaryText : styles.modalBtnSecondaryText}>
-                      {o === "NONE" ? "Keep sections" : "Final outro"}
+                      {o === "NONE"
+                        ? t("music.converter.outro.none")
+                        : t("music.converter.outro.finalGroup")}
                     </Text>
                   </Pressable>
                 ))}
@@ -1250,6 +1354,7 @@ export default function MusicScreen() {
                   accessibilityRole="button"
                   testID="music-converter-validate"
                   onPress={() => {
+                    const reqId = ++converterReqSeq;
                     void useMusicAddonStore
                       .getState()
                       .validateAbc(converterSrc, {
@@ -1257,7 +1362,10 @@ export default function MusicScreen() {
                         policy: converterPolicy,
                         outro: converterOutro,
                       })
-                      .then((res) => setConverterStatus(res.summary));
+                      .then((res) => {
+                        if (converterReqSeq !== reqId) return;
+                        setConverterStatus(res.summary);
+                      });
                   }}
                 >
                   <Text style={styles.modalBtnSecondaryText}>{t("music.converter.validate")}</Text>
@@ -1267,6 +1375,7 @@ export default function MusicScreen() {
                   accessibilityRole="button"
                   testID="music-converter-convert"
                   onPress={() => {
+                    const reqId = ++converterReqSeq;
                     void useMusicAddonStore
                       .getState()
                       .convertAbc(converterSrc, {
@@ -1275,6 +1384,7 @@ export default function MusicScreen() {
                         outro: converterOutro,
                       })
                       .then((res) => {
+                        if (converterReqSeq !== reqId) return;
                         setConverterResult(res);
                         setConverterStatus(res.summary);
                       });
@@ -1298,7 +1408,10 @@ export default function MusicScreen() {
                 style={styles.modalBtnSecondary}
                 accessibilityRole="button"
                 testID="music-converter-close"
-                onPress={() => setConverterOpen(false)}
+                onPress={() => {
+                  invalidateConverter();
+                  setConverterOpen(false);
+                }}
               >
                 <Text style={styles.modalBtnSecondaryText}>{t("music.songs.close")}</Text>
               </Pressable>

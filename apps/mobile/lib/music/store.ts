@@ -10,6 +10,7 @@ import {
   createDefaultMusicAudioPlayer,
   createDefaultMusicFilePicker,
   createDefaultMusicSharer,
+  deleteCachedPickedAudio,
   FakeMusicAudioPlayer,
   FakeMusicFilePicker,
   FakeMusicSharer,
@@ -69,7 +70,7 @@ import {
 } from "./recovery";
 import { currentEngineOwner, onEngineReleased, type EngineClaim } from "../llm/engine-owner";
 import { eventLogSafeMusicFields, sanitizeMusicMessage, type MusicLogEntry, type MusicLogger } from "./privacy";
-import { extractSongLibraryId, sqliteMusicSongStore, type MusicSongStore } from "./songs";
+import { extractSongLibraryId, normalizeSongTitle, sqliteMusicSongStore, type MusicSongStore } from "./songs";
 import {
   InMemoryMusicSongTextStore,
   sqliteMusicSongTextStore,
@@ -1220,6 +1221,7 @@ export interface MusicStoreState {
   abcInLyricsDetected: boolean;
   previousAbc: string | null;
   lastTranscribedScore: string | null;
+  discardLastTranscribedScore: () => Promise<void>;
   lastRestedSeconds: number;
   modelsStatusText: string;
   songsStatusText: string;
@@ -1473,6 +1475,7 @@ export function resetMusicDependenciesForTests(): void {
   musicPageFocused = false;
   appForeground = true;
   resetMusicRecoveryForTests();
+  previousScoreSnapshot = null;
   useMusicAddonStore.setState({
     loaded: false,
     config: { enabled: false, settings: { ...DEFAULT_MUSIC_SETTINGS } },
@@ -1517,6 +1520,28 @@ export function resetMusicDependenciesForTests(): void {
   });
 }
 
+const LAST_TRANSCRIBED_TEXT_ID = "__last_transcribed__";
+
+interface PreviousScoreSnapshot {
+  prevAbc: string;
+  prevLyrics: string;
+  prevScoreMode: MusicScoreMode;
+  movedAbc: string;
+  movedLyrics: string;
+}
+
+let previousScoreSnapshot: PreviousScoreSnapshot | null = null;
+
+function resolveScoreModeForAbc(
+  abc: string,
+  suggestedCot: string | null | undefined,
+  current: MusicScoreMode,
+): MusicScoreMode {
+  if (suggestedCot === "full" || suggestedCot === "melody") return suggestedCot;
+  if (current !== "off" && suggestedCot !== "off") return current;
+  return /"[A-G][^"]*"/.test(abc) ? "full" : "melody";
+}
+
 async function runTranscription(
   uri: string,
   get: () => MusicStoreState,
@@ -1557,97 +1582,104 @@ async function runTranscription(
     statusTone: "running",
     progressText: t("music.status.suspending"),
   });
-  const outcome = await controller.runManagedJob(
-    { ...resolved.settings, device: "cpu" },
-    (jobId) => deps.engine.transcribe!(uri, jobId, resolved.settings.cpuThreads),
-    { skipSaveRecord: true },
-  );
-  void get().updateRestingDim(false);
-  if (outcome.kind === "completed") {
-    if (outcome.transcriptionScore) {
-      const base = t("music.status.transcribeDone");
+  try {
+    const outcome = await controller.runManagedJob(
+      { ...resolved.settings, device: "cpu" },
+      (jobId) => deps.engine.transcribe!(uri, jobId, resolved.settings.cpuThreads),
+      { skipSaveRecord: true },
+    );
+    void get().updateRestingDim(false);
+    if (outcome.kind === "completed") {
+      if (outcome.transcriptionScore) {
+        const base = t("music.status.transcribeDone");
+        await deps.songTextStore
+          .save(LAST_TRANSCRIBED_TEXT_ID, { style: "", lyrics: "", abc: outcome.transcriptionScore })
+          .catch(() => {});
+        set({
+          isRunning: false,
+          isPausable: false,
+          progressText: "",
+          lastTranscribedScore: outcome.transcriptionScore,
+          statusTone: outcome.restoreError ? "warning" : "success",
+          statusText: formatRestoreStatus(base, outcome.restoreError, outcome.restoreErrorKind),
+        });
+        return outcome.transcriptionScore;
+      }
+      const base = t("music.status.transcribeNoScore");
       set({
         isRunning: false,
         isPausable: false,
         progressText: "",
-        lastTranscribedScore: outcome.transcriptionScore,
-        statusTone: outcome.restoreError ? "warning" : "success",
+        statusTone: "warning",
         statusText: formatRestoreStatus(base, outcome.restoreError, outcome.restoreErrorKind),
       });
-      return outcome.transcriptionScore;
+      return null;
     }
-    const base = t("music.status.transcribeNoScore");
-    set({
-      isRunning: false,
-      isPausable: false,
-      progressText: "",
-      statusTone: "warning",
-      statusText: formatRestoreStatus(base, outcome.restoreError, outcome.restoreErrorKind),
-    });
+    if (outcome.kind === "paused") {
+      const base = t("music.status.paused");
+      set({
+        isRunning: false,
+        isPausable: false,
+        progressText: "",
+        statusTone: outcome.restoreError ? "warning" : "idle",
+        statusText: formatRestoreStatus(base, outcome.restoreError, outcome.restoreErrorKind),
+      });
+      return null;
+    }
+    if (outcome.kind === "cancelled") {
+      const base = t("music.status.cancelled");
+      set({
+        isRunning: false,
+        isPausable: false,
+        progressText: "",
+        statusTone: outcome.restoreError ? "warning" : "idle",
+        statusText: formatRestoreStatus(base, outcome.restoreError, outcome.restoreErrorKind),
+      });
+      return null;
+    }
+    if (outcome.kind === "suspend_cancelled") {
+      set({
+        isRunning: false,
+        isPausable: false,
+        progressText: "",
+        statusTone: "idle",
+        statusText: t("music.status.hashCancelled"),
+      });
+      return null;
+    }
+    if (outcome.kind === "suspend_failed") {
+      set({
+        isRunning: false,
+        isPausable: false,
+        progressText: "",
+        statusTone: "danger",
+        statusText: t("music.status.suspendFailed", { reason: outcome.error }),
+      });
+      return null;
+    }
+    if (outcome.kind === "busy") {
+      set({
+        statusText: t("music.status.busy"),
+        statusTone: "warning",
+      });
+      return null;
+    }
+    if (outcome.kind === "failed") {
+      const base = formatEngineError(outcome.error);
+      set({
+        isRunning: false,
+        isPausable: false,
+        progressText: "",
+        statusTone: "danger",
+        statusText: formatRestoreStatus(base, outcome.restoreError, outcome.restoreErrorKind),
+      });
+      return null;
+    }
+    set({ isRunning: false, isPausable: false, progressText: "" });
     return null;
+  } finally {
+    void deleteCachedPickedAudio(uri);
   }
-  if (outcome.kind === "paused") {
-    const base = t("music.status.paused");
-    set({
-      isRunning: false,
-      isPausable: false,
-      progressText: "",
-      statusTone: outcome.restoreError ? "warning" : "idle",
-      statusText: formatRestoreStatus(base, outcome.restoreError, outcome.restoreErrorKind),
-    });
-    return null;
-  }
-  if (outcome.kind === "cancelled") {
-    const base = t("music.status.cancelled");
-    set({
-      isRunning: false,
-      isPausable: false,
-      progressText: "",
-      statusTone: outcome.restoreError ? "warning" : "idle",
-      statusText: formatRestoreStatus(base, outcome.restoreError, outcome.restoreErrorKind),
-    });
-    return null;
-  }
-  if (outcome.kind === "suspend_cancelled") {
-    set({
-      isRunning: false,
-      isPausable: false,
-      progressText: "",
-      statusTone: "idle",
-      statusText: t("music.status.hashCancelled"),
-    });
-    return null;
-  }
-  if (outcome.kind === "suspend_failed") {
-    set({
-      isRunning: false,
-      isPausable: false,
-      progressText: "",
-      statusTone: "danger",
-      statusText: t("music.status.suspendFailed", { reason: outcome.error }),
-    });
-    return null;
-  }
-  if (outcome.kind === "busy") {
-    set({
-      statusText: t("music.status.busy"),
-      statusTone: "warning",
-    });
-    return null;
-  }
-  if (outcome.kind === "failed") {
-    const base = formatEngineError(outcome.error);
-    set({
-      isRunning: false,
-      isPausable: false,
-      progressText: "",
-      statusTone: "danger",
-      statusText: formatRestoreStatus(base, outcome.restoreError, outcome.restoreErrorKind),
-    });
-    return null;
-  }
-  set({ isRunning: false, isPausable: false, progressText: "" });
-  return null;
 }
 
 export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
@@ -1698,13 +1730,14 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
       attachSubscriptions();
       const raw = await getConfig(MUSIC_ADDON_CONFIG_KEY);
       const config = parseMusicAddonConfig(raw);
-      const [models, freeBytes, songs, unfinishedSongs, queue, unsavedSongs] = await Promise.all([
+      const [models, freeBytes, songs, unfinishedSongs, queue, unsavedSongs, savedTranscribed] = await Promise.all([
         deps.engine.models.list().catch(() => EMPTY_MODELS.models),
         deps.engine.models.freeBytes().catch(() => null),
         deps.songStore.list().catch(() => []),
         deps.engine.listUnfinished?.().catch(() => []) ?? Promise.resolve([]),
         deps.engine.getQueueState?.().catch(() => EMPTY_QUEUE) ?? Promise.resolve(EMPTY_QUEUE),
         loadUnsavedSongs(),
+        deps.songTextStore.get(LAST_TRANSCRIBED_TEXT_ID).catch(() => null),
       ]);
       const available = deps.engine.isFake || createDefaultMusicEngine().available;
       const ready = isRequiredModelSetInstalled(models, config.settings.model);
@@ -1766,6 +1799,7 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
         unsavedSongs,
         unfinishedSongs,
         queue,
+        lastTranscribedScore: savedTranscribed?.abc.trim() ? savedTranscribed.abc : null,
         isFakeEngine: deps.engine.isFake || deps.suspender.isFake,
         isFakePlayer: deps.player.isFake,
         engineAvailable: available,
@@ -2180,11 +2214,14 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
     const { draft, config } = get();
     const pasted = draft.lyrics;
     if (!pasted.trim()) return;
-    const previousAbc = draft.abc.trim().length > 0 ? draft.abc : null;
-    const nextScore: MusicScoreMode =
-      config.settings.score === "off"
-        ? (/"[A-G][^"]*"/.test(pasted) ? "full" : "melody")
-        : config.settings.score;
+    previousScoreSnapshot = {
+      prevAbc: draft.abc,
+      prevLyrics: pasted,
+      prevScoreMode: config.settings.score,
+      movedAbc: pasted,
+      movedLyrics: "",
+    };
+    const nextScore = resolveScoreModeForAbc(pasted, null, config.settings.score);
     const nextConfig: MusicAddonConfig = {
       ...config,
       settings: { ...config.settings, score: nextScore },
@@ -2192,7 +2229,7 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
     set({
       config: nextConfig,
       draft: { ...draft, abc: pasted, lyrics: "" },
-      previousAbc,
+      previousAbc: draft.abc,
       abcInLyricsDetected: false,
       statusText: t("music.scoreSource.moved"),
       statusTone: "success",
@@ -2202,6 +2239,34 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
   },
 
   restorePreviousAbc: () => {
+    const snap = previousScoreSnapshot;
+    const { draft, config } = get();
+    if (snap) {
+      if (draft.abc !== snap.movedAbc || draft.lyrics !== snap.movedLyrics) {
+        previousScoreSnapshot = null;
+        set({
+          previousAbc: null,
+          statusText: t("music.scoreSource.restoreSkippedEdited"),
+          statusTone: "idle",
+        });
+        return;
+      }
+      previousScoreSnapshot = null;
+      const nextConfig: MusicAddonConfig = {
+        ...config,
+        settings: { ...config.settings, score: snap.prevScoreMode },
+      };
+      set({
+        config: nextConfig,
+        draft: { ...draft, abc: snap.prevAbc, lyrics: snap.prevLyrics },
+        previousAbc: null,
+        statusText: t("music.scoreSource.restored"),
+        statusTone: "idle",
+      });
+      void persistConfig(nextConfig).catch(() => {});
+      void get().refreshScoreSource();
+      return;
+    }
     const prev = get().previousAbc;
     if (prev === null) return;
     set((s) => ({
@@ -2332,9 +2397,37 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
   },
 
   transcribeRecording: async () => {
+    const { config, numericDrafts, engineAvailable, models } = get();
+    if (!engineAvailable || !deps.engine.transcribe) {
+      set({ statusText: t("music.addons.engineMissing"), statusTone: "warning" });
+      return null;
+    }
+    const resolved = resolveNumericDrafts(config.settings, numericDrafts, ["cpuThreads"]);
+    if (resolved.errors.length > 0) {
+      const prev = get();
+      set({
+        fieldErrors: {
+          ...prev.fieldErrors,
+          ...Object.fromEntries(resolved.errors.map((e) => [e.field, formatValidationError(e)])),
+        },
+        revealNodeIds: mergeRevealNodeIds(prev.revealNodeIds, nodeIdsForValidationErrors(resolved.errors)),
+        statusText: t("music.status.invalid"),
+        statusTone: "warning",
+      });
+      return null;
+    }
+    if (!areTranscriberModelsInstalled(models.models)) {
+      set({ statusText: t("music.status.transcribeMissingModels"), statusTone: "warning" });
+      return null;
+    }
     const picked = await deps.filePicker.pickAudioFile?.();
     if (!picked) return null;
     return runTranscription(picked.uri, get, set);
+  },
+
+  discardLastTranscribedScore: async () => {
+    await deps.songTextStore.remove(LAST_TRANSCRIBED_TEXT_ID).catch(() => {});
+    set({ lastTranscribedScore: null });
   },
 
   transcribeSong: async (song) => {
@@ -2373,12 +2466,9 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
   applyConvertedAbc: async (abc, suggestedCot) => {
     const { config, draft } = get();
     const previousAbc = draft.abc.trim().length > 0 ? draft.abc : null;
-    const nextScore: MusicScoreMode =
-      suggestedCot === "full" || suggestedCot === "melody" || suggestedCot === "off"
-        ? suggestedCot
-        : config.settings.score === "off"
-          ? "full"
-          : config.settings.score;
+    const nextScore = resolveScoreModeForAbc(abc, suggestedCot, config.settings.score);
+    const scoreChanged = nextScore !== config.settings.score;
+    previousScoreSnapshot = null;
     const nextConfig: MusicAddonConfig = {
       ...config,
       settings: { ...config.settings, score: nextScore },
@@ -2387,7 +2477,9 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
       config: nextConfig,
       draft: { ...draft, abc },
       previousAbc,
-      statusText: t("music.converter.applied"),
+      statusText: scoreChanged
+        ? t("music.converter.appliedWithScore", { mode: nextScore })
+        : t("music.converter.applied"),
       statusTone: "success",
     });
     await persistConfig(nextConfig).catch(() => {});
@@ -3236,10 +3328,13 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
     if (deps.engine.getSongScore && !deps.engine.isFake) {
       const res = await deps.engine.getSongScore(libraryId);
       if (res.ok && res.abc) {
+        const resolvedInput = res.inputAbc ?? inputAbc;
+        const canCompare =
+          res.hasOutputScore !== false && Boolean(resolvedInput && resolvedInput !== res.abc);
         return {
           ok: true,
           abc: res.abc,
-          inputAbc: res.inputAbc ?? inputAbc,
+          inputAbc: canCompare ? resolvedInput : null,
           textsMissing: false,
           notice: "",
         };
@@ -3289,7 +3384,12 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
       set({ songsStatusText: t("music.songs.melodyStripFailed", { reason }) });
       return res;
     }
-    await deps.sharer.copyText?.(t("music.songs.score"), res.abc);
+    const copied = (await deps.sharer.copyText?.(t("music.songs.score"), res.abc)) ?? false;
+    if (!copied) {
+      const errMsg = t("music.songs.copyFailed");
+      set({ songsStatusText: errMsg });
+      return { ok: false, abc: res.abc, errorMessage: errMsg };
+    }
     set({ songsStatusText: t("music.songs.melodyCopied") });
     return res;
   },
@@ -3339,24 +3439,44 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
   },
 
   useSongScoreInCreate: (abc) => {
-    set((s) => {
-      const fieldErrors = { ...s.fieldErrors };
-      delete fieldErrors.abc;
-      return {
-        draft: { ...s.draft, abc },
-        fieldErrors,
-        statusText: t("music.songs.scoreLoaded"),
-        statusTone: "success",
-      };
+    const s = get();
+    const fieldErrors = { ...s.fieldErrors };
+    delete fieldErrors.abc;
+    const nextScore = resolveScoreModeForAbc(abc, null, s.config.settings.score);
+    const scoreChanged = nextScore !== s.config.settings.score;
+    const nextConfig: MusicAddonConfig = scoreChanged
+      ? { ...s.config, settings: { ...s.config.settings, score: nextScore } }
+      : s.config;
+    set({
+      config: nextConfig,
+      draft: { ...s.draft, abc },
+      fieldErrors,
+      statusText: scoreChanged
+        ? t("music.songs.scoreLoadedWithMode", { mode: nextScore })
+        : t("music.songs.scoreLoaded"),
+      statusTone: "success",
     });
+    if (scoreChanged) {
+      void persistConfig(nextConfig).catch(() => {});
+    }
+    void get().refreshScoreSource();
   },
 
   loadSongTags: async (song) => {
     const libraryId = extractSongLibraryId(song);
     if (deps.engine.getSongTags) {
-      const res = await deps.engine.getSongTags(libraryId);
-      if (res.ok && res.tags) {
-        return { ok: true, tags: { ...res.tags, title: song.title }, errorMessage: null };
+      try {
+        const res = await deps.engine.getSongTags(libraryId);
+        if (res.ok && res.tags) {
+          return { ok: true, tags: { ...res.tags, title: song.title }, errorMessage: null };
+        }
+        const reason = res.errorMessage ?? t("music.error.engineFailed");
+        set({ songsStatusText: t("music.songs.tagsLoadFailed", { reason }) });
+        return { ok: false, tags: null, errorMessage: reason };
+      } catch (err) {
+        const reason = sanitizeMusicMessage(err instanceof Error ? err.message : String(err));
+        set({ songsStatusText: t("music.songs.tagsLoadFailed", { reason }) });
+        return { ok: false, tags: null, errorMessage: reason };
       }
     }
     return {
@@ -3384,8 +3504,14 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
       set({ songsStatusText: t("music.songs.tagsSaveFailed", { reason: validationErr }) });
       return { ok: false, title: null, errorMessage: validationErr };
     }
+    const cleanTitle = normalizeSongTitle(tags.title);
+    if (!cleanTitle) {
+      const msg = t("music.songs.renameInvalid");
+      set({ songsStatusText: t("music.songs.tagsSaveFailed", { reason: msg }) });
+      return { ok: false, title: null, errorMessage: msg };
+    }
     const cleanTags: MusicSongTags = {
-      title: tags.title.trim(),
+      title: cleanTitle,
       artist: tags.artist.trim(),
       album: tags.album.trim(),
       albumArtist: tags.albumArtist.trim(),
@@ -3408,10 +3534,15 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
         return res;
       }
     }
-    const renamed = await deps.songStore.rename(song.id, cleanTags.title);
+    const renamed = await deps.songStore.rename(song.id, cleanTitle).catch(() => null);
+    if (!renamed) {
+      const msg = t("music.songs.tagsSavedListFailed");
+      set({ songsStatusText: msg });
+      return { ok: false, title: null, errorMessage: msg };
+    }
     const songs = await deps.songStore.list();
     set({ songs, songsStatusText: t("music.songs.tagsSaved") });
-    return { ok: true, title: renamed?.title ?? cleanTags.title, errorMessage: null };
+    return { ok: true, title: renamed.title, errorMessage: null };
   },
 
   shareSong: async (song) => {
