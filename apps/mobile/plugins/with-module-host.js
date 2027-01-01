@@ -171,5 +171,6 @@ Object.assign(module.exports, {
   gradleBlock,
   injectBlock,
   syncFiles,
+  buildWorkerIfNeeded,
   requested,
 });

@@ -5164,7 +5164,7 @@ got the new notice. The banner for a chat with its own model was not looked at t
   phone. New songs get the phone's own time; songs that exist keep their names.
 
 ### 180. Changing one music sampling value switches "Guided" off for the others
-**Status:** Open. Seen on a phone in 0.4.1.19678 (2026-12-30) and in the code.
+**Status:** Fixed in code; not seen on a phone. Seen on a phone in 0.4.1.19678 (2026-12-30) and in the code.
 
 - With "Guided" or "Score fidelity", a changed value of the music sampling (Top-k 60, for example) makes all the others
   fall back to the values of "Creative": `buildMusicJobRequest` (`lib/music/types.ts`) fills them from
@@ -5173,7 +5173,7 @@ got the new notice. The banner for a chat with its own model was not looked at t
 - With no changed value the mode's own values are used.
 
 ### 181. A message names a "Convert ABC…" button that LODNARB does not have
-**Status:** Open, small. Seen on a phone in 0.4.1.19678 (2026-12-30).
+**Status:** Fixed in code: the button is there now. Seen on a phone in 0.4.1.19678 (2026-12-30).
 
 - "Use score length" with ordinary ABC says to convert it with "Convert ABC…" first. The text comes from YuE2, whose own
   app has that button.
@@ -5200,6 +5200,16 @@ got the new notice. The banner for a chat with its own model was not looked at t
 
 - When the finished message could not be stored, or the app left the screen, while the text was just being saved, only
   that save was awaited. Words that came after its start were missing. It is saved once more now (`running-answer.ts`).
+
+### 185. A song could start while a picture was being made
+**Status:** Fixed in code, tested with both real stores; not seen on a phone. Never in an app that was given out.
+
+- Songs and pictures both use the NPU, and only pictures claimed it. Now each claims it before the chat is put away and
+  gives it back when the chat is back (`lib/engine-modules/npu-guard.ts`). A song is refused with the reason while a
+  picture is made; a queued song waits and starts by itself. A picture is refused while a song runs or the queue is about
+  to start one. Paused and finished songs, and a queue that is held or waits for the phone to cool, do not block pictures.
+- Found with it: when the chat could not be put away for a queued song, giving the engine back started the next try at
+  once, without end. The queue tries again at its next own check instead.
 
 ## Existing parked issues
 

@@ -513,6 +513,21 @@ script was run on Linux on a PC, with the same NDK and a newer CMake (4.1.2).
   already name the Bestagon engine. If the engine was not built or cannot be used, the app is built without
   it and its notes say so.
 
+### Module host
+
+The program that runs modules the user installs, `liblodnarb_module_worker.so`, is one C file of this repository
+(`native/engine-modules/worker/`). `plugins/with-module-host.js` compiles it with the Android NDK during prebuild.
+
+```
+node apps/mobile/scripts/add-module-worker.js <manifest> [<manifest to write>]
+```
+
+adds it to the engine manifest with its SHA-256, this repository and the commit. That entry makes
+`build-release.ps1 -EngineManifest` put the module host into a `public` app; without it there is none. The gate then wants
+exactly this file in the app and gives it none of the exceptions for the NPU engine. Run the script with the same NDK as
+the build: another compiler makes other bytes, and the gate refuses them. On GitHub the option "With the native engine
+module host worker" does this. **Not run there yet.**
+
 ### Bestagon engine
 
 The Bestagon engine runs chat models on the phone's NPU without any Qualcomm

@@ -495,6 +495,14 @@ jobs:
           fi
           echo "note=$note" >> "$GITHUB_OUTPUT"
 
+      # The worker is compiled from this repository; its entry in the manifest puts the module host into the app.
+      - name: Add the module host
+        id: modules
+        if: inputs.module_host != false
+        run: |
+          node apps/mobile/scripts/add-module-worker.js "$RUNNER_TEMP/engine.json"
+          echo "manifest=$RUNNER_TEMP/engine.json" >> "$GITHUB_OUTPUT"
+
       # Memory: what a build of this app needs, and what Gradle does at once.
       - name: Prepare the machine
         run: bash scripts/ci-prepare.sh
@@ -515,8 +523,7 @@ jobs:
         shell: pwsh
         env:
           LODNARB_BUILD_NUMBERS: github
-          LODNARB_ENABLE_MODULE_HOST: ${{ inputs.module_host != false && '1' || '0' }}
-          ENGINE_MANIFEST: ${{ steps.music.outputs.manifest || steps.vulkan.outputs.manifest || steps.engine.outputs.manifest }}
+          ENGINE_MANIFEST: ${{ steps.modules.outputs.manifest || steps.music.outputs.manifest || steps.vulkan.outputs.manifest || steps.engine.outputs.manifest }}
           ORG_GRADLE_PROJECT_LODNARB_OFFICIAL_STORE_FILE: ${{ runner.temp }}/lodnarb-official.keystore
           ORG_GRADLE_PROJECT_LODNARB_OFFICIAL_STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ORG_GRADLE_PROJECT_LODNARB_OFFICIAL_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}

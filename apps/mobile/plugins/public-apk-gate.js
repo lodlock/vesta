@@ -39,6 +39,8 @@
 // The names of others and the marks of the SDK, QNN and GenieX still do. The
 // hash in the finished APK also shows that Gradle did not strip the files.
 //
+// The module host's worker (MODULE_WORKER, scripts/add-module-worker.js) is named there in the same way.
+//
 // The open DSP library imports HAP_debug_v2 by name. That is a function of the
 // phone's firmware, not a mark of the SDK, and is not looked for.
 //
@@ -87,10 +89,16 @@ const MUSIC_ENGINE_PAIR = {
 
 /** llama.cpp with Vulkan: a program for the phone's processor and nothing else. */
 const VULKAN_ENGINE = "libllama-vulkan-server.so";
+/**
+ * LODNARB's own module worker, from this repository. It starts modules the user installed and never touches the
+ * DSP itself, so none of the exceptions is for it.
+ */
+const MODULE_WORKER = "liblodnarb_module_worker.so";
 const ENGINES = {
   ...ENGINE_PAIR,
   ...MUSIC_ENGINE_PAIR,
   [VULKAN_ENGINE]: { machine: 183, contains: ["ggml_vulkan", "libvulkan.so"] },
+  [MODULE_WORKER]: { machine: 183, contains: ["lodnarb_module_get_api_v2", "LODNARB_PARENT_PID"] },
 };
 const hasPair = (engines) => [...engines.keys()].some((file) => Object.hasOwn(ENGINE_PAIR, path.posix.basename(file)));
 /** The app's file -> the SHA-256 of the text. */
@@ -227,7 +235,7 @@ function inspectFile(file, bytes, engines = new Map()) {
     const engine = engines.get(file);
     let publicEngine = false;
     let musicEngine = null;
-    if (!engine && (name === VULKAN_ENGINE || Object.hasOwn(MUSIC_ENGINE_PAIR, name))) {
+    if (!engine && (name === VULKAN_ENGINE || name === MODULE_WORKER || Object.hasOwn(MUSIC_ENGINE_PAIR, name))) {
       add("ENGINE", "is in the APK but not in an engine manifest");
     }
     if (engine) {
@@ -347,7 +355,7 @@ async function main(argv, out = console) {
   return 0;
 }
 
-module.exports = { inspectFile, inspectApk, parseEngineManifest, main, REQUIRED, GPU_LIBRARY, EXCUSED, ENGINE_PAIR, MUSIC_ENGINE_PAIR, MUSIC_PINS, MUSIC_LICENSE_DIR, MUSIC_CALLBACK, licenseFiles, VULKAN_ENGINE };
+module.exports = { inspectFile, inspectApk, parseEngineManifest, main, REQUIRED, GPU_LIBRARY, EXCUSED, ENGINE_PAIR, MUSIC_ENGINE_PAIR, MUSIC_PINS, MUSIC_LICENSE_DIR, MUSIC_CALLBACK, licenseFiles, VULKAN_ENGINE, MODULE_WORKER };
 
 if (require.main === module) {
   main(process.argv.slice(2)).then(

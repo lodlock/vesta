@@ -489,6 +489,7 @@ export function createMusicSongsComponent(
     const songs = useMusicAddonStore((s) => s.songs);
     const unfinishedSongs = useMusicAddonStore((s) => s.unfinishedSongs);
     const queue = useMusicAddonStore((s) => s.queue);
+    const waitingForImage = useMusicAddonStore((s) => s.waitingForImage);
     const fixInfoBySongId = useMusicAddonStore((s) => s.fixInfoBySongId);
     const playback = useMusicAddonStore((s) => s.playback);
     const isRunning = useMusicAddonStore((s) => s.isRunning);
@@ -599,6 +600,8 @@ export function createMusicSongsComponent(
         ? t("music.queue.empty")
         : queue.held
           ? t("music.queue.held")
+          : waitingForImage
+            ? t("music.queue.waitingImage", { count: queue.items.length })
           : queue.hostWait
             ? t("music.queue.waitingChat", { count: queue.items.length })
             : t("music.queue.waitingCool", { count: queue.items.length });

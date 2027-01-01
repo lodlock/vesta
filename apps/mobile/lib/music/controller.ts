@@ -10,6 +10,8 @@ import {
   type ChatSuspendToken,
 } from "./chat-suspender";
 import type { ModelHashProgress } from "../bigmoe/model-hash";
+import { acquireNpuOwner, releaseNpuOwner } from "../engine-modules/npu-guard";
+import { t } from "../strings";
 import type { MusicEngine, MusicEngineError, MusicEngineState, MusicJobResult } from "./engine";
 import {
   noopMusicLogger,
@@ -192,6 +194,8 @@ export type MusicRunOutcome =
       kind: "suspend_failed";
       jobId: string;
       error: string;
+      /** Something else uses the NPU, and `error` is the whole sentence: the chat was not touched. */
+      npuTaken?: boolean;
     }
   | {
       kind: "suspend_cancelled";
@@ -413,6 +417,14 @@ export async function resolveCompletedSongMeta(
   return { modelId, seed, steps, score, guidance, styleBytes, lyricsBytes, abcBytes };
 }
 
+/** The claim for one job, or the outcome that says who has the NPU. */
+function claimNpu(jobId: string): MusicRunOutcome | null {
+  const claim = acquireNpuOwner("music", jobId);
+  if (claim.ok) return null;
+  const error = t(claim.owner.kind === "image" ? "music.error.imageRunning" : "music.status.busy");
+  return { kind: "suspend_failed", jobId, error, npuTaken: true };
+}
+
 export class MusicController {
   private readonly engine: MusicEngine;
   private readonly suspender: ChatEngineSuspender;
@@ -473,6 +485,8 @@ export class MusicController {
 
     const jobId = this.nextJobId();
     const request = buildMusicJobRequest(jobId, settings, draft);
+    const refused = claimNpu(jobId);
+    if (refused) return refused;
     this.activeJobId = jobId;
     this.cancelRequested = false;
 
@@ -821,6 +835,7 @@ export class MusicController {
       this.activeJobId = null;
       this.cancelRequested = false;
       this.pauseRequested = false;
+      releaseNpuOwner("music", jobId);
       if (outcome && outcome.kind !== "suspend_failed" && outcome.kind !== "suspend_cancelled") {
         outcome.restoreError = restoreError;
         if (restoreErrorKind !== null) {
@@ -863,6 +878,8 @@ export class MusicController {
       return { kind: "busy" };
     }
     const jobId = this.nextJobId();
+    const refused = claimNpu(jobId);
+    if (refused) return refused;
     this.activeJobId = jobId;
     this.cancelRequested = false;
     this.pauseRequested = false;
@@ -1095,6 +1112,7 @@ export class MusicController {
       this.activeJobId = null;
       this.cancelRequested = false;
       this.pauseRequested = false;
+      releaseNpuOwner("music", jobId);
       if (outcome && outcome.kind !== "suspend_failed" && outcome.kind !== "suspend_cancelled") {
         outcome.restoreError = restoreError;
         if (restoreErrorKind !== null) outcome.restoreErrorKind = restoreErrorKind;

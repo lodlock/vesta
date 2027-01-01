@@ -158,6 +158,19 @@ describe("public APK gate", () => {
     });
   });
 
+  it("accepts the module worker only as the file that was built, and without any exception", async () => {
+    const file = `lib/arm64-v8a/${gate.MODULE_WORKER}`;
+    const text = "lodnarb_module_get_api_v2 LODNARB_PARENT_PID";
+    const built = elf(AARCH64, text);
+    const named = (bytes: Buffer) => gate.parseEngineManifest([{ ...entry(file, bytes), source: "https://github.com/lodlock/vesta" }]);
+    expect(await rules({ [file]: built }, named(built))).toEqual([]);
+    expect(await rules({ [file]: built })).toEqual([`ENGINE ${file}`]);
+    expect(await rules({ [file]: elf(AARCH64, `${text} x`) }, named(built))).toEqual([`ENGINE ${file}`]);
+    expect(await rules({}, named(built))).toEqual([`MISSING ${file}`]);
+    const dsp = elf(AARCH64, `${text} remote_handle64_open`);
+    expect(await rules({ [file]: dsp }, named(dsp))).toEqual([`CONTENT ${file}`]);
+  });
+
   it("wants every licence text of the engine, unchanged, and only with the engine", async () => {
     const htp = elf(HEXAGON, `htp_iface ${path.posix.basename(ENGINE)}`);
     const pair = { [ENGINE]: htp, [SERVER]: SERVER_BYTES };

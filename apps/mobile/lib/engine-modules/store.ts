@@ -702,13 +702,11 @@ export const useModuleHostStore = create<ModuleHostStoreState>((set, get) => ({
       });
       return;
     }
-    const musicState = useMusicAddonStore.getState();
-    // OPEN(music-parity): queueLength is fixed to 0 until music-parity exposes queued songs.
-    const musicBusy = isMusicStateBusy({
-      status: musicState.engineState?.status,
-      queueLength: 0,
-    });
-    if (musicBusy) {
+    const musicBusy = () => {
+      const { engineState, queue } = useMusicAddonStore.getState();
+      return isMusicStateBusy({ status: engineState?.status, queue });
+    };
+    if (musicBusy()) {
       set({ imageStatusText: t("images.status.musicRunning") });
       return;
     }
@@ -723,6 +721,13 @@ export const useModuleHostStore = create<ModuleHostStoreState>((set, get) => ({
     const claim = acquireNpuOwner("image", jobId);
     if (!claim.ok) return;
     set({ imageRunning: true, imageCancelRequested: false, imageProgress: null, imageStatusText: "", imageWarningText: null });
+    // The queue as it is now: the phone may have cooled since the list was read. Giving the claim back starts its song.
+    await useMusicAddonStore.getState().refreshQueue();
+    if (musicBusy()) {
+      set({ imageRunning: false, imageStatusText: t("images.status.musicRunning") });
+      releaseNpuOwner("image", jobId);
+      return;
+    }
     // S3: Reset cancel flag ONCE at Create (never inside runJob).
     // V5: Check worker thread is free BEFORE suspending chat.
     const threadBusy = await native.isWorkerThreadBusy().catch(() => false);
@@ -757,11 +762,12 @@ export const useModuleHostStore = create<ModuleHostStoreState>((set, get) => ({
       }));
 
       const controller = new ImageJobController({
-        isMusicRunning: () => {
-          const ms = useMusicAddonStore.getState();
-          return isMusicStateBusy({ status: ms.engineState?.status, queueLength: 0 });
+        // The claim keeps songs out from here on. A song added to the queue meanwhile waits for this picture.
+        isMusicRunning: () => isMusicStateBusy({ status: useMusicAddonStore.getState().engineState?.status }),
+        suspendChat: (id) => {
+          if (suspender.isBusy()) throw new Error(t("images.status.chatBusy"));
+          return suspender.suspend({ jobId: id, device: active.usesHtp ? "npu" : "cpu" });
         },
-        suspendChat: (id) => suspender.suspend({ jobId: id, device: active.usesHtp ? "npu" : "cpu" }),
         restoreChat: (tok) => suspender.restore(tok),
         readMemory: () => ({
           totalBytes: mem.totalBytes,
@@ -882,8 +888,8 @@ export const useModuleHostStore = create<ModuleHostStoreState>((set, get) => ({
       const msg = sanitizeImageMessage(err instanceof Error ? err.message : String(err));
       set({ imageStatusText: msg });
     } finally {
-      releaseNpuOwner("image", jobId);
       set({ imageRunning: false, imageProgress: null });
+      releaseNpuOwner("image", jobId);
     }
   },
 

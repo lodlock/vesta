@@ -56,6 +56,7 @@ type Case = {
   prebuild: string; // regen:<dir> | noop | fail
   gradle: string; // ok:<apk>:<code> | nobump:<apk> | fail | throw
   pwshOnly?: boolean;
+  engines?: string; // a stage file for -EngineManifest
   pin?: "release" | "other" | "none"; // apps/mobile/signing/release-cert.sha256; default release
   signing?: "official" | "community" | "development"; // -Signing; default official
   signer?: string; // the digest the fake apksigner reports; default RELEASE_CERT
@@ -80,7 +81,7 @@ type Result = {
   creds: string[];
 };
 
-const MANAGED = ["LODNARB_ENABLE_NPU", "LODNARB_ENABLE_ROUTER", "LODNARB_SCHEDULING_ONLY", "LODNARB_PUBLIC_BUILD", "LODNARB_ENABLE_BIGMOE", "LODNARB_ENABLE_VULKAN", "LODNARB_ENABLE_MUSIC", "LODNARB_MUSIC_AAR_DIR", "LODNARB_ENABLE_MODULE_HOST", "LODNARB_PREBUILD_RUN", ...CREDENTIAL_ENV];
+const MANAGED = ["LODNARB_ENABLE_NPU", "LODNARB_ENABLE_ROUTER", "LODNARB_SCHEDULING_ONLY", "LODNARB_PUBLIC_BUILD", "LODNARB_ENABLE_BIGMOE", "LODNARB_ENABLE_VULKAN", "LODNARB_ENABLE_MUSIC", "LODNARB_MUSIC_AAR_DIR", "LODNARB_ENABLE_MODULE_HOST", "LODNARB_MODULE_WORKER_DIR", "LODNARB_PREBUILD_RUN", ...CREDENTIAL_ENV];
 
 let root = "";
 const stage: Record<string, string> = {};
@@ -137,6 +138,18 @@ beforeAll(async () => {
   stage.default = await generateTree(path.join(root, "stage-default"), { ...DEFAULT_ENV, LODNARB_PREBUILD_RUN: RUN });
   stage.public = await generateTree(path.join(root, "stage-public"), { ...PUBLIC_ENV, LODNARB_PREBUILD_RUN: RUN });
   stage.publicApk = await apk(path.join(root, "public.apk"), 1101, SHA, PUBLIC_FEATURES, OFFICIAL_SIGNING, undefined, publicFiles());
+  // With the module host, which the manifest asks for.
+  const worker = Buffer.concat([Buffer.alloc(64), Buffer.from("lodnarb_module_get_api_v2 LODNARB_PARENT_PID")]);
+  worker.writeUInt32BE(0x7f454c46, 0);
+  worker[4] = 2;
+  worker[5] = 1;
+  worker.writeUInt16LE(183, 18);
+  const workerPath = "lib/arm64-v8a/liblodnarb_module_worker.so";
+  stage.publicModulesApk = await apk(path.join(root, "public-modules.apk"), 1101, SHA, PUBLIC_FEATURES, OFFICIAL_SIGNING, undefined, { ...publicFiles(), [workerPath]: worker });
+  stage.modulesManifest = path.join(root, "modules.json");
+  fs.writeFileSync(stage.modulesManifest, JSON.stringify([
+    { path: workerPath, sha256: require("crypto").createHash("sha256").update(worker).digest("hex"), source: "https://github.com/lodlock/vesta", commit: SHA },
+  ]));
   // Stamped and signed as public, but with a Qualcomm library in it.
   stage.publicQnnApk = await apk(path.join(root, "public-qnn.apk"), 1101, SHA, PUBLIC_FEATURES, OFFICIAL_SIGNING, undefined, {
     ...publicFiles(),
@@ -197,6 +210,10 @@ function harness(cases: Case[], shell: string): string {
       fs.mkdirSync(path.join(mobile, "signing"), { recursive: true });
       fs.writeFileSync(path.join(mobile, "signing", "release-cert.sha256"), `${pin === "release" ? RELEASE_CERT : OTHER_CERT}\n`);
     }
+    if (c.engines) {
+      fs.mkdirSync(path.join(mobile, "plugins"), { recursive: true });
+      fs.writeFileSync(path.join(mobile, "plugins", "with-module-host.js"), "");
+    }
     const trace = path.join(caseDir, "trace.txt");
     const creds = path.join(caseDir, "creds.txt");
     const signing = c.signing ?? "official";
@@ -239,7 +256,8 @@ function harness(cases: Case[], shell: string): string {
       gradleBody = "throw 'gradle exploded'";
     }
 
-    const setEnv = Object.entries(c.env)
+    // One shell runs all cases: a switch that one case sets must not reach the next.
+    const setEnv = Object.entries<EnvSpec[string]>({ LODNARB_ENABLE_MODULE_HOST: { absent: true }, LODNARB_MODULE_WORKER_DIR: { absent: true }, ...c.env })
       .map(([k, v]) =>
         "absent" in v
           ? `Remove-Item -LiteralPath 'Env:${k}' -ErrorAction SilentlyContinue`
@@ -253,7 +271,7 @@ function harness(cases: Case[], shell: string): string {
       `$env:FAKE_SIGNER_DIGEST = ${psq(c.signer === "debug" ? OTHER_CERT : (c.signer ?? RELEASE_CERT))}; $env:FAKE_SIGNER_DN = ${psq(c.signer === "debug" ? "CN=Android Debug, O=Android, C=US" : "CN=Test")}`,
       // What each later step can see of the injected credentials, and how Gradle was asked to run.
       "$recCreds = { param($what, $ctx) Add-Content -LiteralPath $cr -Value (\"$what OPW=\" + $env:ORG_GRADLE_PROJECT_LODNARB_OFFICIAL_STORE_PASSWORD + '|OKPW=' + $env:ORG_GRADLE_PROJECT_LODNARB_OFFICIAL_KEY_PASSWORD + '|CPW=' + $env:ORG_GRADLE_PROJECT_LODNARB_COMMUNITY_STORE_PASSWORD + '|MODE=' + $ctx.Signing + '|NODAEMON=' + $ctx.NoDaemon) }.GetNewClosure()",
-      "$rec = { param($what) Add-Content -LiteralPath $t -Value (\"$what NPU=\" + $env:LODNARB_ENABLE_NPU + '|ROUTER=' + $env:LODNARB_ENABLE_ROUTER + '|SCHED=' + (Test-Path Env:LODNARB_SCHEDULING_ONLY) + $(if ($env:LODNARB_PUBLIC_BUILD) { '|PUBLIC=' + $env:LODNARB_PUBLIC_BUILD }) + '|RUN=' + $env:LODNARB_PREBUILD_RUN) }.GetNewClosure()",
+      "$rec = { param($what) Add-Content -LiteralPath $t -Value (\"$what NPU=\" + $env:LODNARB_ENABLE_NPU + '|ROUTER=' + $env:LODNARB_ENABLE_ROUTER + '|SCHED=' + (Test-Path Env:LODNARB_SCHEDULING_ONLY) + $(if ($env:LODNARB_PUBLIC_BUILD) { '|PUBLIC=' + $env:LODNARB_PUBLIC_BUILD }) + $(if ($env:LODNARB_ENABLE_MODULE_HOST) { '|MODULES=' + $env:LODNARB_ENABLE_MODULE_HOST + $env:LODNARB_MODULE_WORKER_DIR }) + '|RUN=' + $env:LODNARB_PREBUILD_RUN) }.GetNewClosure()",
       `$steps = @{`,
       `  Prebuild = { param($ctx) & $rec 'prebuild'; ${prebuildBody} }.GetNewClosure()`,
       `  Gradle = { param($ctx) & $rec 'gradle'; & $recCreds 'gradle' $ctx; ${gradleBody} }.GetNewClosure()`,
@@ -263,7 +281,7 @@ function harness(cases: Case[], shell: string): string {
       setEnv,
       "$before = Snap",
       `Set-Location -LiteralPath ${psq(caseDir)}; $cwdBefore = (Get-Location).Path`,
-      `$out = & $script -Profile ${c.profile ?? "full"} ${c.dryRun ? "-DryRun " : ""}-Signing ${signing} ${flags}-MobileRoot $m -RunToken '${RUN}' -StepOverrides $steps *>&1 | Out-String -Width 4096`,
+      `$out = & $script -Profile ${c.profile ?? "full"} ${c.dryRun ? "-DryRun " : ""}-Signing ${signing} ${flags}${c.engines ? `-EngineManifest ${psq(stage[c.engines])} ` : ""}-MobileRoot $m -RunToken '${RUN}' -StepOverrides $steps *>&1 | Out-String -Width 4096`,
       "$code = $LASTEXITCODE",
       "$after = Snap",
       // [string]: 5.1's ConvertTo-Json serializes Get-Content's note properties.
@@ -307,6 +325,10 @@ const ENV0: EnvSpec = { LODNARB_ENABLE_NPU: { absent: true }, LODNARB_ENABLE_ROU
 
 const CASES: Case[] = [
   { name: "public", profile: "public", env: ENV0, prebuild: "regen:public", gradle: "ok:publicApk:1101" },
+  // A shell's own switch and folder count for nothing: only the manifest puts the module host in.
+  { name: "public-modules", profile: "public", env: { ...ENV0, LODNARB_MODULE_WORKER_DIR: { value: "elsewhere" } }, engines: "modulesManifest", prebuild: "regen:public", gradle: "ok:publicModulesApk:1101" },
+  { name: "public-modules-missing", profile: "public", env: ENV0, engines: "modulesManifest", prebuild: "regen:public", gradle: "ok:publicApk:1101" },
+  { name: "public-modules-by-shell", profile: "public", env: { ...ENV0, LODNARB_ENABLE_MODULE_HOST: { value: "1" } }, prebuild: "regen:public", gradle: "ok:publicApk:1101" },
   { name: "public-with-qualcomm", profile: "public", env: ENV0, prebuild: "regen:public", gradle: "ok:publicQnnApk:1101" },
   {
     name: "success",
@@ -560,6 +582,17 @@ describeIfShell.each(SHELLS.length > 0 ? SHELLS : ["no PowerShell here"])("scrip
     expect(bad.output).toContain("NAME: lib/arm64-v8a/libQnnHtp.so");
     expect(bad.output).toContain("must not be published");
     expect(bad.output).not.toContain("OK:");
+  });
+
+  it("public: the manifest puts the module host in, and its worker must be in the APK", () => {
+    const r = get("public-modules");
+    expect([r.exit, r.output]).toEqual([0, expect.stringContaining("PUBLIC GATE: passed")]);
+    expect(r.trace[0]).toContain("|MODULES=1|");
+    const missing = get("public-modules-missing");
+    expect(missing.exit).not.toBe(0);
+    expect(missing.output).toContain("MISSING: lib/arm64-v8a/liblodnarb_module_worker.so");
+    expect(get("public-modules-by-shell").exit).toBe(0);
+    expect(get("public-modules-by-shell").trace[0]).not.toContain("MODULES");
   });
 
   it("a release build with no pinned certificate fails closed", () => {

@@ -4,6 +4,7 @@ import {
   canStartMusic,
   getNpuOwner,
   isMusicStateBusy,
+  onNpuOwnerChange,
   releaseNpuOwner,
   resetNpuGuardForTests,
 } from "../npu-guard";
@@ -32,13 +33,27 @@ describe("R8 shared NPU guard (images and music exclude each other)", () => {
     expect(canStartImage().allowed).toBe(true);
   });
 
-  it("treats running, cancelling, queued, saving, and paused songs as busy", () => {
-    expect(isMusicStateBusy({ status: "idle", queueLength: 0 })).toBe(false);
-    expect(isMusicStateBusy({ status: "running", queueLength: 0 })).toBe(true);
-    expect(isMusicStateBusy({ status: "cancelling", queueLength: 0 })).toBe(true);
-    expect(isMusicStateBusy({ status: "paused", queueLength: 0 })).toBe(true);
-    expect(isMusicStateBusy({ status: "saving", queueLength: 0 })).toBe(true);
-    expect(isMusicStateBusy({ status: "idle", queueLength: 2 })).toBe(true);
-    expect(isMusicStateBusy({ status: "completed", queueLength: 0 })).toBe(false);
+  it("treats a running or cancelling song as busy, and a queue that is about to start", () => {
+    const queue = { items: [1], held: false, cool: true };
+    for (const status of ["running", "cancelling"]) expect(isMusicStateBusy({ status })).toBe(true);
+    for (const status of ["idle", "completed", "paused", "failed", null]) expect(isMusicStateBusy({ status })).toBe(false);
+    expect(isMusicStateBusy({ status: "idle", queue })).toBe(true);
+    expect(isMusicStateBusy({ status: "idle", queue: { ...queue, items: [] } })).toBe(false);
+    expect(isMusicStateBusy({ status: "idle", queue: { ...queue, held: true } })).toBe(false);
+    expect(isMusicStateBusy({ status: "idle", queue: { ...queue, cool: false } })).toBe(false);
+  });
+
+  it("gives back only one's own claim, and tells of each change", () => {
+    const seen: (string | null)[] = [];
+    const stop = onNpuOwnerChange((owner) => { seen.push(owner?.jobId ?? null); });
+    acquireNpuOwner("music", "a");
+    acquireNpuOwner("music", "b");
+    releaseNpuOwner("music", "b");
+    releaseNpuOwner("image", "a");
+    expect(getNpuOwner()?.jobId).toBe("a");
+    releaseNpuOwner("music", "a");
+    stop();
+    acquireNpuOwner("image", "c");
+    expect(seen).toEqual(["a", null]);
   });
 });

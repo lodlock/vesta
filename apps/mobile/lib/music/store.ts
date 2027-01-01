@@ -69,6 +69,7 @@ import {
   type MusicRecoveryOutcome,
 } from "./recovery";
 import { currentEngineOwner, onEngineReleased, type EngineClaim } from "../llm/engine-owner";
+import { acquireNpuOwner, getNpuOwner, onNpuOwnerChange, releaseNpuOwner } from "../engine-modules/npu-guard";
 import { eventLogSafeMusicFields, sanitizeMusicMessage, type MusicLogEntry, type MusicLogger } from "./privacy";
 import { extractSongLibraryId, normalizeSongTitle, sqliteMusicSongStore, type MusicSongStore } from "./songs";
 import {
@@ -488,6 +489,7 @@ let unsubEngine: (() => void) | null = null;
 let unsubModels: (() => void) | null = null;
 let unsubPlayer: (() => void) | null = null;
 let unsubOwnerRelease: (() => void) | null = null;
+let unsubNpuOwner: (() => void) | null = null;
 let hydratePromise: Promise<void> | null = null;
 
 interface PendingTransfer {
@@ -978,6 +980,23 @@ const EMPTY_QUEUE: MusicQueueState = {
 };
 
 let queueToken: ChatSuspendToken | null = null;
+/** The queue's claim on the NPU: from before the chat is put away until it is back, over all songs in a row. */
+let queueNpuJobId: string | null = null;
+/** The queue puts the chat away itself. If that fails, its own release must not start the next try at once, without end. */
+let queueSuspending = false;
+
+function releaseQueueNpu(): void {
+  if (queueNpuJobId === null) return;
+  const jobId = queueNpuJobId;
+  queueNpuJobId = null;
+  releaseNpuOwner("music", jobId);
+}
+
+/** Why a song did not start, when the chat could not be put away or something else uses the NPU. */
+const notStartedText = (o: Extract<MusicRunOutcome, { kind: "suspend_failed" }>) => ({
+  statusTone: o.npuTaken ? "warning" as const : "danger" as const,
+  statusText: o.npuTaken ? o.error : t("music.status.suspendFailed", { reason: o.error }),
+});
 let queueJobId: string | null = null;
 let pendingFinishedQueueJobId: string | null = null;
 let queueActionChain: Promise<unknown> = Promise.resolve();
@@ -1027,6 +1046,7 @@ async function restoreQueueChatUnlocked(
       });
     }
   }
+  releaseQueueNpu();
   if (restoreErrorKind === "no_room") {
     // Keep the active-song marker on disk so the next chat load retries restoring (brief 086 Q2).
     allowMusicRecoveryRetry();
@@ -1092,6 +1112,12 @@ async function admitQueueIfReadyUnlocked(
 ): Promise<{ admitted: boolean; reason?: string; note?: string }> {
   const queue = await get().refreshQueue();
   const native = deps.engine as { setAdmitReason?: (r: string | null) => Promise<void> };
+  // Before the chat is asked: it is put away for the picture too, and that is not an answer being written.
+  if (getNpuOwner()?.kind === "image") {
+    await native.setAdmitReason?.("waiting for an image to finish").catch(() => undefined);
+    if (nowId) useMusicAddonStore.setState({ statusText: t("music.error.imageRunning"), statusTone: "warning" });
+    return { admitted: false, reason: "image_running" };
+  }
   if (currentEngineOwner() !== null || deps.suspender.isBusy?.()) {
     await native.setAdmitReason?.("waiting for the current chat answer to finish").catch(() => undefined);
     return { admitted: false, reason: "chat_busy" };
@@ -1112,13 +1138,20 @@ async function admitQueueIfReadyUnlocked(
   const targetItem = (nowId ? queue.items.find((q) => q.id === nowId) : undefined) ?? queue.items[0];
   const targetId = targetItem.id;
   if (queueToken === null) {
+    const claim = acquireNpuOwner("music", `queue:${targetId}`);
+    if (!claim.ok) return { admitted: false, reason: claim.owner.kind === "image" ? "image_running" : "running" };
+    queueNpuJobId = claim.claim.jobId;
+    queueSuspending = true;
     try {
       queueToken = await deps.suspender.suspend({
         jobId: targetId,
         device: get().config.settings.device,
       });
     } catch {
+      releaseQueueNpu();
       return { admitted: false, reason: "suspend_failed" };
+    } finally {
+      queueSuspending = false;
     }
     await saveActiveSongMarker({
       jobId: targetId,
@@ -1162,7 +1195,15 @@ async function admitQueueIfReadyUnlocked(
 }
 
 async function handleQueuedJobFinished(engineState: MusicEngineState): Promise<void> {
-  return enqueueQueueAction(async () => {
+  return enqueueQueueAction(() => finishQueuedJob(engineState).catch(async (err) => {
+    // Whatever went wrong while the song was stored: the chat comes back and the NPU is free.
+    pendingFinishedQueueJobId = null;
+    await restoreQueueChatUnlocked(sanitizeMusicMessage(err instanceof Error ? err.message : String(err)));
+  }));
+}
+
+async function finishQueuedJob(engineState: MusicEngineState): Promise<void> {
+  {
     const finishedJobId = engineState.jobId;
     if (!finishedJobId) {
       pendingFinishedQueueJobId = null;
@@ -1362,7 +1403,7 @@ async function handleQueuedJobFinished(engineState: MusicEngineState): Promise<v
             ? t("music.status.cancelled")
             : t("music.status.idle");
     await restoreQueueChatUnlocked(null, endBase);
-  });
+  }
 }
 
 export interface MusicStoreState {
@@ -1378,6 +1419,8 @@ export interface MusicStoreState {
   unsavedSongs: PendingUnsavedSong[];
   unfinishedSongs: MusicUnfinishedSong[];
   queue: MusicQueueState;
+  /** A picture is being made, so songs in the queue wait. */
+  waitingForImage: boolean;
   fixInfoBySongId: Record<string, MusicFixAvailability>;
   isPausable: boolean;
   playback: MusicPlaybackState;
@@ -1517,6 +1560,7 @@ function attachSubscriptions(): void {
   unsubModels?.();
   unsubPlayer?.();
   unsubOwnerRelease?.();
+  unsubNpuOwner?.();
   unsubEngine = deps.engine.subscribe
     ? deps.engine.subscribe((engineState) => {
         if (engineState.admitRequested) {
@@ -1564,7 +1608,13 @@ function attachSubscriptions(): void {
   unsubPlayer = deps.player.subscribe((playback) => {
     useMusicAddonStore.setState({ playback });
   });
+  unsubNpuOwner = onNpuOwnerChange((owner, before) => {
+    useMusicAddonStore.setState({ waitingForImage: owner?.kind === "image" });
+    const s = useMusicAddonStore.getState();
+    if (owner === null && before?.kind === "image" && s.queue.items.length > 0 && !s.queue.held) void s.admitQueueIfReady();
+  });
   unsubOwnerRelease = onEngineReleased(() => {
+    if (queueSuspending) return;
     const s = useMusicAddonStore.getState();
     if (!s.isRunning && controller.currentJobId === null && s.queue.items.length > 0 && !s.queue.held) {
       void s.admitQueueIfReady();
@@ -1653,6 +1703,8 @@ export function resetMusicDependenciesForTests(): void {
   unsubModels?.();
   unsubPlayer?.();
   unsubOwnerRelease?.();
+  unsubNpuOwner?.();
+  unsubNpuOwner = null;
   unsubEngine = null;
   unsubModels = null;
   unsubPlayer = null;
@@ -1660,6 +1712,8 @@ export function resetMusicDependenciesForTests(): void {
   hydratePromise = null;
   pendingTransfer = null;
   queueToken = null;
+  releaseQueueNpu();
+  queueSuspending = false;
   queueJobId = null;
   pendingFinishedQueueJobId = null;
   queueActionChain = Promise.resolve();
@@ -1687,6 +1741,7 @@ export function resetMusicDependenciesForTests(): void {
     unsavedSongs: [],
     unfinishedSongs: [],
     queue: EMPTY_QUEUE,
+    waitingForImage: false,
     fixInfoBySongId: {},
     isPausable: false,
     playback: IDLE_PLAYBACK,
@@ -1850,8 +1905,7 @@ async function runTranscription(
         isRunning: false,
         isPausable: false,
         progressText: "",
-        statusTone: "danger",
-        statusText: t("music.status.suspendFailed", { reason: outcome.error }),
+        ...notStartedText(outcome),
       });
       return null;
     }
@@ -1893,6 +1947,7 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
   unsavedSongs: [],
   unfinishedSongs: [],
   queue: EMPTY_QUEUE,
+  waitingForImage: false,
   fixInfoBySongId: {},
   isPausable: false,
   playback: IDLE_PLAYBACK,
@@ -2577,8 +2632,7 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
         isRunning: false,
         isPausable: false,
         progressText: "",
-        statusTone: "danger",
-        statusText: t("music.status.suspendFailed", { reason: outcome.error }),
+        ...notStartedText(outcome),
       });
     } else if (outcome.kind === "busy") {
       set({
@@ -2945,8 +2999,7 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
         isRunning: false,
         isHashing: false,
         progressText: "",
-        statusTone: "danger",
-        statusText: t("music.status.suspendFailed", { reason: outcome.error }),
+        ...notStartedText(outcome),
       });
     } else if (outcome.kind === "busy") {
       set({
@@ -3067,6 +3120,8 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
         statusTone: outcome.error.code === "nothing_to_fix" ? "success" : "danger",
         statusText: formatRestore(formatEngineError(outcome.error), outcome.restoreError, outcome.restoreErrorKind),
       });
+    } else if (outcome.kind === "suspend_failed") {
+      set({ isRunning: false, isPausable: false, unfinishedSongs, progressText: "", ...notStartedText(outcome) });
     } else {
       set({ isRunning: false, isPausable: false, unfinishedSongs, progressText: "" });
     }
@@ -3213,6 +3268,8 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
         statusTone: "danger",
         statusText: formatRestore(formatEngineError(outcome.error), outcome.restoreError, outcome.restoreErrorKind),
       });
+    } else if (outcome.kind === "suspend_failed") {
+      set({ isRunning: false, isPausable: false, progressText: "", ...notStartedText(outcome) });
     } else {
       set({ isRunning: false, isPausable: false, progressText: "" });
     }
