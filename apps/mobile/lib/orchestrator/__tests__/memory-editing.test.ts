@@ -46,7 +46,6 @@ jest.mock("../../storage/database", () => ({
   getTopMemories: jest.fn(async () => mockRows),
   findMemoryByContent: jest.fn(),
   bumpMemoryAccess: jest.fn(),
-  decayMemories: jest.fn(),
   deleteMemory: jest.fn(async (id: string) => {
     mockRows = mockRows.filter((r) => r.id !== id);
   }),

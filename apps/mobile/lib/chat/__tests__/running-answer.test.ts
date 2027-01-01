@@ -160,3 +160,23 @@ it("opens the chat that was on screen, and shows all of a long one", async () =>
   expect((await app.db.getLatestConversation("gone"))?.id).toBe("c2");
   expect((await app.db.getMessages("c1")).at(-1)?.id).toBe("u80");
 });
+
+it.each([
+  ["the finished message could not be stored", "end"],
+  ["the app leaves the screen", "leave"],
+])("saves the newest words too when a write is still under way: %s", async (_, how) => {
+  const app = boot();
+  await app.db.saveFirstMessage(user("u1", "c1"));
+  const real = mockDb!.runAsync;
+  let free!: () => void;
+  const gate = new Promise<void>((r) => { free = r; });
+  mockDb!.runAsync = async (...args: Parameters<typeof real>) => { await gate; return real(...args); };
+  const keeper = app.run.keepAnswer("a1", "c1", () => undefined);
+  keeper.add("One. ");
+  await settle();
+  keeper.add("Two. ");
+  const done = how === "end" ? keeper.end(false) : app.run.saveRunningAnswerNow();
+  free();
+  await done;
+  expect(rows()).toMatchObject([{ content: "One. Two. " }]);
+});

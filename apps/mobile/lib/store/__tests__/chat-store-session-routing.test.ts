@@ -51,7 +51,6 @@ jest.mock("../../orchestrator/orchestrator", () => ({
   processMessage: jest.fn(),
   executeToolCall: jest.fn(),
 }));
-jest.mock("../../orchestrator/memory-manager", () => ({ runMemoryDecay: jest.fn() }));
 jest.mock("../../orchestrator/session-warmer", () => ({ warmSessionCache: jest.fn() }));
 jest.mock("../../llm/session-cache", () => ({ clearPrefixSessionCache: jest.fn() }));
 jest.mock("../../llm/perf-config", () => ({

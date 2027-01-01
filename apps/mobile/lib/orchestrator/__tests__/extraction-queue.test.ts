@@ -47,7 +47,6 @@ jest.mock("../../storage/database", () => ({
   getTopMemories: jest.fn(async () => []),
   findMemoryByContent: jest.fn(async () => null),
   bumpMemoryAccess: jest.fn(async () => {}),
-  decayMemories: jest.fn(async () => {}),
   enqueuePendingExtraction: (...a: unknown[]) => mockDb.enqueue(...(a as [])),
   getPendingExtractions: (...a: unknown[]) => mockDb.pending(...(a as [])),
   clearPendingExtractions: (...a: unknown[]) => mockDb.clear(...(a as [])),

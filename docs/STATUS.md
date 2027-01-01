@@ -49,8 +49,8 @@ changes it. Details belong in the document of the subsystem, faults in [BUGS.md]
 
 ## Next steps, in this order
 
-1. The next published app. GitHub can build it only when YuE2-Android's commit `d4ba331` is on GitHub, because
-   `music-source.json` names it. Before that: the changed sampling value that cancels "Guided" (BUGS #180).
+1. The next published app, with the memories that no longer vanish (BUGS #182). YuE2-Android's commit `d4ba331`, which it
+   needs, is on GitHub. Before that: the changed sampling value that cancels "Guided" (BUGS #180).
 2. Faults that the owner reports from the phone. They come before everything else.
 3. The phone checks below, by the owner. Write each result into BUGS.md or the subsystem's document.
 4. Then new work: `DEVELOPMENT_INDEX.md`, and the "Open" table in [LIMITS.md](LIMITS.md).

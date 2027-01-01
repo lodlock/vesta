@@ -755,6 +755,21 @@ export async function runMigrations(database: SQLite.SQLiteDatabase): Promise<vo
   }
 }
 
+/**
+ * Up to 0.4.1.19678 every start of the app lowered the confidence of memories not extracted again for
+ * 30 days, and deleted them at 0.1. Every memory is saved with 1, so what is left goes back to that, once.
+ */
+async function unfadeMemories(database: SQLite.SQLiteDatabase): Promise<void> {
+  try {
+    if (await database.getFirstAsync("SELECT value FROM config WHERE key = 'memories_unfaded'")) return;
+    await database.runAsync("UPDATE memories SET confidence = 1.0 WHERE confidence < 1.0");
+    await database.runAsync("INSERT OR REPLACE INTO config (key, value) VALUES ('memories_unfaded', 'true')");
+  } catch (err) {
+    // The app opens without it, and the next start tries again.
+    console.warn("[db] Faded memories could not be restored:", err);
+  }
+}
+
 /** Diagnostics may SELECT from an established handle, never initialise/migrate it. */
 export function getInitializedDatabase(): Pick<SQLite.SQLiteDatabase, "getAllAsync"> | null {
   return db;
@@ -823,6 +838,7 @@ export async function getDatabase(): Promise<SQLite.SQLiteDatabase> {
       INSERT OR IGNORE INTO config (key, value) VALUES ('confirm_destructive_actions', 'true');
     `);
     await runMigrations(database);
+    await unfadeMemories(database);
     db = database;
     return database;
   })().catch((err) => {
@@ -1355,7 +1371,6 @@ export async function getAllMemories(): Promise<Memory[]> {
   }>(
     `SELECT id, category, content, source_message_id, confidence, access_count, created_at, last_accessed
      FROM memories
-     WHERE confidence > 0.1
      ORDER BY confidence DESC, last_accessed DESC`,
   );
   return rows.map((r) => ({
@@ -1385,7 +1400,6 @@ export async function getTopMemories(limit = 15): Promise<Memory[]> {
   }>(
     `SELECT id, category, content, source_message_id, confidence, access_count, created_at, last_accessed
      FROM memories
-     WHERE confidence > 0.2
      ORDER BY (confidence * (1.0 + access_count * 0.1) * (1.0 / (1.0 + (? - last_accessed) / 2592000000.0))) DESC
      LIMIT ?`,
     now,
@@ -1446,19 +1460,7 @@ export async function findMemoryByContent(content: string): Promise<Memory | nul
   };
 }
 
-export async function decayMemories(): Promise<void> {
-  const d = await getDatabase();
-  const thirtyDaysAgo = Date.now() - 30 * 24 * 60 * 60 * 1000;
-  // Reduce confidence of memories not accessed in 30 days
-  await d.runAsync(
-    `UPDATE memories SET confidence = confidence * 0.9
-     WHERE last_accessed < ? AND confidence > 0.1`,
-    thirtyDaysAgo,
-  );
-  // Delete very low confidence memories
-  await d.runAsync("DELETE FROM memories WHERE confidence <= 0.1");
-}
-
+/** Only for the owner's own "delete": nothing in the app removes a memory by itself. */
 export async function deleteMemory(id: string): Promise<void> {
   const d = await getDatabase();
   await d.runAsync("DELETE FROM memories WHERE id = ?", id);
@@ -1495,11 +1497,8 @@ export interface MemoryWithSource extends Memory {
  * Every stored memory, newest first, for the Memory screen.
  *
  * Deliberately NOT `getAllMemories` with a join bolted on. That one exists to
- * feed dedup and carries a `confidence > 0.1` filter inherited from the
- * ranking path; this one is the user looking at their own data, so it hides
- * nothing that is actually on disk. Decay already deletes rows at or below
- * 0.1, so the two agree in practice — but only one of them says so because it
- * means to.
+ * feed dedup; this one is the user looking at their own data. Neither hides
+ * anything that is on disk.
  *
  * Newest first because the reason to open this screen is almost always a
  * memory LODNARB has just got wrong.

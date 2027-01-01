@@ -5178,6 +5178,29 @@ got the new notice. The banner for a chat with its own model was not looked at t
 - "Use score length" with ordinary ABC says to convert it with "Convert ABC…" first. The text comes from YuE2, whose own
   app has that button.
 
+### 182. Old memories were deleted without a word
+**Status:** Fixed in code, tested over a real SQLite database; not seen on a phone. In every app up to 0.4.1.19678.
+
+- Every start of the app lowered the confidence of each memory that had not been extracted again for 30 days by 10 %, and
+  deleted it at 0.1: gone after 22 starts. Being used in a chat or edited by the owner did not count. Memories at or
+  below 0.2 did not reach the prompt before that.
+- Nothing fades or deletes memories any more; only the owner does. Age still counts in the order
+  (`getTopMemories`, by `last_accessed`). What earlier versions had faded goes back to its full value once, at the first
+  start. What they had deleted cannot be brought back.
+
+### 183. Replacing a model file left a moment without any
+**Status:** Fixed in code; not seen on a phone.
+
+- The installed file was deleted before the checked download was moved into its place. If the app ended in between, or the
+  move failed, there was no model. The move replaces the old file in one step on Android, so it is not deleted first.
+- Rare: a download over a file that an installed model uses is refused before it starts (`runDownload`).
+
+### 184. The newest words of an unfinished answer could be lost
+**Status:** Fixed in code, tested over a real SQLite database; not seen on a phone.
+
+- When the finished message could not be stored, or the app left the screen, while the text was just being saved, only
+  that save was awaited. Words that came after its start were missing. It is saved once more now (`running-answer.ts`).
+
 ## Existing parked issues
 
 ### 19. Ambiguous world-time follow-up can fall into old chat

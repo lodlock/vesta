@@ -17,7 +17,7 @@ export interface AnswerKeeper {
   end(kept: boolean): Promise<void>;
 }
 
-let current: { save: () => Promise<void> } | null = null;
+let current: { saveAll: () => Promise<void> } | null = null;
 
 export function keepAnswer(id: string, conversationId: string, onFailure: (err: unknown) => void): AnswerKeeper {
   let text = "";
@@ -48,7 +48,9 @@ export function keepAnswer(id: string, conversationId: string, onFailure: (err: 
     })();
     return writing;
   };
-  const mine = { save };
+  // A write under way has only the text from its start: what came since needs one more.
+  const saveAll = () => save().then(save);
+  const mine = { saveAll };
   const begin = () => {
     if (begun) return;
     begun = true;
@@ -65,7 +67,7 @@ export function keepAnswer(id: string, conversationId: string, onFailure: (err: 
     },
     reset() { text = ""; },
     async end(kept) {
-      if (!kept) await save();
+      if (!kept) await saveAll();
       ended = true;
       if (current === mine) current = null;
       await writing;
@@ -81,7 +83,7 @@ export function keepAnswer(id: string, conversationId: string, onFailure: (err: 
 
 /** The app leaves the screen: what is written so far, now. */
 export async function saveRunningAnswerNow(): Promise<void> {
-  await current?.save();
+  await current?.saveAll();
 }
 
 let recovery: Promise<number> | null = null;

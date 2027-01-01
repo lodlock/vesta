@@ -27,7 +27,6 @@ jest.mock("../../storage/database", () => ({
   getTopMemories: jest.fn(),
   findMemoryByContent: jest.fn(),
   bumpMemoryAccess: jest.fn(),
-  decayMemories: jest.fn(),
 }));
 
 import { getMemoriesForPrompt } from "../memory-manager";

@@ -57,7 +57,6 @@ import {
 } from "../llm/fallback-retry-primary";
 import { deviceFallbackRetryPrimaryPorts } from "../llm/fallback-ports";
 import { getPerfSettings, perfToLlmOptions } from "../llm/perf-config";
-import { runMemoryDecay } from "../orchestrator/memory-manager";
 import { warmSessionCache } from "../orchestrator/session-warmer";
 import { clearPrefixSessionCache } from "../llm/session-cache";
 import { missingEngineChatText } from "../models/engine-in-build";
@@ -1210,9 +1209,6 @@ export const useChatStore = create<ChatState>((set, get) => {
     // own, because a fire-and-forget probe that has not finished yet reports
     // "unavailable", which would refuse a working NPU model on a cold start.
     prepareNpuBackend().catch(() => {});
-
-    // Run memory decay on startup (lightweight)
-    runMemoryDecay().catch(() => {});
   },
 
   // Loads the active model from the registry (migrating any legacy model_path

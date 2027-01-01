@@ -427,8 +427,8 @@ export async function downloadModel(
       return { ok: false, canceled: true };
     }
 
-    // Commit: replace any existing final file with the verified temp file.
-    await safeDelete(finalPath);
+    // Commit. Android's move replaces an existing file in one step, so it is not deleted first: if the app
+    // ends here, or the move fails, the old model is still whole.
     await FileSystem.moveAsync({ from: tempPath, to: finalPath });
 
     // Final 100% tick.

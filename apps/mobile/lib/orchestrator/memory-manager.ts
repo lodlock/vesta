@@ -21,7 +21,6 @@ import {
   getTopMemories,
   findMemoryByContent,
   bumpMemoryAccess,
-  decayMemories as dbDecayMemories,
   deleteMemory as dbDeleteMemory,
   listMemoriesWithSource,
   updateMemoryContent,
@@ -534,8 +533,8 @@ export async function getMemoriesForPrompt(
 
   // NOTE: do NOT bump access_count/last_accessed here. Bumping on every prompt
   // injection pinned the same top-N memories forever: their last_accessed was
-  // always "now", so the time-decay factor in getTopMemories stayed at ~1.0 and
-  // decayMemories() could never fire. That made the ranking self-reinforcing
+  // always "now", so the time-decay factor in getTopMemories stayed at ~1.0.
+  // That made the ranking self-reinforcing
   // (memories that fell out of the top-N could never climb back) and froze out
   // newly extracted facts. Leave access metrics untouched at injection time.
   //
@@ -658,16 +657,4 @@ export async function editMemory(id: string, content: string, anyway = false): P
 export async function forgetMemory(id: string): Promise<void> {
   await dbDeleteMemory(id);
   await dropRetainedPrompt();
-}
-
-/**
- * Run periodic decay on old unused memories.
- * Call this on app startup or periodically.
- */
-export async function runMemoryDecay(): Promise<void> {
-  try {
-    await dbDecayMemories();
-  } catch (err) {
-    console.warn("[MemoryManager] Decay failed:", err);
-  }
 }

@@ -120,6 +120,44 @@ describe("downloadModel — corruption / size verification", () => {
   });
 });
 
+describe("downloadModel — replacing an installed file", () => {
+  /** Files by path, with the move as Android does it: one step that replaces the target, or an error. */
+  function disk(moveFails = false) {
+    const files = new Map([[TEMP, "new"], [FINAL, "old"]]);
+    const seen: (string | undefined)[] = [];
+    const look = () => seen.push(files.get(FINAL));
+    mockFS.getInfoAsync.mockImplementation(async (path: string) =>
+      (path === MODELS_DIR || files.has(path) ? { exists: true, size: 1_000_000 } : { exists: false }) as never);
+    mockFS.deleteAsync.mockImplementation(async (path: string) => { files.delete(path); look(); });
+    mockFS.moveAsync.mockImplementation(async ({ from, to }) => {
+      look();
+      if (moveFails) throw new Error("could not be moved");
+      files.set(to, files.get(from)!);
+      files.delete(from);
+      look();
+    });
+    mockFS.createDownloadResumable.mockReturnValue(makeTask() as never);
+    return { files, seen };
+  }
+  afterEach(() => {
+    mockFS.deleteAsync.mockImplementation(async () => {});
+    mockFS.moveAsync.mockImplementation(async () => {});
+  });
+
+  it("has a whole model in place at every moment", async () => {
+    const { files, seen } = disk();
+    expect((await downloadModel(params())).ok).toBe(true);
+    expect([...files]).toEqual([[FINAL, "new"]]);
+    expect(seen).not.toContain(undefined);
+  });
+
+  it("keeps the old model and the finished download when the move fails", async () => {
+    const { files } = disk(true);
+    expect(await downloadModel(params())).toMatchObject({ ok: false, error: "could not be moved" });
+    expect([...files]).toEqual([[TEMP, "new"], [FINAL, "old"]]);
+  });
+});
+
 describe("downloadModel — resume / pause", () => {
   it("resumes via resumeAsync (not downloadAsync) when given a resume token", async () => {
     setupFS(1_000_000);

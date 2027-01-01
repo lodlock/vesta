@@ -53,9 +53,6 @@ jest.mock("../../llm/perf-config", () => ({
   getPerfSettings: jest.fn(async () => ({})),
   perfToLlmOptions: jest.fn(() => ({})),
 }));
-jest.mock("../../orchestrator/memory-manager", () => ({
-  runMemoryDecay: jest.fn(async () => {}),
-}));
 jest.mock("../../orchestrator/session-warmer", () => ({
   warmSessionCache: jest.fn(async () => {}),
 }));
