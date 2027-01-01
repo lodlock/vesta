@@ -1576,6 +1576,23 @@ async function persistConfig(config: MusicAddonConfig): Promise<void> {
   await setConfig(MUSIC_ADDON_CONFIG_KEY, JSON.stringify(config));
 }
 
+async function saveMusicConfigOrWarn(
+  nextConfig: MusicAddonConfig,
+  set: (partial: Partial<MusicStoreState>) => void,
+  failureKey: StringId = "music.status.settingsNotSaved",
+): Promise<boolean> {
+  try {
+    await persistConfig(nextConfig);
+    return true;
+  } catch {
+    set({
+      statusText: t(failureKey),
+      statusTone: "warning",
+    });
+    return false;
+  }
+}
+
 export function configureMusicDependencies(overrides: Partial<MusicDependencies>): void {
   deps = { ...deps, ...overrides };
   controller = makeController(deps);
@@ -2027,7 +2044,7 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
     }
     const statusPatch = key === "model" ? modelChoiceStatusPatch(prevState, settings.model) : {};
     set({ config: next, numericDrafts, fieldErrors, ...statusPatch });
-    await persistConfig(next);
+    await saveMusicConfigOrWarn(next, set);
     if (key === "score") {
       void get().refreshScoreSource();
     }
@@ -2099,7 +2116,7 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
             }
           : {};
       set({ config: nextConfig, numericDrafts, fieldErrors, ...durationPatch });
-      void persistConfig(nextConfig).catch(() => {});
+      void saveMusicConfigOrWarn(nextConfig, set);
       return;
     }
     const prevState = get();
@@ -2113,7 +2130,7 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
     delete fieldErrors[key];
     const statusPatch = key === "model" ? modelChoiceStatusPatch(prevState, nextSettings.model) : {};
     set({ config: nextConfig, fieldErrors, ...statusPatch });
-    void persistConfig(nextConfig).catch(() => {});
+    void saveMusicConfigOrWarn(nextConfig, set);
     if (key === "adherenceMode" && value === "score_fidelity" && prevState.draft.abc.trim().length > 0) {
       void get().useScoreLength();
     }
@@ -2152,10 +2169,14 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
       numericDrafts,
       fieldErrors,
       revealNodeIds,
-      statusText: t("music.status.samplingReset"),
-      statusTone: "success",
     });
-    await persistConfig(nextConfig);
+    const saved = await saveMusicConfigOrWarn(nextConfig, set, "music.status.samplingResetNotSaved");
+    if (saved) {
+      set({
+        statusText: t("music.status.samplingReset"),
+        statusTone: "success",
+      });
+    }
   },
 
   useScoreLength: async () => {
@@ -2203,7 +2224,7 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
       lastScoreCapSeconds: res.suggestedCapSeconds,
       durationStatusText: `${t("music.duration.fromScore", { info: res.infoMessage })}${normSuffix}`,
     });
-    await persistConfig(nextConfig).catch(() => {});
+    await saveMusicConfigOrWarn(nextConfig, set);
   },
 
   refreshAutoLengthEstimate: async () => {
@@ -2416,7 +2437,7 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
       statusText: t("music.scoreSource.moved"),
       statusTone: "success",
     });
-    await persistConfig(nextConfig).catch(() => {});
+    await saveMusicConfigOrWarn(nextConfig, set);
     await get().refreshScoreSource();
   },
 
@@ -2445,7 +2466,7 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
         statusText: t("music.scoreSource.restored"),
         statusTone: "idle",
       });
-      void persistConfig(nextConfig).catch(() => {});
+      void saveMusicConfigOrWarn(nextConfig, set);
       void get().refreshScoreSource();
       return;
     }
@@ -2664,7 +2685,7 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
         : t("music.converter.applied"),
       statusTone: "success",
     });
-    await persistConfig(nextConfig).catch(() => {});
+    await saveMusicConfigOrWarn(nextConfig, set);
     await get().refreshScoreSource();
   },
 
@@ -2750,10 +2771,11 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
       memoryEstimateText: "",
       preflightText: "",
       lastRestedSeconds: 0,
-      statusText,
-      statusTone,
     });
-    await persistConfig(next);
+    const saved = await saveMusicConfigOrWarn(next, set, "music.status.defaultsRestoredNotSaved");
+    if (saved) {
+      set({ statusText, statusTone });
+    }
   },
 
   generate: async () => {
@@ -3456,7 +3478,7 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
       statusText: texts ? t("music.songs.openAgainDone") : t("music.songs.openAgainNoTexts"),
       statusTone: texts ? "success" : "warning",
     });
-    await persistConfig(nextConfig).catch(() => {});
+    await saveMusicConfigOrWarn(nextConfig, set);
     return texts !== null;
   },
 
@@ -3663,7 +3685,7 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
       statusTone: "success",
     });
     if (scoreChanged) {
-      void persistConfig(nextConfig).catch(() => {});
+      void saveMusicConfigOrWarn(nextConfig, set);
     }
     void get().refreshScoreSource();
   },
