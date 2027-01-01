@@ -37,6 +37,10 @@ on:
         description: With music (YuE2)
         type: boolean
         default: true
+      module_host:
+        description: With the native engine module host worker
+        type: boolean
+        default: true
       compile:
         description: Also compile the Bestagon engine, and compare it with the release
         type: boolean
@@ -511,6 +515,7 @@ jobs:
         shell: pwsh
         env:
           LODNARB_BUILD_NUMBERS: github
+          LODNARB_ENABLE_MODULE_HOST: ${{ inputs.module_host != false && '1' || '0' }}
           ENGINE_MANIFEST: ${{ steps.music.outputs.manifest || steps.vulkan.outputs.manifest || steps.engine.outputs.manifest }}
           ORG_GRADLE_PROJECT_LODNARB_OFFICIAL_STORE_FILE: ${{ runner.temp }}/lodnarb-official.keystore
           ORG_GRADLE_PROJECT_LODNARB_OFFICIAL_STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}

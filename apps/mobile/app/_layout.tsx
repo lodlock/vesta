@@ -409,6 +409,8 @@ export default function RootLayout() {
             <Stack.Screen name="mcp" options={{ title: "MCP Server" }} />
             <Stack.Screen name="router-spike" options={{ title: "Router Spike" }} />
             <Stack.Screen name="music" options={{ title: t("music.title") }} />
+            <Stack.Screen name="modules" options={{ title: t("modules.title") }} />
+            <Stack.Screen name="images" options={{ title: t("images.title") }} />
           </Stack>
           <LivePanel />
         </View>

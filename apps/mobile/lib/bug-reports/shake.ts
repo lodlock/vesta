@@ -30,6 +30,8 @@ export const APP_ROUTE_NAMES: Readonly<Record<string, string>> = {
   "/memories": "memories",
   "/models": "models",
   "/music": "music",
+  "/modules": "modules",
+  "/images": "images",
   "/prompt": "prompt",
   "/router-spike": "router-spike",
   "/sampling": "sampling",
@@ -72,6 +74,10 @@ export function eventMatchesRouteArea(
   switch (name) {
     case "music":
       return event.event.startsWith("music.");
+    case "modules":
+      return event.event.startsWith("modules.");
+    case "images":
+      return event.event.startsWith("images.");
     case "chat":
     case "history":
     case "prompt":

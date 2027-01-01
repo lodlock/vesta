@@ -20,6 +20,7 @@ export default function CreateScreen() {
   const workspaces = [
     ...workspaceDestinations(),
     ...(musicEnabled ? [{ id: "official.music", href: "/music" as const, title: t("music.title") }] : []),
+    { id: "official.images", href: "/images" as const, title: t("images.title") },
   ];
   return (
     <ShellPage>

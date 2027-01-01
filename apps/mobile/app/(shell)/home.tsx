@@ -65,6 +65,8 @@ export default function HomeScreen() {
         {musicEnabled ? (
           <ShellRow title={t("music.title")} onPress={() => router.navigate("/music")} testID="home-music" />
         ) : null}
+        <ShellRow title={t("images.title")} onPress={() => router.navigate("/images")} testID="home-images" />
+        <ShellRow title={t("modules.title")} onPress={() => router.navigate("/modules")} testID="home-modules" />
         <DestinationRow id="core.library" />
         <DestinationRow id="core.models" />
         <DestinationRow id="core.discover" />

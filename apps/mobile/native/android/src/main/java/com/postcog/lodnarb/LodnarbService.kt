@@ -49,6 +49,46 @@ internal class MusicWakeLockController(
     }
 }
 
+/** Pure JVM foreground state shared by chat, music, and engine module jobs. */
+internal class ModuleForegroundState {
+    var chatActive: Boolean = false
+        private set
+    var musicActive: Boolean = false
+        private set
+    var moduleActive: Boolean = false
+        private set
+    var moduleStatus: String? = null
+        private set
+    var progressPercent: Int = -1
+        private set
+    var canCancel: Boolean = false
+        private set
+
+    fun setChat(active: Boolean) {
+        chatActive = active
+    }
+
+    fun setMusic(active: Boolean, status: String?) {
+        musicActive = active
+        if (!active && status == null) return
+    }
+
+    fun setModule(active: Boolean, status: String?, progress: Int, canCancel: Boolean) {
+        moduleActive = active
+        moduleStatus = if (active) status else null
+        progressPercent = if (!active || progress < 0) -1 else progress.coerceAtMost(100)
+        this.canCancel = active && canCancel
+    }
+
+    fun shouldStayForeground(): Boolean = chatActive || musicActive || moduleActive
+
+    fun displayStatus(chatStatus: String, musicStatus: String?): String = when {
+        moduleActive && !moduleStatus.isNullOrBlank() -> moduleStatus!!
+        musicActive && !musicStatus.isNullOrBlank() -> musicStatus
+        else -> chatStatus
+    }
+}
+
 class LodnarbService : Service() {
 
     companion object {
@@ -57,8 +97,13 @@ class LodnarbService : Service() {
         const val ACTION_UPDATE_STATUS = "com.postcog.lodnarb.UPDATE_STATUS"
         const val ACTION_STOP_CHAT = "com.postcog.lodnarb.STOP_CHAT"
         const val ACTION_MUSIC_KEEPALIVE = "com.postcog.lodnarb.MUSIC_KEEPALIVE"
+        const val ACTION_MODULE_KEEPALIVE = "com.postcog.lodnarb.MODULE_KEEPALIVE"
+        const val ACTION_MODULE_CANCEL = "com.postcog.lodnarb.MODULE_CANCEL"
         const val EXTRA_STATUS = "status"
         const val EXTRA_MUSIC_ACTIVE = "music_active"
+        const val EXTRA_MODULE_ACTIVE = "module_active"
+        const val EXTRA_MODULE_PROGRESS = "module_progress"
+        const val EXTRA_MODULE_CAN_CANCEL = "module_can_cancel"
     }
 
     // Whether we've already promoted ourselves to a foreground service. The first
@@ -67,6 +112,7 @@ class LodnarbService : Service() {
     // delivers (e.g. a START_STICKY restart, or updateNotification racing the
     // initial start), so we must startForeground there too before notify().
     private var isForeground = false
+    private val fgState = ModuleForegroundState()
     private var chatActive = false
     private var musicActive = false
     private var chatStatus: String = "LODNARB is ready"
@@ -123,12 +169,31 @@ class LodnarbService : Service() {
         val status = intent?.getStringExtra(EXTRA_STATUS)
 
         when (action) {
+            ACTION_MODULE_CANCEL -> {
+                sendBroadcast(Intent(ACTION_MODULE_CANCEL).setPackage(packageName))
+                return START_NOT_STICKY
+            }
+            ACTION_MODULE_KEEPALIVE -> {
+                val active = intent.getBooleanExtra(EXTRA_MODULE_ACTIVE, false)
+                val progress = intent.getIntExtra(EXTRA_MODULE_PROGRESS, -1)
+                val canCancel = intent.getBooleanExtra(EXTRA_MODULE_CAN_CANCEL, false)
+                fgState.setModule(active, status ?: if (active) "Running module..." else null, progress, canCancel)
+                setMusicWakeLockActive(active || musicActive)
+                if (!fgState.shouldStayForeground() && !musicActive && !chatActive) {
+                    setMusicWakeLockActive(false)
+                    if (isForeground) stopForeground(STOP_FOREGROUND_REMOVE)
+                    isForeground = false
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
+            }
             ACTION_MUSIC_KEEPALIVE -> {
                 val active = intent.getBooleanExtra(EXTRA_MUSIC_ACTIVE, false)
                 musicActive = active
+                fgState.setMusic(active, status)
                 musicStatus = if (active) (status ?: musicStatus ?: "Making music...") else null
-                setMusicWakeLockActive(active)
-                if (!musicActive && !chatActive) {
+                setMusicWakeLockActive(active || fgState.moduleActive)
+                if (!musicActive && !chatActive && !fgState.moduleActive) {
                     setMusicWakeLockActive(false)
                     if (isForeground) stopForeground(STOP_FOREGROUND_REMOVE)
                     isForeground = false
@@ -138,7 +203,8 @@ class LodnarbService : Service() {
             }
             ACTION_STOP_CHAT -> {
                 chatActive = false
-                if (!musicActive) {
+                fgState.setChat(false)
+                if (!musicActive && !fgState.moduleActive) {
                     if (isForeground) stopForeground(STOP_FOREGROUND_REMOVE)
                     isForeground = false
                     stopSelf()
@@ -147,11 +213,12 @@ class LodnarbService : Service() {
             }
             else -> {
                 chatActive = true
+                fgState.setChat(true)
                 if (status != null) chatStatus = status
             }
         }
 
-        val display = if (musicActive && !musicStatus.isNullOrBlank()) musicStatus!! else chatStatus
+        val display = fgState.displayStatus(chatStatus, musicStatus)
 
         if (!isForeground) {
             // Always go foreground on the first start, using the status as the
@@ -226,6 +293,23 @@ class LodnarbService : Service() {
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
             builder.setContentIntent(pendingIntent)
+        }
+
+        if (fgState.moduleActive && fgState.progressPercent in 0..100) {
+            builder.setProgress(100, fgState.progressPercent, false)
+        } else if (fgState.moduleActive) {
+            builder.setProgress(0, 0, true)
+        }
+        if (fgState.canCancel) {
+            val cancelIntent = Intent(this, LodnarbService::class.java).apply {
+                action = ACTION_MODULE_CANCEL
+            }
+            val cancelPending = PendingIntent.getService(
+                this, 1, cancelIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+            val actionObj = Notification.Action.Builder(null, "Cancel", cancelPending).build()
+            builder.addAction(actionObj)
         }
 
         return builder.build()

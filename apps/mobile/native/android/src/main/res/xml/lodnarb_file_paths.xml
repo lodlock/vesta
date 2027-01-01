@@ -19,4 +19,6 @@
     <cache-path name="diagnostics" path="diagnostics/" />
     <!-- Single staged audio file when sharing a generated song (never exposes models/, DB, or song texts). -->
     <cache-path name="music_share" path="music-share/" />
+    <!-- Single staged PNG when sharing a generated image (never exposes models/, DB, or prompts). -->
+    <cache-path name="image_share" path="image-share/" />
 </paths>

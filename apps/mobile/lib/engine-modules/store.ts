@@ -1,0 +1,937 @@
+// H5/H6/H7/H8: Zustand store backing the Modules and Images pages.
+// Persists registry, remembered image settings, and gallery in SQLite `config`.
+// Never emits prompts or image bytes into logs or diagnostics.
+
+import * as FileSystem from "expo-file-system/legacy";
+import { create } from "zustand";
+import { getConfig, setConfig } from "../storage/database";
+import musicEnginePins from "../../plugins/music-engine-hashes.json";
+import { resolveHostDspInterfaceSha256, validateModuleManifest } from "./manifest";
+import { emit as emitDiag } from "../diagnostics/event-log";
+import { RealChatEngineSuspender } from "../music/chat-suspender";
+import { useMusicAddonStore } from "../music/store";
+import {
+  lodnarbModuleHostNative,
+  subscribeModelTransferProgress,
+  subscribeModuleCancelAction,
+  subscribeModuleProgress,
+} from "../native/module-host";
+import { ImageJobController, type ImageJobProgress } from "./image-controller";
+import { buildImageDiagnosticRecord, sanitizeImageLogFields, sanitizeImageMessage } from "./image-privacy";
+import { acquireNpuOwner, canStartImage, isMusicStateBusy, releaseNpuOwner } from "./npu-guard";
+import {
+  DEFAULT_IMAGE_SETTINGS,
+  IMAGES_GALLERY_CONFIG_KEY,
+  IMAGES_SETTINGS_CONFIG_KEY,
+  parseImageSettings,
+  validateImageCreateSettings,
+  type ImageGalleryItem,
+  type ImageSettings,
+} from "./image-template";
+import { t } from "../strings";
+import {
+  installLodmodPackage,
+  removeModuleVersion,
+  rollbackModuleVersion,
+  type ModuleInstallFs,
+  type PackageInspectionOk,
+} from "./package";
+import {
+  collectModelShasToDelete,
+  createEmptyModuleRegistry,
+  MODULE_REGISTRY_CONFIG_KEY,
+  parseModuleRegistry,
+  recordInstalledVersion,
+  recordRemovedVersion,
+  recordRollback,
+  selectActiveImageModule,
+  type InstalledVersionRecord,
+  type ModuleEntryState,
+  type ModuleRegistryState,
+} from "./registry";
+import type { ModuleModelSpec } from "./types";
+
+async function readJsonConfig(key: string): Promise<unknown> {
+  try {
+    const raw = await getConfig(key);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
+async function writeJsonConfig(key: string, value: unknown): Promise<boolean> {
+  try {
+    await setConfig(key, JSON.stringify(value));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function toFileUri(pathOrUri: string): string {
+  return pathOrUri.startsWith("file://") ? pathOrUri : `file://${pathOrUri}`;
+}
+
+function parentDirUri(uri: string): string {
+  const idx = uri.lastIndexOf("/");
+  return idx > 0 ? uri.slice(0, idx) : uri;
+}
+
+function emitModuleDiag(
+  event: string,
+  outcome: "ok" | "cancelled" | "failed",
+  fields: Record<string, unknown>,
+  secret?: { prompt?: string },
+): void {
+  try {
+    emitDiag({
+      category: "action",
+      event,
+      outcome,
+      fields: sanitizeImageLogFields(fields, secret),
+    });
+  } catch {
+    // Diagnostics must never break user flows.
+  }
+}
+
+function createAndroidInstallFs(modulesRoot: string): ModuleInstallFs {
+  const native = lodnarbModuleHostNative();
+  const root = modulesRoot.replace(/\/+$/, "");
+  const stagingPath = (id: string, version: string) => `${root}/${id}/.staging/${version}`;
+  const versionPath = (id: string, version: string) => `${root}/${id}/versions/${version}`;
+  const ptrPath = (id: string) => `${root}/${id}/pointer.json`;
+
+  return {
+    async writeStagingFile(id, version, relPath, bytes, readOnly) {
+      const dest = `${stagingPath(id, version)}/${relPath}`;
+      const uri = toFileUri(dest);
+      await FileSystem.makeDirectoryAsync(parentDirUri(uri), { intermediates: true });
+      throw new Error("writeStagingFile is disabled: use native streaming installLodmodFromUri.");
+    },
+    async promoteStaging(id, version) {
+      const from = toFileUri(stagingPath(id, version));
+      const to = toFileUri(versionPath(id, version));
+      await FileSystem.makeDirectoryAsync(parentDirUri(to), { intermediates: true });
+      await FileSystem.deleteAsync(to, { idempotent: true });
+      await FileSystem.moveAsync({ from, to });
+    },
+    async probeHealth(id, version) {
+      if (!native) return { ok: false, error: "Native module worker unavailable in this build." };
+      const reg = useModuleHostStore.getState().registry;
+      const rec = reg.modules[id]?.versions[version];
+      const pending = useModuleHostStore.getState().pendingInspection;
+      const entryLibrary = rec?.entryLibrary ?? pending?.manifest.entryLibrary ?? "";
+      const loadOrder = [...(rec?.loadOrder ?? pending?.manifest.loadOrder ?? [])];
+      const dspDir = rec?.dspLibraryDir ?? pending?.manifest.dspLibraryDir;
+      return native.probeHealth(id, version, entryLibrary, loadOrder, dspDir);
+    },
+    async writePointerAtomic(id, current, previous) {
+      const tmp = toFileUri(`${ptrPath(id)}.tmp`);
+      const target = toFileUri(ptrPath(id));
+      await FileSystem.makeDirectoryAsync(parentDirUri(target), { intermediates: true });
+      await FileSystem.writeAsStringAsync(tmp, JSON.stringify({ current, previous }));
+      await FileSystem.moveAsync({ from: tmp, to: target });
+    },
+    async readPointer(id) {
+      try {
+        const raw = await FileSystem.readAsStringAsync(toFileUri(ptrPath(id)));
+        const parsed = JSON.parse(raw) as { current?: string | null; previous?: string | null };
+        return { current: parsed.current ?? null, previous: parsed.previous ?? null };
+      } catch {
+        return { current: null, previous: null };
+      }
+    },
+    async removeStaging(id, version) {
+      if (native) await native.removeStaging(id, version).catch(() => undefined);
+      else await FileSystem.deleteAsync(toFileUri(stagingPath(id, version)), { idempotent: true });
+    },
+    async removeVersion(id, version) {
+      if (native) await native.removeModuleVersion(id, version).catch(() => undefined);
+      else await FileSystem.deleteAsync(toFileUri(versionPath(id, version)), { idempotent: true });
+    },
+    async hasVersion(id, version) {
+      const info = await FileSystem.getInfoAsync(toFileUri(versionPath(id, version)));
+      return info.exists;
+    },
+  };
+}
+
+export interface ModelDownloadState {
+  status: "missing" | "downloading" | "paused" | "installed" | "failed";
+  bytesWritten: number;
+  totalBytes: number;
+  error?: string;
+}
+
+export interface ModuleHostStoreState {
+  loaded: boolean;
+  workerAvailable: boolean;
+  modulesRoot: string | null;
+  modelsRoot: string | null;
+  galleryRoot: string | null;
+  registry: ModuleRegistryState;
+  pendingInspection: PackageInspectionOk | null;
+  busyMessage: string | null;
+  lastError: string | null;
+  modelStates: Record<string, ModelDownloadState>;
+  activeModuleLayoutJson: string | null;
+
+  imageSettings: ImageSettings;
+  gallery: ImageGalleryItem[];
+  lastImage: ImageGalleryItem | null;
+  imageRunning: boolean;
+  imageCancelRequested: boolean;
+  imageProgress: ImageJobProgress | null;
+  imageStatusText: string;
+  imageWarningText: string | null;
+
+  load(): Promise<void>;
+  inspectPackageUri(uri: string): Promise<PackageInspectionOk | null>;
+  clearPendingInspection(): void;
+  confirmInstallPending(userAcceptedUntrusted: boolean): Promise<{ ok: boolean; rolledBack?: boolean; error?: string }>;
+  rollback(id: string): Promise<{ ok: boolean; error?: string }>;
+  remove(id: string, version?: string, opts?: { removeModels?: boolean }): Promise<void>;
+
+  importModelFile(model: ModuleModelSpec, uri: string): Promise<boolean>;
+  startModelDownload(model: ModuleModelSpec): Promise<void>;
+  cancelModelDownload(model: ModuleModelSpec): Promise<void>;
+
+  updateImageSettings(patch: Partial<ImageSettings>): void;
+  resetImageSettings(): void;
+  applySettingsFromGallery(item: ImageGalleryItem): void;
+  createImage(): Promise<void>;
+  cancelImage(): Promise<void>;
+  saveGalleryItem(item: ImageGalleryItem): Promise<boolean>;
+  shareGalleryItem(item: ImageGalleryItem): Promise<void>;
+  deleteGalleryItem(id: string): Promise<void>;
+  clearFeedback(): void;
+}
+
+function readInstalledLayout(root: string | null, rec: InstalledVersionRecord | null): Promise<string | null> {
+  if (!root || !rec?.layoutFile) return Promise.resolve(null);
+  const uri = toFileUri(`${root.replace(/\/+$/, "")}/${rec.id}/versions/${rec.version}/${rec.layoutFile}`);
+  return FileSystem.readAsStringAsync(uri).catch(() => null);
+}
+
+let eventsSubscribed = false;
+let startupCleanupDone = false;
+
+/** X1: Startup cleanup runs once per app start, never while an install runs or waits. */
+export function shouldRunStartupCleanup(state: {
+  alreadyDone: boolean;
+  installBusy: boolean;
+  hasPending: boolean;
+}): boolean {
+  return !state.alreadyDone && !state.installBusy && !state.hasPending;
+}
+
+const HOST_DSP_INTERFACE_SHA256 = resolveHostDspInterfaceSha256(musicEnginePins);
+
+export const useModuleHostStore = create<ModuleHostStoreState>((set, get) => ({
+  loaded: false,
+  workerAvailable: false,
+  modulesRoot: null,
+  modelsRoot: null,
+  galleryRoot: null,
+  registry: createEmptyModuleRegistry(),
+  pendingInspection: null,
+  busyMessage: null,
+  lastError: null,
+  modelStates: {},
+  activeModuleLayoutJson: null,
+
+  imageSettings: { ...DEFAULT_IMAGE_SETTINGS },
+  gallery: [],
+  lastImage: null,
+  imageRunning: false,
+  imageCancelRequested: false,
+  imageProgress: null,
+  imageStatusText: "",
+  imageWarningText: null,
+
+  async load() {
+    let registry = parseModuleRegistry(await readJsonConfig(MODULE_REGISTRY_CONFIG_KEY));
+    const imageSettings = parseImageSettings(await readJsonConfig(IMAGES_SETTINGS_CONFIG_KEY));
+    const rawGallery = await readJsonConfig(IMAGES_GALLERY_CONFIG_KEY);
+    const gallery = Array.isArray(rawGallery) ? (rawGallery as ImageGalleryItem[]) : [];
+
+    const native = lodnarbModuleHostNative();
+    let workerAvailable = false;
+    let modulesRoot: string | null = null;
+    let modelsRoot: string | null = null;
+    let galleryRoot: string | null = null;
+    if (native) {
+      workerAvailable = await native.isWorkerAvailable().catch(() => false);
+      modulesRoot = await native.getModulesRoot().catch(() => null);
+      modelsRoot = await native.getModelsRoot().catch(() => null);
+      galleryRoot = await native.getGalleryRoot().catch(() => null);
+      // X1/S2: Remove stale .incoming and .staging folders ONCE per app start,
+      // and never while an install is running or waiting for user confirmation.
+      if (
+        shouldRunStartupCleanup({
+          alreadyDone: startupCleanupDone,
+          installBusy: get().busyMessage !== null,
+          hasPending: get().pendingInspection !== null,
+        })
+      ) {
+        startupCleanupDone = true;
+        await native.cleanupStaleStaging().catch(() => undefined);
+      }
+      // V7: Rebuild registry from actual files on disk as the single source of truth.
+      const diskModules = await native.listInstalledOnDisk().catch(() => null);
+      if (diskModules) {
+        const rebuilt: Record<string, ModuleEntryState> = {};
+        for (const dm of diskModules) {
+          const versions: Record<string, InstalledVersionRecord> = {};
+          for (const dv of dm.versions) {
+            try {
+              const mf = validateModuleManifest(JSON.parse(dv.manifestJson), {
+                hostDspInterfaceSha256: HOST_DSP_INTERFACE_SHA256,
+              });
+              const prevRec = registry.modules[dm.id]?.versions[dv.version];
+              versions[dv.version] = {
+                id: mf.id,
+                version: mf.version,
+                kind: mf.kind ?? mf.modalities[0] ?? "custom",
+                sizeBytes: dv.sizeBytes,
+                licenseSpdx: mf.licenseSpdx,
+                trustState: prevRec?.trustState ?? "unsigned",
+                packageSha256: prevRec?.packageSha256 ?? "",
+                entryLibrary: mf.entryLibrary,
+                loadOrder: [...mf.loadOrder],
+                ...(mf.dspLibraryDir ? { dspLibraryDir: mf.dspLibraryDir } : {}),
+                ...(mf.layoutFile ? { layoutFile: mf.layoutFile } : {}),
+                usesHtp: mf.backends.includes("bestagon_htp") || mf.requiresExclusiveHtp,
+                minRamBytes: mf.minRamBytes,
+                modelsNeeded: [...(mf.modelsNeeded ?? [])],
+              };
+            } catch {
+              // Skip unreadable/invalid manifest on disk.
+            }
+          }
+          const verKeys = Object.keys(versions).sort();
+          if (verKeys.length > 0) {
+            const current = dm.current && versions[dm.current] ? dm.current : verKeys[verKeys.length - 1]!;
+            const previous = dm.previous && dm.previous !== current && versions[dm.previous] ? dm.previous : null;
+            rebuilt[dm.id] = {
+              id: dm.id,
+              kind: versions[current]!.kind,
+              currentVersion: current,
+              previousVersion: previous,
+              versions,
+            };
+          }
+        }
+        registry = { schemaVersion: 1, modules: rebuilt };
+        await writeJsonConfig(MODULE_REGISTRY_CONFIG_KEY, registry);
+      }
+    }
+
+    const activeImg = selectActiveImageModule(registry);
+    const activeModuleLayoutJson = await readInstalledLayout(modulesRoot, activeImg);
+
+    const modelStates: Record<string, ModelDownloadState> = {};
+    if (native && activeImg) {
+      for (const m of activeImg.modelsNeeded) {
+        // V9: Content-addressed lookup by model SHA-256.
+        const verified = await native.isModelVerified(m.sha256, m.fileName, m.sizeBytes, m.sha256).catch(() => false);
+        modelStates[m.id] = {
+          status: verified ? "installed" : "missing",
+          bytesWritten: verified ? m.sizeBytes : 0,
+          totalBytes: m.sizeBytes,
+        };
+      }
+    }
+
+    if (!eventsSubscribed) {
+      eventsSubscribed = true;
+      subscribeModuleProgress((ev) => {
+        set({
+          imageProgress: {
+            phase: ev.stage || "render",
+            step: ev.step,
+            totalSteps: ev.totalSteps,
+            fraction: ev.fraction,
+          },
+        });
+      });
+      subscribeModelTransferProgress((ev) => {
+        set((s) => ({
+          modelStates: {
+            ...s.modelStates,
+            [ev.modelId]: {
+              ...(s.modelStates[ev.modelId] ?? { status: "downloading", bytesWritten: 0, totalBytes: ev.totalBytes }),
+              status: "downloading",
+              bytesWritten: ev.bytesWritten,
+              totalBytes: ev.totalBytes > 0 ? ev.totalBytes : s.modelStates[ev.modelId]?.totalBytes ?? 0,
+            },
+          },
+        }));
+      });
+      subscribeModuleCancelAction(() => {
+        void get().cancelImage();
+      });
+    }
+
+    set({
+      loaded: true,
+      workerAvailable,
+      modulesRoot,
+      modelsRoot,
+      galleryRoot,
+      registry,
+      imageSettings,
+      gallery,
+      lastImage: gallery[0] ?? null,
+      modelStates,
+      activeModuleLayoutJson,
+    });
+  },
+
+  async inspectPackageUri(uri) {
+    // X1: Ensure startup cleanup never runs after the first install begins.
+    startupCleanupDone = true;
+    set({ busyMessage: "inspecting", lastError: null, pendingInspection: null });
+    try {
+      const native = lodnarbModuleHostNative();
+      if (!native) {
+        set({ busyMessage: null, lastError: t("modules.hostUnavailable") });
+        return null;
+      }
+      // S1/S2: One native streaming path for EVERY package size (small or >20 MB).
+      const staged = await native.installLodmodFromUri(uri);
+      let manifest: PackageInspectionOk["manifest"];
+      try {
+        manifest = validateModuleManifest(JSON.parse(staged.manifestJson), {
+          hostDspInterfaceSha256: HOST_DSP_INTERFACE_SHA256,
+        });
+      } catch (err) {
+        await native.removeStaging(staged.id, staged.version).catch(() => undefined);
+        const msg = sanitizeImageMessage(err instanceof Error ? err.message : String(err));
+        set({ busyMessage: null, lastError: msg });
+        emitModuleDiag("modules.inspect_failed", "failed", { code: "invalid_manifest" });
+        return null;
+      }
+      const inspection: PackageInspectionOk = {
+        ok: true,
+        manifest,
+        manifestJson: staged.manifestJson,
+        packageSha256: staged.packageSha256,
+        trustState: "unsigned",
+        requiresWarning: true,
+        keyId: null,
+        keyLabel: null,
+        totalBytes: staged.totalBytes,
+        files: new Map(),
+      };
+      set({ busyMessage: null, pendingInspection: inspection });
+      return inspection;
+    } catch (err) {
+      const msg = sanitizeImageMessage(err instanceof Error ? err.message : String(err));
+      set({ busyMessage: null, lastError: msg });
+      return null;
+    }
+  },
+
+  clearPendingInspection() {
+    const pending = get().pendingInspection;
+    set({ pendingInspection: null });
+    if (pending) {
+      const native = lodnarbModuleHostNative();
+      if (native) {
+        void native.removeStaging(pending.manifest.id, pending.manifest.version).catch(() => undefined);
+      }
+    }
+  },
+
+  async confirmInstallPending(userAcceptedUntrusted) {
+    const inspection = get().pendingInspection;
+    const root = get().modulesRoot;
+    if (!inspection) return { ok: false, error: "No module selected." };
+    if (!root) return { ok: false, error: "Native module worker unavailable." };
+
+    set({ busyMessage: "installing", lastError: null });
+    try {
+      const fs = createAndroidInstallFs(root);
+      const existingVer = get().registry.modules[inspection.manifest.id]?.versions[inspection.manifest.version];
+      const res = await installLodmodPackage(fs, inspection, {
+        userAcceptedUntrusted,
+        existingVersionSha256: existingVer?.packageSha256 ?? null,
+        // S1: Native staging already extracted & verified read-only files — never rewrite manifest.json.
+        alreadyStaged: true,
+      });
+      if (res.alreadyInstalled) {
+        await fs.removeStaging(inspection.manifest.id, inspection.manifest.version).catch(() => undefined);
+        set({ busyMessage: null, pendingInspection: null });
+        return {
+          ok: true,
+          rolledBack: false,
+          error: t("modules.alreadyInstalled", { id: inspection.manifest.id, version: inspection.manifest.version }),
+        };
+      }
+      if (res.rolledBack) {
+        const error = res.error ?? "Health check failed.";
+        set({ busyMessage: null, pendingInspection: null, lastError: error });
+        emitModuleDiag("modules.install_rolled_back", "failed", {
+          moduleId: inspection.manifest.id,
+          moduleVersion: inspection.manifest.version,
+          error,
+        });
+        return { ok: false, rolledBack: true, error };
+      }
+
+      const rec: InstalledVersionRecord = {
+        id: inspection.manifest.id,
+        version: inspection.manifest.version,
+        kind: inspection.manifest.kind ?? inspection.manifest.modalities[0] ?? "custom",
+        sizeBytes: inspection.totalBytes,
+        licenseSpdx: inspection.manifest.licenseSpdx,
+        trustState: inspection.trustState,
+        packageSha256: inspection.packageSha256,
+        entryLibrary: inspection.manifest.entryLibrary,
+        loadOrder: [...inspection.manifest.loadOrder],
+        ...(inspection.manifest.dspLibraryDir ? { dspLibraryDir: inspection.manifest.dspLibraryDir } : {}),
+        ...(inspection.manifest.layoutFile ? { layoutFile: inspection.manifest.layoutFile } : {}),
+        usesHtp: inspection.manifest.backends.includes("bestagon_htp") || inspection.manifest.requiresExclusiveHtp,
+        minRamBytes: inspection.manifest.minRamBytes,
+        modelsNeeded: [...(inspection.manifest.modelsNeeded ?? [])],
+      };
+      const nextRegistry = recordInstalledVersion(get().registry, rec);
+      writeJsonConfig(MODULE_REGISTRY_CONFIG_KEY, nextRegistry);
+      const activeImg = selectActiveImageModule(nextRegistry);
+      const activeModuleLayoutJson = await readInstalledLayout(root, activeImg);
+      set({
+        registry: nextRegistry,
+        pendingInspection: null,
+        busyMessage: null,
+        activeModuleLayoutJson,
+      });
+      emitModuleDiag("modules.installed", "ok", {
+        moduleId: rec.id,
+        moduleVersion: rec.version,
+        sizeBytes: rec.sizeBytes,
+        trustState: rec.trustState,
+      });
+      return { ok: true, rolledBack: false };
+    } catch (err) {
+      const msg = sanitizeImageMessage(err instanceof Error ? err.message : String(err));
+      set({ busyMessage: null, pendingInspection: null, lastError: msg });
+      return { ok: false, error: msg };
+    }
+  },
+
+  async rollback(id) {
+    const root = get().modulesRoot;
+    if (!root) return { ok: false, error: "Native module worker unavailable." };
+    set({ busyMessage: "rollback", lastError: null });
+    const res = await rollbackModuleVersion(createAndroidInstallFs(root), id);
+    if (!res.ok) {
+      set({ busyMessage: null, lastError: res.error ?? "Rollback failed." });
+      return { ok: false, error: res.error };
+    }
+    const nextRegistry = recordRollback(get().registry, id);
+    const saved = await writeJsonConfig(MODULE_REGISTRY_CONFIG_KEY, nextRegistry);
+    const activeModuleLayoutJson = await readInstalledLayout(root, selectActiveImageModule(nextRegistry));
+    set({
+      registry: nextRegistry,
+      busyMessage: null,
+      activeModuleLayoutJson,
+      lastError: saved ? null : t("modules.persistFailed"),
+    });
+    emitModuleDiag("modules.rollback", "ok", { moduleId: id, moduleVersion: res.currentVersion });
+    return { ok: true };
+  },
+
+  async remove(id, version, opts) {
+    const root = get().modulesRoot;
+    const modelsRoot = get().modelsRoot;
+    if (!root) return;
+    set({ busyMessage: "remove", lastError: null });
+    const prevRegistry = get().registry;
+    const native = lodnarbModuleHostNative();
+    let rmError: string | null = null;
+    try {
+      if (version === undefined && native) {
+        // V8: Removes all version folders of this module id, including ones older than previousVersion.
+        await native.removeModuleAll(id);
+      } else {
+        await removeModuleVersion(createAndroidInstallFs(root), id, version);
+      }
+    } catch (err) {
+      rmError = sanitizeImageMessage(err instanceof Error ? err.message : String(err));
+      set({ busyMessage: null, lastError: rmError });
+      return;
+    }
+    // R13/V9: Only remove model SHA-256 folders NOT needed by any other installed module.
+    if (opts?.removeModels && modelsRoot && native) {
+      const shas = collectModelShasToDelete(prevRegistry, id);
+      for (const sha of shas) {
+        await native.removeModel(sha).catch(() => undefined);
+      }
+    }
+    const nextRegistry = recordRemovedVersion(prevRegistry, id, version);
+    const saved = await writeJsonConfig(MODULE_REGISTRY_CONFIG_KEY, nextRegistry);
+    const activeModuleLayoutJson = await readInstalledLayout(root, selectActiveImageModule(nextRegistry));
+    set({
+      registry: nextRegistry,
+      busyMessage: null,
+      activeModuleLayoutJson,
+      lastError: saved ? null : t("modules.persistFailed"),
+    });
+    emitModuleDiag("modules.removed", "ok", { moduleId: id, moduleVersion: version ?? "all" });
+  },
+
+  async importModelFile(model, uri) {
+    const native = lodnarbModuleHostNative();
+    if (!native) return false;
+    set((s) => ({
+      modelStates: {
+        ...s.modelStates,
+        [model.id]: { status: "downloading", bytesWritten: 0, totalBytes: model.sizeBytes },
+      },
+    }));
+    try {
+      // R2/V9: Stream copy + free-space check + SHA-256 verification natively under model SHA-256.
+      await native.copyModelFile(model.sha256, model.fileName, uri, model.sizeBytes, model.sha256);
+      set((s) => ({
+        modelStates: {
+          ...s.modelStates,
+          [model.id]: { status: "installed", bytesWritten: model.sizeBytes, totalBytes: model.sizeBytes },
+        },
+      }));
+      return true;
+    } catch (err) {
+      const msg = sanitizeImageMessage(err instanceof Error ? err.message : String(err));
+      set((s) => ({
+        modelStates: {
+          ...s.modelStates,
+          [model.id]: { status: "failed", bytesWritten: 0, totalBytes: model.sizeBytes, error: msg },
+        },
+      }));
+      return false;
+    }
+  },
+
+  async startModelDownload(model) {
+    const native = lodnarbModuleHostNative();
+    if (!native) return;
+    const prev = get().modelStates[model.id];
+    set((s) => ({
+      modelStates: {
+        ...s.modelStates,
+        [model.id]: { status: "downloading", bytesWritten: prev?.bytesWritten ?? 0, totalBytes: model.sizeBytes },
+      },
+    }));
+    try {
+      // R2/S4/V9: Resumable native HTTP download under model SHA-256 with foreground service.
+      await native.downloadModel(model.sha256, model.fileName, model.sourceUrl, model.sizeBytes, model.sha256);
+      set((s) => ({
+        modelStates: {
+          ...s.modelStates,
+          [model.id]: { status: "installed", bytesWritten: model.sizeBytes, totalBytes: model.sizeBytes },
+        },
+      }));
+    } catch (err) {
+      const msg = sanitizeImageMessage(err instanceof Error ? err.message : String(err));
+      set((s) => ({
+        modelStates: {
+          ...s.modelStates,
+          [model.id]: { ...s.modelStates[model.id], status: "failed", totalBytes: model.sizeBytes, error: msg },
+        },
+      }));
+    }
+  },
+
+  async cancelModelDownload(model) {
+    const native = lodnarbModuleHostNative();
+    if (native) await native.cancelModelTransfer(model.sha256).catch(() => undefined);
+    set((s) => ({
+      modelStates: {
+        ...s.modelStates,
+        [model.id]: {
+          ...(s.modelStates[model.id] ?? { bytesWritten: 0, totalBytes: model.sizeBytes }),
+          status: "paused",
+          totalBytes: model.sizeBytes,
+        },
+      },
+    }));
+  },
+
+  updateImageSettings(patch) {
+    const next = parseImageSettings({ ...get().imageSettings, ...patch });
+    writeJsonConfig(IMAGES_SETTINGS_CONFIG_KEY, next);
+    set({ imageSettings: next });
+  },
+
+  resetImageSettings() {
+    const next = { ...DEFAULT_IMAGE_SETTINGS };
+    writeJsonConfig(IMAGES_SETTINGS_CONFIG_KEY, next);
+    set({ imageSettings: next });
+  },
+
+  applySettingsFromGallery(item) {
+    const next: ImageSettings = {
+      prompt: item.prompt,
+      size: (item.width === 768 || item.width === 1024 ? item.width : 512),
+      steps: item.steps,
+      seed: String(item.seed),
+    };
+    writeJsonConfig(IMAGES_SETTINGS_CONFIG_KEY, next);
+    set({ imageSettings: next });
+  },
+
+  async createImage() {
+    // R9: Synchronous re-entrancy guard before any await so double-tapping Create never starts two jobs.
+    if (get().imageRunning) return;
+    const state = get();
+    const active = selectActiveImageModule(state.registry);
+    const native = lodnarbModuleHostNative();
+    const root = state.modulesRoot;
+    if (!active || !native || !root) return;
+
+    const guard = canStartImage();
+    if (!guard.allowed) {
+      // S5: Explain why Create was refused instead of failing silently.
+      set({
+        imageStatusText:
+          guard.reason === "music_running"
+            ? t("images.status.musicRunning")
+            : t("images.status.alreadyRunning"),
+      });
+      return;
+    }
+    const musicState = useMusicAddonStore.getState();
+    // OPEN(music-parity): queueLength is fixed to 0 until music-parity exposes queued songs.
+    const musicBusy = isMusicStateBusy({
+      status: musicState.engineState?.status,
+      queueLength: 0,
+    });
+    if (musicBusy) {
+      set({ imageStatusText: t("images.status.musicRunning") });
+      return;
+    }
+
+    const validated = validateImageCreateSettings(state.imageSettings);
+    if (!validated.ok) {
+      set({ imageStatusText: t("images.status.stepsInvalid") });
+      return;
+    }
+
+    const jobId = `img-${Date.now()}`;
+    const claim = acquireNpuOwner("image", jobId);
+    if (!claim.ok) return;
+    set({ imageRunning: true, imageCancelRequested: false, imageProgress: null, imageStatusText: "", imageWarningText: null });
+    // S3: Reset cancel flag ONCE at Create (never inside runJob).
+    // V5: Check worker thread is free BEFORE suspending chat.
+    const threadBusy = await native.isWorkerThreadBusy().catch(() => false);
+    if (threadBusy) {
+      releaseNpuOwner("image", jobId);
+      set({ imageRunning: false, imageStatusText: t("images.status.genericFailed") });
+      return;
+    }
+    await native.resetCancel().catch(() => undefined);
+
+    let workerAlive = false;
+    try {
+      const settings = state.imageSettings;
+      const seed = validated.seed;
+      const modelsRoot = (state.modelsRoot ?? `${root.replace(/\/+$/, "")}/../module-models`).replace(/\/+$/, "");
+      const galleryRoot = (state.galleryRoot ?? `${root.replace(/\/+$/, "")}/../module-gallery`).replace(/\/+$/, "");
+      const outputFile = `${galleryRoot}/${jobId}.png`;
+      const modelsMap: Record<string, string> = {};
+      const missingModels: string[] = [];
+      for (const m of active.modelsNeeded) {
+        // V9: Content-addressed path by model SHA-256.
+        const verified = await native.isModelVerified(m.sha256, m.fileName, m.sizeBytes, m.sha256).catch(() => false);
+        if (!verified) missingModels.push(m.label ?? m.fileName);
+        else modelsMap[m.id] = `${modelsRoot}/${m.sha256}/${m.fileName}`;
+      }
+      const suspender = new RealChatEngineSuspender();
+
+      const mem = await native.getMemoryInfo().catch(() => ({
+        totalBytes: 0,
+        availableBytes: 0,
+        reclaimableBytes: 0,
+      }));
+
+      const controller = new ImageJobController({
+        isMusicRunning: () => {
+          const ms = useMusicAddonStore.getState();
+          return isMusicStateBusy({ status: ms.engineState?.status, queueLength: 0 });
+        },
+        suspendChat: (id) => suspender.suspend({ jobId: id, device: active.usesHtp ? "npu" : "cpu" }),
+        restoreChat: (tok) => suspender.restore(tok),
+        readMemory: () => ({
+          totalBytes: mem.totalBytes,
+          availableBytes: mem.availableBytes,
+          reclaimableBytes: mem.reclaimableBytes,
+          floorBytes: 1024 * 1024 * 1024,
+        }),
+        setKeepAlive: (a, st, p, c) => native.setKeepAlive(a, st, p, c),
+        probeHtpAvailable: async () => native.probeHtpAvailable(),
+        isWorkerAlive: () => workerAlive,
+        isCancelRequested: () => get().imageCancelRequested,
+        runModuleJob: async (req, onProgress) => {
+          workerAlive = true;
+          try {
+            const res = await native.runJob({
+              moduleId: req.moduleId,
+              version: req.moduleVersion,
+              entryLibrary: req.entryLibrary,
+              loadOrder: [...req.loadOrder],
+              ...(req.dspLibraryDir ? { dspLibraryDir: req.dspLibraryDir } : {}),
+              modelDir: req.modelDir ?? modelsRoot,
+              requestJson: JSON.stringify({
+                prompt: req.prompt,
+                width: req.width,
+                height: req.height,
+                steps: req.steps,
+                seed: req.seed,
+                ...(req.models ? { models: req.models } : {}),
+                ...(req.stepDelayMs !== undefined ? { step_delay_ms: req.stepDelayMs } : {}),
+              }),
+              outputPath: outputFile,
+            });
+            onProgress({ phase: "done", step: req.steps, totalSteps: req.steps, fraction: 1 });
+            return {
+              status: res.status === 0 ? "ok" : res.status === 6 ? "cancelled" : "failed",
+              durationMs: Math.round(res.durationUs / 1000),
+              peakRamBytes: res.peakRamBytes,
+              mimeType: res.mimeType,
+              metaJson: res.metaJson,
+              blob: new Uint8Array(0),
+              errorMessage: res.error,
+            };
+          } finally {
+            workerAlive = await native.isWorkerAlive().catch(() => false);
+          }
+        },
+        stopWorker: async () => {
+          await native.stopWorker();
+          workerAlive = await native.isWorkerAlive().catch(() => false);
+        },
+      });
+
+      const outcome = await controller.run(
+        {
+          jobId,
+          moduleId: active.id,
+          moduleVersion: active.version,
+          moduleDir: `${root.replace(/\/+$/, "")}/${active.id}/versions/${active.version}`,
+          entryLibrary: active.entryLibrary,
+          loadOrder: [...active.loadOrder],
+          ...(active.dspLibraryDir ? { dspLibraryDir: active.dspLibraryDir } : {}),
+          modelDir: modelsRoot,
+          models: modelsMap,
+          missingModels,
+          usesHtp: active.usesHtp ?? false,
+          estimatedBytes: active.minRamBytes ?? 1024 * 1024 * 1024,
+          prompt: validated.prompt,
+          width: validated.size,
+          height: validated.size,
+          steps: validated.steps,
+          seed,
+        },
+        (p) => set({ imageProgress: p }),
+      );
+
+      const diag = buildImageDiagnosticRecord({
+        moduleId: active.id,
+        moduleVersion: active.version,
+        outcome: outcome.ok ? "ok" : outcome.reason === "cancelled" ? "cancelled" : "failed",
+        durationMs: outcome.durationMs,
+        peakRamBytes: outcome.peakRamBytes,
+        availableRamBytes: mem.availableBytes || null,
+        errorCode: outcome.ok ? null : outcome.reason,
+        errorMessage: outcome.ok ? null : outcome.message,
+        prompt: settings.prompt,
+      });
+      emitModuleDiag(`images.job_${diag.outcome}`, diag.outcome, { ...diag }, { prompt: settings.prompt });
+
+      if (outcome.ok) {
+        const item: ImageGalleryItem = {
+          id: jobId,
+          uri: toFileUri(outputFile),
+          moduleId: active.id,
+          moduleVersion: active.version,
+          width: validated.size,
+          height: validated.size,
+          steps: validated.steps,
+          seed,
+          prompt: validated.prompt,
+          createdAt: Date.now(),
+          durationMs: outcome.durationMs,
+        };
+        const nextGallery = [item, ...get().gallery];
+        writeJsonConfig(IMAGES_GALLERY_CONFIG_KEY, nextGallery);
+        set({
+          gallery: nextGallery,
+          lastImage: item,
+          imageStatusText: `${(outcome.durationMs / 1000).toFixed(1)} s`,
+          imageWarningText: outcome.warnings[0]?.detail ?? null,
+        });
+      } else {
+        set({
+          imageStatusText: outcome.message,
+          imageWarningText: outcome.warnings[0]?.detail ?? null,
+        });
+      }
+    } catch (err) {
+      const msg = sanitizeImageMessage(err instanceof Error ? err.message : String(err));
+      set({ imageStatusText: msg });
+    } finally {
+      releaseNpuOwner("image", jobId);
+      set({ imageRunning: false, imageProgress: null });
+    }
+  },
+
+  async saveGalleryItem(item) {
+    const native = lodnarbModuleHostNative();
+    if (!native) return false;
+    try {
+      await native.saveImageToGallery(item.uri, `${item.id}.png`);
+      return true;
+    } catch (err) {
+      set({ lastError: sanitizeImageMessage(err instanceof Error ? err.message : String(err)) });
+      return false;
+    }
+  },
+
+  async shareGalleryItem(item) {
+    const native = lodnarbModuleHostNative();
+    if (!native) return;
+    await native.shareImage(item.uri).catch(() => undefined);
+  },
+
+  async cancelImage() {
+    set({ imageCancelRequested: true });
+    const native = lodnarbModuleHostNative();
+    if (native) await native.cancelJob(10_000).catch(() => undefined);
+  },
+
+  async deleteGalleryItem(id) {
+    const item = get().gallery.find((g) => g.id === id);
+    if (item) {
+      const native = lodnarbModuleHostNative();
+      const name = item.uri.slice(item.uri.lastIndexOf("/") + 1);
+      if (native && name) {
+        await native.removeGalleryImage(name).catch(() => undefined);
+      } else {
+        await FileSystem.deleteAsync(item.uri, { idempotent: true }).catch(() => undefined);
+      }
+    }
+    const next = get().gallery.filter((g) => g.id !== id);
+    const saved = await writeJsonConfig(IMAGES_GALLERY_CONFIG_KEY, next);
+    set({
+      gallery: next,
+      lastImage: next[0] ?? null,
+      lastError: saved ? null : t("modules.persistFailed"),
+    });
+  },
+
+  clearFeedback() {
+    set({ lastError: null, imageWarningText: null });
+  },
+}));

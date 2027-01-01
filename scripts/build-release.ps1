@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
   Builds a LODNARB release APK from a named build profile, and proves the APK
   carries the native features that profile asks for.
@@ -163,7 +163,7 @@ $apkPath = Join-Path $android "app/build/outputs/apk/release/app-release.apk"
 $outputMetadataPath = Join-Path $android "app/build/outputs/apk/release/output-metadata.json"
 
 # Every variable this script may change. Restored exactly in `finally`.
-$managedEnv = @("LODNARB_ENABLE_NPU", "LODNARB_ENABLE_ROUTER", "LODNARB_SCHEDULING_ONLY", "LODNARB_PUBLIC_BUILD", "LODNARB_ENABLE_BIGMOE", "LODNARB_ENABLE_VULKAN", "LODNARB_ENABLE_MUSIC", "LODNARB_MUSIC_AAR_DIR", "LODNARB_PREBUILD_RUN") + $credentialEnv
+$managedEnv = @("LODNARB_ENABLE_NPU", "LODNARB_ENABLE_ROUTER", "LODNARB_SCHEDULING_ONLY", "LODNARB_PUBLIC_BUILD", "LODNARB_ENABLE_BIGMOE", "LODNARB_ENABLE_VULKAN", "LODNARB_ENABLE_MUSIC", "LODNARB_MUSIC_AAR_DIR", "LODNARB_ENABLE_MODULE_HOST", "LODNARB_PREBUILD_RUN") + $credentialEnv
 
 function Save-EnvState([string[]]$names) {
   $state = @{}

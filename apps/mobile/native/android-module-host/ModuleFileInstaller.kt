@@ -1,0 +1,604 @@
+package com.postcog.lodnarb
+
+import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
+import java.io.InputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.security.MessageDigest
+import java.util.concurrent.CancellationException
+import java.util.zip.ZipFile
+
+internal class ModuleFileException(val code: String, override val message: String) : IOException(message)
+
+internal data class VerifiedFileResult(val bytes: Long, val sha256: String)
+
+internal data class ExtractedLodmodInfo(
+    val id: String,
+    val version: String,
+    val entryLibrary: String,
+    val loadOrder: List<String>,
+    val dspLibraryDir: String?,
+    val layoutFile: String?,
+    val licenseSpdx: String,
+    val totalBytes: Long,
+    val packageSha256: String,
+    val manifestJson: String,
+)
+
+/**
+ * Pure-JVM streaming installer for large module models and `.lodmod` archives (R2).
+ *
+ * Guarantees:
+ *   - Never buffers a multi-GB model or large archive in memory / JS base64.
+ *   - Writes into `<target>.part`, checks free storage first, verifies size + SHA-256
+ *     in a stream, and atomically renames to `<target>` only after verification passes.
+ *   - Records `<target>.verified` (`size:sha256:timestamp`). An unverified file on disk
+ *     does NOT count as installed even if its byte size matches.
+ *   - Resumable HTTP downloads keep `.part` across pause / page close / app restart.
+ */
+internal object ModuleFileInstaller {
+    const val ERR_NO_SPACE = "MODULE_NO_SPACE"
+    const val ERR_HASH_MISMATCH = "MODULE_HASH_MISMATCH"
+    const val ERR_SIZE_MISMATCH = "MODULE_SIZE_MISMATCH"
+    const val ERR_UNSAFE_PATH = "MODULE_UNSAFE_PATH"
+    const val ERR_INVALID_PACKAGE = "MODULE_INVALID_PACKAGE"
+    const val ERR_DOWNLOAD_FAILED = "MODULE_DOWNLOAD_FAILED"
+
+    private const val BLOCK_BYTES = 1 shl 20 // 1 MiB
+    private const val MAX_SPARE_BYTES = 1_000_000_000L // 1 GB
+    private val SHA256_RE = Regex("^[0-9a-f]{64}$")
+    private val ID_RE = Regex("^[a-z0-9][a-z0-9._-]{2,63}$")
+    private val VERSION_RE = Regex("^\\d+\\.\\d+\\.\\d+(?:-[0-9A-Za-z.-]+)?$")
+    private val BARE_FILE_RE = Regex("^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+
+    fun isValidId(id: String?): Boolean =
+        id != null && ID_RE.matches(id) && !id.contains("..")
+
+    fun isValidVersion(version: String?): Boolean =
+        version != null && VERSION_RE.matches(version) && !version.contains("..")
+
+    fun isValidBareFileName(name: String?): Boolean =
+        name != null && BARE_FILE_RE.matches(name) && !name.contains("..")
+
+    /**
+     * V1/V2: Resolves a strict single-segment child directly inside [root],
+     * verifying both the name pattern and the canonical parent BEFORE any IO.
+     */
+    fun resolveDirectChild(root: File, childName: String?): File {
+        if (!isValidId(childName)) {
+            throw ModuleFileException(ERR_UNSAFE_PATH, "Invalid id or child name: ${childName.orEmpty()}")
+        }
+        val rootCanon = root.canonicalFile
+        val targetCanon = File(rootCanon, childName!!).canonicalFile
+        if (targetCanon.parentFile?.path != rootCanon.path || targetCanon.path == rootCanon.path) {
+            throw ModuleFileException(ERR_UNSAFE_PATH, "Path escapes root directory: $childName")
+        }
+        return targetCanon
+    }
+
+    /** V2: Resolves a strict bare filename directly inside [root] (e.g. gallery PNG). */
+    fun resolveDirectFile(root: File, fileName: String?): File {
+        if (!isValidBareFileName(fileName)) {
+            throw ModuleFileException(ERR_UNSAFE_PATH, "Invalid file name: ${fileName.orEmpty()}")
+        }
+        val rootCanon = root.canonicalFile
+        val targetCanon = File(rootCanon, fileName!!).canonicalFile
+        if (targetCanon.parentFile?.path != rootCanon.path || targetCanon.path == rootCanon.path) {
+            throw ModuleFileException(ERR_UNSAFE_PATH, "File escapes root directory: $fileName")
+        }
+        return targetCanon
+    }
+
+    /** V2: Deletes only a checked direct child inside [root]; never [root] or a sibling. */
+    fun removeDirectChild(root: File, childName: String?) {
+        val target = resolveDirectChild(root, childName)
+        deleteRecursiveWritable(target)
+    }
+
+    /** V2/V8: Removes an entire module folder (all versions, staging, pointer) inside [modulesRoot]. */
+    fun removeModuleAll(modulesRoot: File, moduleId: String?) {
+        val modDir = resolveDirectChild(modulesRoot, moduleId)
+        deleteRecursiveWritable(modDir)
+    }
+
+    /** S2: Removes stale `.incoming-*` and `.staging` directories left by interrupted installs. */
+    fun cleanupStaleStaging(modulesRoot: File) {
+        if (!modulesRoot.isDirectory) return
+        modulesRoot.listFiles()?.forEach { child ->
+            if (child.name.startsWith(".incoming-")) {
+                deleteRecursiveWritable(child)
+            } else if (child.isDirectory && isValidId(child.name)) {
+                val staging = File(child, ".staging")
+                if (staging.exists()) deleteRecursiveWritable(staging)
+            }
+        }
+    }
+
+    fun requiredSpace(sizeBytes: Long): Long =
+        if (sizeBytes <= 0L) 0L else sizeBytes + minOf(sizeBytes / 10L, MAX_SPARE_BYTES)
+
+    fun partFile(target: File): File = File("${target.path}.part")
+    fun verifiedMarkerFile(target: File): File = File("${target.path}.verified")
+
+    fun isValidModelKey(key: String?): Boolean =
+        key != null && (SHA256_RE.matches(key) || isValidId(key))
+
+    /** V9: Resolves a model folder keyed by SHA-256 (or validated id for legacy callers). */
+    fun resolveModelDir(modelsRoot: File, modelKey: String?): File {
+        if (!isValidModelKey(modelKey)) {
+            throw ModuleFileException(ERR_UNSAFE_PATH, "Invalid model key: ${modelKey.orEmpty()}")
+        }
+        val rootCanon = modelsRoot.canonicalFile
+        val targetCanon = File(rootCanon, modelKey!!).canonicalFile
+        if (targetCanon.parentFile?.path != rootCanon.path || targetCanon.path == rootCanon.path) {
+            throw ModuleFileException(ERR_UNSAFE_PATH, "Model path escapes models root: $modelKey")
+        }
+        return targetCanon
+    }
+
+    /** V7: Scans actual files on disk as the single source of truth for installed modules. */
+    fun listInstalledModulesOnDisk(modulesRoot: File): List<Map<String, Any?>> {
+        val out = mutableListOf<Map<String, Any?>>()
+        if (!modulesRoot.isDirectory) return out
+        modulesRoot.listFiles()?.forEach { modDir ->
+            if (!modDir.isDirectory || !isValidId(modDir.name)) return@forEach
+            val versionsDir = File(modDir, "versions")
+            if (!versionsDir.isDirectory) return@forEach
+            val ptrFile = File(modDir, "pointer.json")
+            var current: String? = null
+            var previous: String? = null
+            if (ptrFile.isFile) {
+                try {
+                    val ptrJson = ptrFile.readText(Charsets.UTF_8)
+                    current = WorkerJson.getString(ptrJson, "current")
+                    previous = WorkerJson.getString(ptrJson, "previous")
+                } catch (_: Throwable) {}
+            }
+            val versions = mutableListOf<Map<String, Any?>>()
+            versionsDir.listFiles()?.forEach { verDir ->
+                if (!verDir.isDirectory || !isValidVersion(verDir.name)) return@forEach
+                val mf = File(verDir, "manifest.json")
+                if (!mf.isFile) return@forEach
+                try {
+                    val manifestJson = mf.readText(Charsets.UTF_8)
+                    val totalBytes = verDir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+                    versions.add(
+                        mapOf(
+                            "version" to verDir.name,
+                            "manifestJson" to manifestJson,
+                            "sizeBytes" to totalBytes,
+                        ),
+                    )
+                } catch (_: Throwable) {}
+            }
+            if (versions.isNotEmpty()) {
+                out.add(
+                    mapOf(
+                        "id" to modDir.name,
+                        "current" to current,
+                        "previous" to previous,
+                        "versions" to versions,
+                    ),
+                )
+            }
+        }
+        return out
+    }
+
+    /** V6: Atomically replaces [target] with [part] WITHOUT deleting the old file first. */
+    private fun replaceFileSafely(part: File, target: File) {
+        verifiedMarkerFile(target).delete()
+        try {
+            Files.move(
+                part.toPath(),
+                target.toPath(),
+                StandardCopyOption.REPLACE_EXISTING,
+                StandardCopyOption.ATOMIC_MOVE,
+            )
+        } catch (_: AtomicMoveNotSupportedException) {
+            Files.move(part.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
+        }
+    }
+
+    /**
+     * V6: Checks `.verified` mark; if the file exists with the right size but has NO mark,
+     * re-hashes it instead of discarding it and writes the mark when valid.
+     */
+    fun verifyOrRehashModel(
+        target: File,
+        expectedSize: Long,
+        expectedSha256: String,
+        cancelled: () -> Boolean = { false },
+    ): Boolean {
+        val wantSha = expectedSha256.lowercase()
+        if (isModelVerified(target, expectedSize, wantSha)) return true
+        if (!target.isFile || expectedSize <= 0L || target.length() != expectedSize) return false
+        return try {
+            val actual = sha256File(target, cancelled)
+            if (actual == wantSha) {
+                writeVerifiedMarker(target, expectedSize, actual)
+                true
+            } else {
+                target.delete()
+                verifiedMarkerFile(target).delete()
+                false
+            }
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    fun isModelVerified(target: File, expectedSize: Long, expectedSha256: String): Boolean {
+        if (!target.isFile || expectedSize <= 0L || target.length() != expectedSize) return false
+        val marker = verifiedMarkerFile(target)
+        if (!marker.isFile) return false
+        return try {
+            val parts = marker.readText().trim().split(':')
+            parts.size >= 2 && parts[0].toLongOrNull() == expectedSize && parts[1] == expectedSha256.lowercase()
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun writeVerifiedMarker(target: File, size: Long, sha256: String) {
+        val marker = verifiedMarkerFile(target)
+        val tmp = File("${marker.path}.tmp")
+        tmp.writeText("$size:$sha256:${System.currentTimeMillis()}\n")
+        if (!tmp.renameTo(marker)) {
+            marker.writeText("$size:$sha256:${System.currentTimeMillis()}\n")
+            tmp.delete()
+        }
+    }
+
+    fun sha256File(file: File, cancelled: () -> Boolean = { false }, progress: (Long, Long) -> Unit = { _, _ -> }): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        val total = file.length()
+        var done = 0L
+        val buf = ByteArray(BLOCK_BYTES)
+        file.inputStream().use { input ->
+            while (true) {
+                if (cancelled()) throw CancellationException()
+                val n = input.read(buf)
+                if (n <= 0) break
+                digest.update(buf, 0, n)
+                done += n
+                progress(done, total)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    fun copyAndVerifyModel(
+        source: InputStream,
+        expectedSize: Long,
+        expectedSha256: String,
+        target: File,
+        freeBytes: Long,
+        progress: (done: Long, total: Long) -> Unit = { _, _ -> },
+        cancelled: () -> Boolean = { false },
+    ): VerifiedFileResult {
+        val wantSha = expectedSha256.lowercase()
+        if (!SHA256_RE.matches(wantSha)) {
+            throw ModuleFileException(ERR_HASH_MISMATCH, "Invalid expected SHA-256.")
+        }
+        val needed = requiredSpace(expectedSize)
+        if (expectedSize > 0L && freeBytes < needed) {
+            throw ModuleFileException(ERR_NO_SPACE, "Not enough free storage: need $needed bytes, have $freeBytes.")
+        }
+        target.parentFile?.mkdirs()
+        val part = partFile(target)
+        part.delete()
+        val digest = MessageDigest.getInstance("SHA-256")
+        var done = 0L
+        val buf = ByteArray(BLOCK_BYTES)
+        try {
+            FileOutputStream(part).use { out ->
+                while (true) {
+                    if (cancelled()) throw CancellationException()
+                    val n = source.read(buf)
+                    if (n <= 0) break
+                    out.write(buf, 0, n)
+                    digest.update(buf, 0, n)
+                    done += n
+                    progress(done, expectedSize)
+                }
+                out.fd.sync()
+            }
+            if (expectedSize > 0L && done != expectedSize) {
+                throw ModuleFileException(ERR_SIZE_MISMATCH, "Copied $done of $expectedSize bytes.")
+            }
+            val gotSha = digest.digest().joinToString("") { "%02x".format(it) }
+            if (gotSha != wantSha) {
+                throw ModuleFileException(ERR_HASH_MISMATCH, "Model SHA-256 mismatch.")
+            }
+            // V6: Remove old mark, rename over old file (never delete first), then write new mark.
+            replaceFileSafely(part, target)
+            writeVerifiedMarker(target, done, gotSha)
+            return VerifiedFileResult(done, gotSha)
+        } catch (e: Throwable) {
+            part.delete()
+            throw e
+        }
+    }
+
+    /**
+     * Resumable HTTP download into `<target>.part`. Keeps `.part` on pause/cancel/error so
+     * a later call (even after closing the page or restarting the app) resumes with `Range`.
+     */
+    fun downloadModelResumable(
+        url: String,
+        expectedSize: Long,
+        expectedSha256: String,
+        target: File,
+        freeBytes: Long,
+        progress: (done: Long, total: Long) -> Unit = { _, _ -> },
+        cancelled: () -> Boolean = { false },
+    ): VerifiedFileResult {
+        val wantSha = expectedSha256.lowercase()
+        if (!SHA256_RE.matches(wantSha)) {
+            throw ModuleFileException(ERR_HASH_MISMATCH, "Invalid expected SHA-256.")
+        }
+        target.parentFile?.mkdirs()
+        val part = partFile(target)
+        val existing = if (part.isFile) part.length() else 0L
+        val remaining = if (expectedSize > existing) expectedSize - existing else 0L
+        if (remaining > 0L && freeBytes < requiredSpace(remaining)) {
+            throw ModuleFileException(ERR_NO_SPACE, "Not enough free storage for download.")
+        }
+
+        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+            connectTimeout = 20_000
+            readTimeout = 30_000
+            instanceFollowRedirects = true
+            if (existing > 0L && existing < expectedSize) {
+                setRequestProperty("Range", "bytes=$existing-")
+            }
+        }
+        try {
+            val code = conn.responseCode
+            val contentType = (conn.contentType ?: "").lowercase()
+            // S4: Reject HTML error pages immediately and discard bad .part file.
+            if (contentType.contains("text/html") || contentType.contains("application/xhtml")) {
+                part.delete()
+                throw ModuleFileException(ERR_DOWNLOAD_FAILED, "Server returned an HTML page instead of the model file.")
+            }
+            val resume = code == HttpURLConnection.HTTP_PARTIAL && existing > 0L
+            if (code != HttpURLConnection.HTTP_OK && !resume) {
+                if (code == 416) part.delete()
+                throw ModuleFileException(ERR_DOWNLOAD_FAILED, "Server returned HTTP $code.")
+            }
+            if (resume) {
+                val cr = conn.getHeaderField("Content-Range") ?: ""
+                val totalMatch = Regex("/(\\d+)$").find(cr)
+                val serverTotal = totalMatch?.groupValues?.get(1)?.toLongOrNull()
+                if (serverTotal != null && expectedSize > 0L && serverTotal != expectedSize) {
+                    part.delete()
+                    throw ModuleFileException(ERR_SIZE_MISMATCH, "Server file size ($serverTotal) differs from expected ($expectedSize).")
+                }
+            }
+            var done = if (resume) existing else 0L
+            if (!resume && part.exists()) part.delete()
+            val buf = ByteArray(BLOCK_BYTES)
+            var checkedPrefix = resume && existing >= 16L
+            FileOutputStream(part, resume).use { out ->
+                conn.inputStream.use { input ->
+                    while (true) {
+                        if (cancelled()) throw CancellationException()
+                        val n = input.read(buf)
+                        if (n <= 0) break
+                        if (!checkedPrefix) {
+                            checkedPrefix = true
+                            val head = String(buf, 0, minOf(n, 64), Charsets.UTF_8).trimStart().lowercase()
+                            if (head.startsWith("<!doctype") || head.startsWith("<html")) {
+                                out.close()
+                                part.delete()
+                                throw ModuleFileException(ERR_DOWNLOAD_FAILED, "Downloaded content is an HTML page, not a model file.")
+                            }
+                        }
+                        out.write(buf, 0, n)
+                        done += n
+                        progress(done, expectedSize)
+                    }
+                }
+                out.fd.sync()
+            }
+            if (expectedSize > 0L && part.length() != expectedSize) {
+                part.delete()
+                throw ModuleFileException(ERR_SIZE_MISMATCH, "Downloaded ${part.length()} of $expectedSize bytes.")
+            }
+            val gotSha = sha256File(part, cancelled)
+            if (gotSha != wantSha) {
+                part.delete()
+                throw ModuleFileException(ERR_HASH_MISMATCH, "Downloaded model SHA-256 mismatch.")
+            }
+            // V6: Replace safely without deleting the old model file before rename.
+            replaceFileSafely(part, target)
+            writeVerifiedMarker(target, target.length(), gotSha)
+            return VerifiedFileResult(target.length(), gotSha)
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    fun isSafeRelPath(raw: String): Boolean {
+        if (raw.isEmpty() || raw.length > 240) return false
+        if (raw.contains('\u0000') || raw.contains('\\') || raw.contains(':') || raw.startsWith('/') || raw.endsWith('/')) {
+            return false
+        }
+        return raw.split('/').all { it.isNotEmpty() && it != "." && it != ".." }
+    }
+
+    /**
+     * Streams a `.lodmod` zip archive directly to [stagingDir] (read-only `0444` files),
+     * checking entry paths, sizes, and SHA-256 hashes without loading the archive into JS.
+     */
+    fun extractLodmodVerified(
+        zipFile: File,
+        stagingDir: File,
+        freeBytes: Long,
+        progress: (done: Long, total: Long) -> Unit = { _, _ -> },
+        cancelled: () -> Boolean = { false },
+    ): ExtractedLodmodInfo {
+        if (!zipFile.isFile) {
+            throw ModuleFileException(ERR_INVALID_PACKAGE, "Package file not found.")
+        }
+        val pkgSha = sha256File(zipFile, cancelled)
+        if (stagingDir.exists()) deleteRecursiveWritable(stagingDir)
+
+        try {
+            ZipFile(zipFile).use { zip ->
+                val entries = zip.entries().toList().filter { !it.isDirectory }
+                var totalDeclared = 0L
+                for (e in entries) {
+                    if (!isSafeRelPath(e.name)) {
+                        throw ModuleFileException(ERR_UNSAFE_PATH, "Unsafe archive path refused: ${e.name}")
+                    }
+                    if (e.size > 0L) totalDeclared += e.size
+                }
+                if (totalDeclared > 0L && freeBytes < requiredSpace(totalDeclared)) {
+                    throw ModuleFileException(ERR_NO_SPACE, "Not enough free storage to extract module.")
+                }
+                val manifestEntry = zip.getEntry("manifest.json")
+                    ?: throw ModuleFileException(ERR_INVALID_PACKAGE, "Package missing manifest.json.")
+                val manifestJson = zip.getInputStream(manifestEntry).bufferedReader(Charsets.UTF_8).use { it.readText() }
+                val id = WorkerJson.getString(manifestJson, "id")
+                    ?: throw ModuleFileException(ERR_INVALID_PACKAGE, "Manifest missing id.")
+                val version = WorkerJson.getString(manifestJson, "version")
+                    ?: throw ModuleFileException(ERR_INVALID_PACKAGE, "Manifest missing version.")
+                if (!isValidId(id)) {
+                    throw ModuleFileException(ERR_UNSAFE_PATH, "Invalid module id: $id")
+                }
+                if (!isValidVersion(version)) {
+                    throw ModuleFileException(ERR_UNSAFE_PATH, "Invalid module version: $version")
+                }
+                val entryLib = WorkerJson.getString(manifestJson, "entryLibrary")
+                    ?: throw ModuleFileException(ERR_INVALID_PACKAGE, "Manifest missing entryLibrary.")
+                val licenseSpdx = WorkerJson.getString(manifestJson, "licenseSpdx") ?: "UNKNOWN"
+                val dspDir = WorkerJson.getString(manifestJson, "dspLibraryDir")
+                val layoutFile = WorkerJson.getString(manifestJson, "layoutFile")
+                val abiMajor = WorkerJson.getLong(manifestJson, "abiMajor", 0L).toInt()
+                if (abiMajor != 2) {
+                    throw ModuleFileException(ERR_INVALID_PACKAGE, "Unsupported ABI major: $abiMajor")
+                }
+                // Parse declared files BEFORE writing anything to disk.
+                val declared = parseManifestFiles(manifestJson)
+                stagingDir.mkdirs()
+
+                // Extract manifest.json read-only
+                val mDest = File(stagingDir, "manifest.json")
+                mDest.writeText(manifestJson, Charsets.UTF_8)
+                mDest.setReadOnly()
+                val seenNames = entries.map { it.name }.toSet()
+                for (name in seenNames) {
+                    if (name == "manifest.json" || name == "signature.json") continue
+                    if (!declared.containsKey(name)) {
+                        throw ModuleFileException(ERR_INVALID_PACKAGE, "Undeclared file in package: $name")
+                    }
+                }
+                for (path in declared.keys) {
+                    if (!seenNames.contains(path)) {
+                        throw ModuleFileException(ERR_INVALID_PACKAGE, "Missing declared file: $path")
+                    }
+                }
+
+                var writtenTotal = manifestJson.toByteArray(Charsets.UTF_8).size.toLong()
+                val buf = ByteArray(BLOCK_BYTES)
+                for ((relPath, spec) in declared) {
+                    val entry = zip.getEntry(relPath)
+                        ?: throw ModuleFileException(ERR_INVALID_PACKAGE, "Missing entry: $relPath")
+                    val dest = File(stagingDir, relPath)
+                    dest.parentFile?.mkdirs()
+                    val digest = MessageDigest.getInstance("SHA-256")
+                    var fileBytes = 0L
+                    FileOutputStream(dest).use { out ->
+                        zip.getInputStream(entry).use { input ->
+                            while (true) {
+                                if (cancelled()) throw CancellationException()
+                                val n = input.read(buf)
+                                if (n <= 0) break
+                                out.write(buf, 0, n)
+                                digest.update(buf, 0, n)
+                                fileBytes += n
+                                writtenTotal += n
+                                progress(writtenTotal, totalDeclared)
+                            }
+                        }
+                        out.fd.sync()
+                    }
+                    if (fileBytes != spec.first) {
+                        throw ModuleFileException(ERR_SIZE_MISMATCH, "Size mismatch for $relPath")
+                    }
+                    val actualSha = digest.digest().joinToString("") { "%02x".format(it) }
+                    if (actualSha != spec.second) {
+                        throw ModuleFileException(ERR_HASH_MISMATCH, "SHA-256 mismatch for $relPath")
+                    }
+                    dest.setReadOnly()
+                }
+
+                return ExtractedLodmodInfo(
+                    id = id,
+                    version = version,
+                    entryLibrary = entryLib,
+                    loadOrder = parseStringArray(manifestJson, "loadOrder"),
+                    dspLibraryDir = dspDir,
+                    layoutFile = layoutFile,
+                    licenseSpdx = licenseSpdx,
+                    totalBytes = writtenTotal,
+                    packageSha256 = pkgSha,
+                    manifestJson = manifestJson,
+                )
+            }
+        } catch (e: Throwable) {
+            deleteRecursiveWritable(stagingDir)
+            throw e
+        }
+    }
+
+    private fun parseManifestFiles(json: String): Map<String, Pair<Long, String>> {
+        val out = linkedMapOf<String, Pair<Long, String>>()
+        val keyIdx = json.indexOf("\"files\"")
+        if (keyIdx < 0) return out
+        val openIdx = json.indexOf('[', keyIdx)
+        if (openIdx < 0) return out
+        var i = openIdx + 1
+        while (i < json.length) {
+            val objStart = json.indexOf('{', i)
+            val arrEnd = json.indexOf(']', i)
+            if (objStart < 0 || (arrEnd in 0 until objStart)) break
+            val objEnd = json.indexOf('}', objStart)
+            if (objEnd < 0) break
+            val obj = json.substring(objStart, objEnd + 1)
+            val p = WorkerJson.getString(obj, "path")
+            val sha = WorkerJson.getString(obj, "sha256")?.lowercase()
+            val sz = WorkerJson.getLong(obj, "sizeBytes", -1L)
+            if (p == null || sha == null || sz < 0L || !isSafeRelPath(p) || !SHA256_RE.matches(sha)) {
+                throw ModuleFileException(ERR_INVALID_PACKAGE, "Invalid file entry in manifest.")
+            }
+            out[p] = sz to sha
+            i = objEnd + 1
+        }
+        return out
+    }
+
+    private fun parseStringArray(json: String, key: String): List<String> {
+        val keyIdx = json.indexOf("\"$key\"")
+        if (keyIdx < 0) return emptyList()
+        val openIdx = json.indexOf('[', keyIdx)
+        val closeIdx = json.indexOf(']', openIdx)
+        if (openIdx < 0 || closeIdx < 0) return emptyList()
+        val inner = json.substring(openIdx + 1, closeIdx)
+        return Regex("\"((?:\\\\.|[^\"])*)\"").findAll(inner).map { it.groupValues[1] }.toList()
+    }
+
+    private fun deleteRecursiveWritable(file: File) {
+        if (!file.exists()) return
+        if (file.isDirectory) file.listFiles()?.forEach { deleteRecursiveWritable(it) }
+        file.setWritable(true)
+        file.delete()
+    }
+}

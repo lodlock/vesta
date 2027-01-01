@@ -1,0 +1,16 @@
+cmake_minimum_required(VERSION 3.18)
+project(lodnarb_test_pattern C)
+
+set(CMAKE_C_STANDARD 99)
+set(CMAKE_C_STANDARD_REQUIRED ON)
+
+foreach(VER 1 2)
+  set(TGT lodnarb_test_pattern_v${VER})
+  add_library(${TGT} SHARED lodnarb_test_pattern.c)
+  target_include_directories(${TGT} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../include)
+  target_compile_definitions(${TGT} PRIVATE PATTERN_VERSION=${VER})
+  target_compile_options(${TGT} PRIVATE -O2 -Wall -Wextra -Werror -fvisibility=hidden)
+  if(ANDROID)
+    target_link_options(${TGT} PRIVATE -Wl,-z,max-page-size=16384)
+  endif()
+endforeach()
