@@ -366,9 +366,10 @@ describe("Brief 054 §A: real temp-folder cleanup safety", () => {
     if (out.kind !== "completed") return;
     expect(out.saveError).toContain("disk full");
     expect(fs.existsSync(out.song.filePath)).toBe(true);
+    expect(useMusicAddonStore.getState().unsavedSongs).toHaveLength(1);
     expect(useMusicAddonStore.getState().statusText).toBe(
-      t("music.status.songSaveFailed", {
-        status: t("music.status.completed", { device: t("music.songs.deviceNpu") }),
+      t("music.songs.unsavedWarning", {
+        count: 1,
         reason: "disk full",
       }),
     );
