@@ -4,6 +4,7 @@
 import {
   MUSIC_BACKBONE_IDS,
   MUSIC_MODELS,
+  MUSIC_TRANSCRIBER_IDS,
   MUSIC_VAE_ID,
   matchMusicModelByHash,
   musicModelById,
@@ -16,10 +17,16 @@ import {
   type MusicProgress,
 } from "./types";
 import type {
+  MusicAbcConvertResult,
+  MusicAbcValidateResult,
   MusicEngine,
   MusicEngineError,
   MusicEngineState,
+  MusicEnqueueResult,
+  MusicFixAvailability,
+  MusicHeatInfo,
   MusicJobResult,
+  MusicMelodyMidiResult,
   MusicMemoryEstimateResult,
   MusicModelActionResult,
   MusicModelDownloadOptions,
@@ -28,8 +35,18 @@ import type {
   MusicModelsSnapshot,
   MusicPreflightFinding,
   MusicPreflightResult,
+  MusicQueuedItem,
+  MusicQueueState,
+  MusicRetagResult,
+  MusicScoreCompareResult,
   MusicScoreDurationResult,
+  MusicScoreSourceResult,
+  MusicSongRecordMetaResult,
+  MusicSongTags,
+  MusicSongTagsResult,
   MusicStartResult,
+  MusicStripChordsResult,
+  MusicUnfinishedSong,
 } from "./engine";
 import { sanitizeMusicMessage } from "./privacy";
 
@@ -90,6 +107,14 @@ export class FakeMusicEngine implements MusicEngine {
   private currentState: MusicEngineState = idleState();
   private activeRequest: MusicJobRequest | null = null;
   private results = new Map<string, MusicJobResult>();
+  private songTagsById = new Map<string, MusicSongTags>();
+  private fixAvailabilityById = new Map<string, MusicFixAvailability>();
+  private unfinishedMap = new Map<string, MusicUnfinishedSong>();
+  private queueItems: Array<{ item: MusicQueuedItem; request: MusicJobRequest }> = [];
+  private queueHeld = false;
+  private queueCool = true;
+  private queueSeq = 1;
+  private queueHostWait: string | null = null;
   private stateListeners = new Set<(state: MusicEngineState) => void>();
   private modelListeners = new Set<(snapshot: MusicModelsSnapshot) => void>();
   private modelStates = new Map<MusicModelId, MusicModelState>();
@@ -185,6 +210,32 @@ export class FakeMusicEngine implements MusicEngine {
     this.emitModels();
   }
 
+  setQueueCoolForTest(cool: boolean): void {
+    this.queueCool = cool;
+  }
+
+  setFixAvailability(libraryId: string, info: MusicFixAvailability): void {
+    this.fixAvailabilityById.set(libraryId, info);
+  }
+
+  addUnfinishedForTest(id: string): void {
+    this.unfinishedMap.set(id, {
+      id,
+      seconds: 60,
+      musicSeconds: 18,
+      musicDone: false,
+      soundSteps: 0,
+      steps: 32,
+      hasCheckpoint: true,
+      modelId: "yue2-3b-q5_k_m",
+      format: "mp3",
+      score: "full",
+      isFix: false,
+      newEnding: false,
+      progressText: "18 s of music written",
+    });
+  }
+
   setProgress(stage: MusicProgress["stage"], done: number | null, total: number | null): void {
     if (this.currentState.status !== "running") return;
     this.updateState({ progress: makeProgress(stage, done, total) });
@@ -192,9 +243,10 @@ export class FakeMusicEngine implements MusicEngine {
 
   completeActiveJob(overrides: Partial<MusicJobResult> = {}): void {
     const req = this.activeRequest;
-    if (!req || this.currentState.status === "completed" || this.currentState.status === "cancelled" || this.currentState.status === "failed") {
+    if (!req || this.currentState.status === "completed" || this.currentState.status === "cancelled" || this.currentState.status === "paused" || this.currentState.status === "failed") {
       return;
     }
+    this.unfinishedMap.delete(req.jobId);
     const deviceUsed: "npu" | "cpu" =
       overrides.deviceUsed ??
       (this.simulateSilentCpuFallback
@@ -231,9 +283,10 @@ export class FakeMusicEngine implements MusicEngine {
 
   failActiveJob(error: MusicEngineError): void {
     const req = this.activeRequest;
-    if (!req || this.currentState.status === "completed" || this.currentState.status === "cancelled" || this.currentState.status === "failed") {
+    if (!req || this.currentState.status === "completed" || this.currentState.status === "cancelled" || this.currentState.status === "paused" || this.currentState.status === "failed") {
       return;
     }
+    this.unfinishedMap.delete(req.jobId);
     const safeError: MusicEngineError = {
       code: error.code,
       detail: error.detail ? sanitizeMusicMessage(error.detail, req) : undefined,
@@ -353,6 +406,8 @@ export class FakeMusicEngine implements MusicEngine {
       jobId: request.jobId,
       progress: makeProgress("start"),
       deviceUsed: this.simulateSilentCpuFallback ? "cpu" : request.device === "cpu" ? "cpu" : this.npuAvailable ? "npu" : "cpu",
+      pausable: true,
+      paused: false,
       error: null,
       startedAt: now,
       finishedAt: null,
@@ -493,6 +548,578 @@ export class FakeMusicEngine implements MusicEngine {
       abcInLyrics,
       scoreNominalSeconds,
       scoreSuggestedCapSeconds,
+    };
+  }
+
+  async stripChords(abc: string): Promise<MusicStripChordsResult> {
+    const trimmed = abc.trim();
+    if (!trimmed) return { ok: false, abc: null, errorMessage: "No ABC score to strip." };
+    const stripped = trimmed.replace(/"[^"]*"/g, "");
+    return { ok: true, abc: stripped, errorMessage: null };
+  }
+
+  async renderMelodyMidi(abc: string): Promise<MusicMelodyMidiResult> {
+    const parsed = parseSimpleNativeAbc(abc.trim());
+    if (!parsed) {
+      return { ok: false, filePath: null, errorMessage: "Score is not valid native YuE2 ABC." };
+    }
+    return {
+      ok: true,
+      filePath: `fake://cache/melody-${simpleHash(abc.trim())}.mid`,
+      errorMessage: null,
+    };
+  }
+
+  async compareScores(inputAbc: string, outputAbc: string): Promise<MusicScoreCompareResult> {
+    const a = parseSimpleNativeAbc(inputAbc.trim());
+    const b = parseSimpleNativeAbc(outputAbc.trim());
+    if (!a || !b) {
+      return { ok: false, match: false, summary: "", errorMessage: "Could not compare scores." };
+    }
+    const diffs: string[] = [];
+    if (a.bpm !== b.bpm) diffs.push(`Tempo changed from ${a.bpm} BPM to ${b.bpm} BPM`);
+    if (a.measureCount !== b.measureCount) diffs.push(`Measures changed from ${a.measureCount} to ${b.measureCount}`);
+    const exact = inputAbc.trim() === outputAbc.trim();
+    if (!exact && diffs.length === 0) diffs.push("Score text differs.");
+    const summary = [
+      `Score comparison: ${exact ? "MATCH (exact symbolic equality)" : "DIFFERENCES FOUND"}`,
+      `Tempo: ${a.bpm} BPM -> ${b.bpm} BPM`,
+      `Measures: ${a.measureCount} -> ${b.measureCount}`,
+      ...(diffs.length > 0 ? ["Summary of changes:", ...diffs.map((d) => `  - ${d}`)] : []),
+    ].join("\n");
+    return { ok: true, match: exact, summary, errorMessage: null };
+  }
+
+  async getSongTags(libraryId: string): Promise<MusicSongTagsResult> {
+    const saved = this.songTagsById.get(libraryId);
+    if (!saved) {
+      return { ok: false, tags: null, errorMessage: null };
+    }
+    return {
+      ok: true,
+      tags: { ...saved, custom: saved.custom.map((c) => ({ ...c })) },
+      errorMessage: null,
+    };
+  }
+
+  async retagSong(libraryId: string, tags: MusicSongTags): Promise<MusicRetagResult> {
+    const err = validateCustomSongTags(tags);
+    if (err) {
+      return { ok: false, title: null, errorMessage: err };
+    }
+    const cleaned: MusicSongTags = {
+      ...tags,
+      title: tags.title.trim(),
+      custom: tags.custom
+        .map((c) => ({ key: c.key.trim(), value: c.value }))
+        .filter((c) => c.key.length > 0),
+    };
+    this.songTagsById.set(libraryId, cleaned);
+    return { ok: true, title: cleaned.title, errorMessage: null };
+  }
+
+  async checkFix(libraryId: string): Promise<MusicFixAvailability> {
+    return (
+      this.fixAvailabilityById.get(libraryId) ?? {
+        canFix: false,
+        fixReason: "This song's music tokens were not kept or were deleted.",
+        canNewEnding: false,
+        newEndingReason: "This song's music tokens were not kept or were deleted.",
+        faults: [],
+      }
+    );
+  }
+
+  async startFix(
+    libraryId: string,
+    newEnding: boolean,
+    jobId: string,
+    _heat: string,
+    _npuSessions: string,
+    _power: string,
+    device: string,
+    _cpuThreads: number,
+  ): Promise<MusicStartResult> {
+    const info = await this.checkFix(libraryId);
+    if (newEnding && !info.canNewEnding) {
+      return { ok: false, jobId, error: { code: "invalid_request", detail: info.newEndingReason ?? undefined } };
+    }
+    if (!newEnding && !info.canFix) {
+      return { ok: false, jobId, error: { code: "invalid_request", detail: info.fixReason ?? undefined } };
+    }
+    if (this.currentState.status === "running" || this.currentState.status === "cancelling") {
+      return { ok: false, jobId, error: { code: "busy" } };
+    }
+    const req: MusicJobRequest = {
+      jobId,
+      model: "yue2-3b-q5_k_m",
+      score: "full",
+      adherenceMode: "creative",
+      lengthMode: "auto",
+      seconds: 60,
+      seed: 1,
+      lmSeed: null,
+      steps: 32,
+      guidance: null,
+      abcSampling: null,
+      semanticSampling: null,
+      format: "mp3",
+      device: device === "cpu" ? "cpu" : device === "auto" ? "auto" : "npu",
+      power: "sustained_high_performance",
+      npuSessions: "auto",
+      cpuThreads: 8,
+      heat: "ease",
+      endWithScore: true,
+      faults: "ask",
+      style: "",
+      lyrics: "",
+      abc: null,
+    };
+    this.activeRequest = req;
+    this.currentState = {
+      status: "running",
+      jobId,
+      progress: makeProgress("semantic", 1, 2),
+      deviceUsed: device === "cpu" ? "cpu" : "npu",
+      pausable: true,
+      paused: false,
+      error: null,
+      startedAt: Date.now(),
+      finishedAt: null,
+    };
+    this.emitState();
+    return { ok: true, jobId };
+  }
+
+  async pause(jobId: string): Promise<void> {
+    const req = this.activeRequest;
+    if (!req || req.jobId !== jobId) return;
+    if (this.currentState.status !== "running") return;
+    this.dispose();
+    this.unfinishedMap.set(jobId, {
+      id: jobId,
+      seconds: req.seconds,
+      musicSeconds: Math.min(req.seconds, 12),
+      musicDone: false,
+      soundSteps: 0,
+      steps: req.steps,
+      hasCheckpoint: true,
+      modelId: req.model,
+      format: req.format,
+      score: req.score,
+      isFix: false,
+      newEnding: false,
+      progressText: `${Math.min(req.seconds, 12)} s of music written`,
+    });
+    this.activeRequest = null;
+    this.updateState({
+      status: "paused",
+      paused: true,
+      pausable: false,
+      progress: makeProgress("failed"),
+      error: { code: "cancelled" },
+      finishedAt: Date.now(),
+    });
+  }
+
+  async listUnfinished(): Promise<MusicUnfinishedSong[]> {
+    return Array.from(this.unfinishedMap.values());
+  }
+
+  async resume(libraryId: string, jobId: string, _heat: string): Promise<MusicStartResult> {
+    const u = this.unfinishedMap.get(libraryId);
+    if (!u) {
+      return { ok: false, jobId, error: { code: "not_found", detail: "This song can no longer be continued." } };
+    }
+    this.unfinishedMap.delete(libraryId);
+    const req: MusicJobRequest = {
+      jobId,
+      model: (MUSIC_BACKBONE_IDS.includes(u.modelId as MusicBackboneId) ? u.modelId : "yue2-3b-q5_k_m") as MusicBackboneId,
+      score: u.score === "off" || u.score === "melody" ? u.score : "full",
+      adherenceMode: "creative",
+      lengthMode: "auto",
+      seconds: u.seconds,
+      seed: 1,
+      lmSeed: null,
+      steps: u.steps,
+      guidance: null,
+      abcSampling: null,
+      semanticSampling: null,
+      format: "mp3",
+      device: "npu",
+      power: "sustained_high_performance",
+      npuSessions: "auto",
+      cpuThreads: 8,
+      heat: "ease",
+      endWithScore: true,
+      faults: "ask",
+      style: "",
+      lyrics: "",
+      abc: null,
+    };
+    this.activeRequest = req;
+    this.currentState = {
+      status: "running",
+      jobId,
+      progress: makeProgress("semantic", 1, 2),
+      deviceUsed: "npu",
+      pausable: true,
+      paused: false,
+      error: null,
+      startedAt: Date.now(),
+      finishedAt: null,
+    };
+    this.emitState();
+    return { ok: true, jobId };
+  }
+
+  async deleteUnfinished(libraryId: string): Promise<boolean> {
+    return this.unfinishedMap.delete(libraryId);
+  }
+
+  async scrubAllSongTexts(): Promise<number> {
+    const count = this.unfinishedMap.size + this.queueItems.length;
+    this.unfinishedMap.clear();
+    this.queueItems = [];
+    return count;
+  }
+
+  async enqueue(request: MusicJobRequest): Promise<MusicEnqueueResult> {
+    const id = `q-${this.queueSeq++}`;
+    this.queueItems.push({
+      item: {
+        id,
+        seconds: request.seconds,
+        modelId: request.model,
+        format: request.format,
+        score: request.score,
+        seed: request.seed,
+        steps: request.steps,
+        guidance: request.guidance,
+        styleBytes: new TextEncoder().encode(request.style).length,
+        lyricsBytes: new TextEncoder().encode(request.lyrics).length,
+        abcBytes: request.abc ? new TextEncoder().encode(request.abc).length : 0,
+        isFix: false,
+        newEnding: false,
+      },
+      request: { ...request, jobId: id },
+    });
+    return { ok: true, id, errorMessage: null };
+  }
+
+  async enqueueFix(
+    libraryId: string,
+    newEnding: boolean,
+    heat: string,
+    npuSessions: string,
+    power: string,
+    device: string,
+    cpuThreads: number,
+  ): Promise<MusicEnqueueResult> {
+    const id = `qf-${this.queueSeq++}`;
+    const request: MusicJobRequest = {
+      jobId: id,
+      model: "yue2-3b-q5_k_m",
+      score: "full",
+      adherenceMode: "creative",
+      lengthMode: "auto",
+      seconds: 60,
+      seed: 1,
+      lmSeed: null,
+      steps: 32,
+      guidance: null,
+      abcSampling: null,
+      semanticSampling: null,
+      format: "mp3",
+      device: device as MusicJobRequest["device"],
+      power: power as MusicJobRequest["power"],
+      npuSessions: npuSessions as MusicJobRequest["npuSessions"],
+      cpuThreads,
+      heat: heat as MusicJobRequest["heat"],
+      endWithScore: true,
+      faults: "ask",
+      style: "",
+      lyrics: "",
+      abc: null,
+    };
+    this.queueItems.push({
+      item: {
+        id,
+        seconds: 60,
+        modelId: request.model,
+        format: request.format,
+        score: request.score,
+        seed: request.seed,
+        steps: request.steps,
+        guidance: request.guidance,
+        styleBytes: 0,
+        lyricsBytes: 0,
+        abcBytes: 0,
+        isFix: true,
+        newEnding,
+        versionOf: libraryId,
+      },
+      request,
+    });
+    return { ok: true, id, errorMessage: null };
+  }
+
+  async removeQueued(libraryId: string): Promise<boolean> {
+    const before = this.queueItems.length;
+    this.queueItems = this.queueItems.filter((q) => q.item.id !== libraryId);
+    return this.queueItems.length < before;
+  }
+
+  async holdQueue(hold: boolean): Promise<void> {
+    this.queueHeld = hold;
+  }
+
+  async checkQueue(nowId?: string | null): Promise<void> {
+    if (this.queueItems.length === 0) return;
+    if (this.currentState.status === "running" || this.currentState.status === "cancelling") return;
+    const ready = Boolean(nowId) || (!this.queueHeld && this.queueCool);
+    if (!ready) return;
+    const idx = nowId ? this.queueItems.findIndex((q) => q.item.id === nowId) : 0;
+    const picked = idx >= 0 ? this.queueItems.splice(idx, 1)[0] : this.queueItems.shift();
+    if (!picked) return;
+    await this.start(picked.request);
+  }
+
+  async getQueueState(): Promise<MusicQueueState> {
+    return {
+      items: this.queueItems.map((q) => ({ ...q.item })),
+      held: this.queueHeld,
+      hostWait: this.queueHostWait,
+      note: null,
+      thermalStatus: this.queueCool ? 0 : 2,
+      batteryC: this.queueCool ? 29 : 37,
+      cool: this.queueCool,
+    };
+  }
+
+  async speedTest(
+    jobId: string,
+    backboneId: string,
+    device: string,
+    power: string,
+    npuSessions: string,
+    cpuThreads: number,
+  ): Promise<MusicStartResult> {
+    const req: MusicJobRequest = {
+      jobId,
+      model: (MUSIC_BACKBONE_IDS.includes(backboneId as MusicBackboneId) ? backboneId : "yue2-3b-q5_k_m") as MusicBackboneId,
+      score: "full",
+      adherenceMode: "creative",
+      lengthMode: "auto",
+      seconds: 5,
+      seed: 0,
+      lmSeed: null,
+      steps: 8,
+      guidance: null,
+      abcSampling: null,
+      semanticSampling: null,
+      format: "mp3",
+      device: device as MusicJobRequest["device"],
+      power: power as MusicJobRequest["power"],
+      npuSessions: npuSessions as MusicJobRequest["npuSessions"],
+      cpuThreads,
+      heat: "full",
+      endWithScore: false,
+      faults: "ask",
+      style: "speed test",
+      lyrics: "[Verse]\ntest",
+      abc: null,
+    };
+    return this.start(req);
+  }
+
+  async getHeatNow(): Promise<MusicHeatInfo> {
+    return {
+      thermalStatus: this.queueCool ? 0 : 2,
+      thermalLabel: this.queueCool ? "no heat" : "moderate",
+      batteryC: this.queueCool ? 29.5 : 37.5,
+      charging: false,
+      cool: this.queueCool,
+    };
+  }
+
+  async describeScoreSource(
+    score: string,
+    abc: string | null,
+    lyrics: string,
+  ): Promise<MusicScoreSourceResult> {
+    const abcRaw = abc?.trim() ?? "";
+    const abcInLyricsDetected = looksLikeAbcText(lyrics);
+    if (abcRaw.length > 0) {
+      if (score === "off") {
+        return {
+          kind: "INVALID_SUPPLIED",
+          label: "Score source: invalid (ABC supplied with score off)",
+          detail: "Switch score mode to full or melody, or clear the score.",
+          abcInLyricsDetected,
+          normalizedNote: null,
+        };
+      }
+      const hadCrlf = abcRaw.includes("\r");
+      const normalized = abcRaw.replace(/\r\n?/g, "\n");
+      const parsed = parseSimpleNativeAbc(normalized);
+      if (!parsed) {
+        return {
+          kind: "INVALID_SUPPLIED",
+          label: "Score source: invalid supplied ABC",
+          detail: "Not valid native YuE2 ABC.",
+          abcInLyricsDetected,
+          normalizedNote: hadCrlf ? "normalized line endings" : null,
+        };
+      }
+      const normNote = hadCrlf ? "normalized line endings" : null;
+      return {
+        kind: "SUPPLIED",
+        label: "Score source: supplied native score (bypasses score generation)",
+        detail: `${parsed.measureCount} bars, ${parsed.nominalSeconds.toFixed(1)} s, ${parsed.bpm} BPM${normNote ? ` · normalized: ${normNote}` : ""}`,
+        abcInLyricsDetected,
+        normalizedNote: normNote,
+      };
+    }
+    if (score === "off") {
+      return {
+        kind: "NONE",
+        label: "Score source: no score (straight to audio)",
+        detail: abcInLyricsDetected
+          ? "ABC detected in Lyrics will be read as lyrics text only."
+          : "No ABC supplied and score writing is off.",
+        abcInLyricsDetected,
+        normalizedNote: null,
+      };
+    }
+    return {
+      kind: "MODEL_GENERATED",
+      label: `Score source: model-generated (${score} mode — no ABC supplied)`,
+      detail: abcInLyricsDetected
+        ? "ABC notation is in Lyrics, not the score field: YuE2 will write its own score."
+        : "YuE2 will write its own score before generating audio.",
+      abcInLyricsDetected,
+      normalizedNote: null,
+    };
+  }
+
+  async getSongRecordMeta(_libraryId: string): Promise<MusicSongRecordMetaResult> {
+    return { ok: false };
+  }
+
+  async setRestingDim(_dim: boolean): Promise<void> {}
+
+  async transcribe(_recordingUri: string, jobId: string, _cpuThreads: number): Promise<MusicStartResult> {
+    const req: MusicJobRequest = {
+      jobId,
+      model: "yue2-3b-q5_k_m",
+      score: "melody",
+      adherenceMode: "creative",
+      lengthMode: "auto",
+      seconds: 8,
+      seed: 0,
+      lmSeed: null,
+      steps: 1,
+      guidance: null,
+      abcSampling: null,
+      semanticSampling: null,
+      format: "mp3",
+      device: "cpu",
+      power: "balanced",
+      npuSessions: "auto",
+      cpuThreads: 4,
+      heat: "ease",
+      endWithScore: false,
+      faults: "ask",
+      style: "transcribed",
+      lyrics: "transcribed",
+      abc: null,
+    };
+    const res = await this.start(req);
+    if (res.ok) {
+      const sampleScore = "X:1\nT:\nM:4/4\nL:1/8\nQ:1/4=120\nV: Vocal\nC2 D2 E2 F2 |\nV: Ins\nZ1 |\n";
+      const origComplete = this.completeActiveJob.bind(this);
+      this.completeActiveJob = () => {
+        origComplete();
+        const saved = this.results.get(jobId);
+        if (saved) {
+          this.results.set(jobId, { ...saved, transcriptionScore: sampleScore });
+        }
+        this.completeActiveJob = origComplete;
+      };
+    }
+    return res;
+  }
+
+  async validateAbc(
+    text: string,
+    _arrangement: string,
+    _policy: string,
+    _outro: string,
+  ): Promise<MusicAbcValidateResult> {
+    const native = parseSimpleNativeAbc(text) !== null;
+    const dialect = native ? "NATIVE_YUE2" : looksLikeAbcText(text) ? "STANDARD_ABC" : "UNKNOWN";
+    return {
+      dialect,
+      nativeValid: native,
+      summary: `Detected dialect: ${dialect.toLowerCase().replace("_", " ")}\nNative validation: ${native ? "passed" : "failed"}`,
+      warnings: native ? [] : ["Input requires conversion to native YuE2 two-voice ABC."],
+    };
+  }
+
+  async convertAbc(
+    text: string,
+    arrangement: string,
+    _policy: string,
+    outro: string,
+  ): Promise<MusicAbcConvertResult> {
+    const already = parseSimpleNativeAbc(text) !== null;
+    const looksAbc = already || looksLikeAbcText(text);
+    if (!looksAbc) {
+      return {
+        ok: false,
+        dialect: "UNKNOWN",
+        convertedAbc: null,
+        nativeValidationPassed: false,
+        lossless: false,
+        isAlreadyNative: false,
+        suggestedCot: null,
+        summary: "Input is not recognized as ABC notation.",
+        warnings: ["Input is not recognized as ABC notation."],
+      };
+    }
+    if (already) {
+      return {
+        ok: true,
+        dialect: "NATIVE_YUE2",
+        convertedAbc: text,
+        nativeValidationPassed: true,
+        lossless: true,
+        isAlreadyNative: true,
+        suggestedCot: "melody",
+        summary: "Score is already valid YuE2 native ABC.",
+        warnings: [],
+      };
+    }
+    const body = text
+      .split(/\r?\n/)
+      .filter((l) => !/^[XTMQLKV]:/.test(l.trim()) && l.trim().length > 0)
+      .join("\n") || "C2 D2 E2 F2 |";
+    const outroLine = outro !== "NONE" ? "% outro\n" : "";
+    const convertedAbc =
+      arrangement === "VOCAL_MELODY"
+        ? `X:1\nT:\nM:4/4\nL:1/8\nQ:1/4=120\nK:C\n${outroLine}V: Vocal\n${body}\nV: Ins\nZ1 |\n`
+        : `X:1\nT:\nM:4/4\nL:1/8\nQ:1/4=120\nK:C\n${outroLine}V: Vocal\nZ1 |\nV: Ins\n${body}\n`;
+    return {
+      ok: true,
+      dialect: "STANDARD_ABC",
+      convertedAbc,
+      nativeValidationPassed: true,
+      lossless: true,
+      isAlreadyNative: false,
+      suggestedCot: arrangement === "VOCAL_MELODY" ? "melody" : "full",
+      summary: "Converted standard ABC to YuE2 native two-voice ABC.",
+      warnings: [],
     };
   }
 
@@ -795,6 +1422,47 @@ export function missingRequiredModels(
 
 export function isRequiredModelSetInstalled(models: MusicModelState[], selectedBackbone: MusicBackboneId): boolean {
   return missingRequiredModels(models, selectedBackbone).length === 0;
+}
+
+export function areTranscriberModelsInstalled(models: MusicModelState[]): boolean {
+  return MUSIC_TRANSCRIBER_IDS.every((id) =>
+    models.some((m) => m.asset.id === id && m.status === "installed" && m.verified),
+  );
+}
+
+const RESERVED_TAG_KEYS = new Set([
+  "TITLE",
+  "ARTIST",
+  "ALBUM",
+  "ALBUMARTIST",
+  "TRACKNUMBER",
+  "DISCNUMBER",
+  "DATE",
+  "GENRE",
+  "COMPOSER",
+  "COMMENT",
+  "LYRICS",
+  "UNSYNCEDLYRICS",
+  "YEAR",
+  "YUE2_RECIPE",
+]);
+const CUSTOM_TAG_KEY_RE = /^[A-Za-z0-9 _.-]{1,40}$/;
+
+export function isValidCustomTagKey(key: string): boolean {
+  return CUSTOM_TAG_KEY_RE.test(key) && key.trim() === key && !RESERVED_TAG_KEYS.has(key.toUpperCase());
+}
+
+export function validateCustomSongTags(tags: MusicSongTags): string | null {
+  if (!tags.title.trim()) return "A song needs a title.";
+  if (tags.custom.some((c) => !c.key.trim() && c.value.trim().length > 0)) {
+    return "A custom field with a value needs a name.";
+  }
+  const keys = tags.custom.map((c) => c.key.trim()).filter((k) => k.length > 0);
+  const bad = keys.find((k) => !isValidCustomTagKey(k));
+  if (bad) return "Invalid field name: use letters, digits, spaces, _ . or -, and not a standard field name.";
+  const seen = new Set(keys.map((k) => k.toLowerCase()));
+  if (seen.size < keys.length) return "Each field name can be used once.";
+  return null;
 }
 
 function simpleHash(text: string): string {

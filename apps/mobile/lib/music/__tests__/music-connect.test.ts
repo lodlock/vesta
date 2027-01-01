@@ -1032,7 +1032,7 @@ describe("RealChatEngineSuspender and MusicController order (brief 044 §C)", ()
     expect(currentEngineOwner()).toBeNull();
   });
 
-  it("053 §C3: cleans up job files after failed songs and after OS-killed songs on next start", async () => {
+  it("086 Q1/Q9: does NOT delete folders after failed songs or after OS-killed songs on next start", async () => {
     const cleaned: string[] = [];
     const failEngine: import("../engine").MusicEngine = new FakeMusicEngine({
       installedModels: ["yue2-3b-q5_k_m", "yue2-vae-f32"],
@@ -1052,9 +1052,9 @@ describe("RealChatEngineSuspender and MusicController order (brief 044 §C)", ()
     });
     const out = await ctrl.run(DEFAULT_MUSIC_SETTINGS, DRAFT);
     expect(out.kind).toBe("failed");
-    expect(cleaned).toContain("c3-failed-job");
+    expect(cleaned).toEqual([]);
 
-    // OS-killed song recovered on next start also cleans up its folder ONLY when outputDirsBeforeStart is present.
+    // OS-killed song recovered on next start also deletes NOTHING (stays under Unfinished).
     await saveActiveSongMarker({
       jobId: "c3-killed-job",
       startedAt: 1000,
@@ -1074,6 +1074,6 @@ describe("RealChatEngineSuspender and MusicController order (brief 044 §C)", ()
       songStore: new InMemoryMusicSongStore(),
     });
     await useMusicAddonStore.getState().hydrate();
-    expect(cleaned).toContain("c3-killed-job");
+    expect(cleaned).toEqual([]);
   });
 });

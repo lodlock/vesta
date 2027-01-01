@@ -38,6 +38,7 @@ describe("music settings and validation", () => {
       model: "yue2-3b-q5_k_m",
       score: "full",
       adherenceMode: "creative",
+      lengthMode: "auto",
       seconds: 60,
       seed: null,
       lmSeed: null,
@@ -62,6 +63,7 @@ describe("music settings and validation", () => {
       endWithScore: true,
       faults: "ask",
       keepSongTexts: true,
+      dimWhileResting: true,
     });
   });
 
@@ -75,7 +77,7 @@ describe("music settings and validation", () => {
     ]);
 
     const badRanges = validateMusicInput(
-      { ...DEFAULT_MUSIC_SETTINGS, seconds: 601, seed: -1, steps: 201, guidance: 21, cpuThreads: 33, score: "off" },
+      { ...DEFAULT_MUSIC_SETTINGS, lengthMode: "fixed", seconds: 601, seed: -1, steps: 201, guidance: 21, cpuThreads: 33, score: "off" },
       VALID_DRAFT,
     );
     expect(badRanges).toEqual([

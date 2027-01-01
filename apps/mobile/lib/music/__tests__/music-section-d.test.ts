@@ -153,10 +153,15 @@ describe("brief 044 §D: seed, models, and npu_library", () => {
     expect(formatMusicSongMeta(song)).toContain("123456789");
   });
 
-  it("omits transcriber models (MERT, SheetSage2)", () => {
-    const joined = JSON.stringify(MUSIC_MODELS).toLowerCase();
-    expect(joined).not.toContain("mert");
-    expect(joined).not.toContain("sheetsage");
+  it("marks transcriber models (MERT, SheetSage2) as optional only (Brief 079 Part E)", () => {
+    const transcribers = MUSIC_MODELS.filter((m) => m.role === "transcriber");
+    expect(transcribers.map((m) => m.id).sort()).toEqual([
+      "mert-v2-fullsong-q8_0",
+      "sheetsage2-q8_0",
+    ]);
+    for (const m of transcribers) {
+      expect(m.needed).toBe("optional");
+    }
   });
 
   it("explains npu_library as an app fault rather than user settings", () => {

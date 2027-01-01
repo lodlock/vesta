@@ -11,9 +11,16 @@ import {
   type NativeMusicModelsSnapshot,
 } from "../native/music";
 import type {
+  MusicAbcConvertResult,
+  MusicAbcValidateResult,
+  MusicCheckQueueResult,
   MusicEngine,
   MusicEngineState,
+  MusicEnqueueResult,
+  MusicFixAvailability,
+  MusicHeatInfo,
   MusicJobResult,
+  MusicMelodyMidiResult,
   MusicMemoryEstimateResult,
   MusicModelActionResult,
   MusicModelDownloadOptions,
@@ -21,8 +28,19 @@ import type {
   MusicModelsApi,
   MusicModelsSnapshot,
   MusicPreflightResult,
+  MusicQueueState,
+  MusicRetagResult,
+  MusicScoreCompareResult,
   MusicScoreDurationResult,
+  MusicScoreSourceResult,
+  MusicSongDetailsResult,
+  MusicSongRecordMetaResult,
+  MusicSongScoreResult,
+  MusicSongTags,
+  MusicSongTagsResult,
   MusicStartResult,
+  MusicStripChordsResult,
+  MusicUnfinishedSong,
 } from "./engine";
 import { MUSIC_MODELS, type MusicJobRequest, type MusicModelId } from "./types";
 
@@ -137,7 +155,7 @@ export class NativeMusicEngine implements MusicEngine {
     return (
       (await this.native.cleanupCancelledJob?.(
         jobId ?? null,
-        options?.beforeDirs ?? null,
+        null,
         options?.savedAudioPaths ?? [],
       )) ?? false
     );
@@ -184,6 +202,22 @@ export class NativeMusicEngine implements MusicEngine {
     return this.native.estimateMemory(request);
   }
 
+  async estimateAutoLength(request: MusicJobRequest): Promise<import("./engine").MusicAutoLengthEstimateResult> {
+    if (!this.native.estimateAutoLength) {
+      return {
+        ok: false,
+        likelySeconds: 0,
+        capSeconds: 0,
+        fromScore: false,
+        limitedByMemory: false,
+        reason: "",
+        fits: true,
+        errorMessage: "Automatic length estimate is not available in this build.",
+      };
+    }
+    return this.native.estimateAutoLength(request);
+  }
+
   async preflightCheck(request: MusicJobRequest): Promise<MusicPreflightResult> {
     if (!this.native.preflightCheck) {
       return {
@@ -195,6 +229,278 @@ export class NativeMusicEngine implements MusicEngine {
       };
     }
     return this.native.preflightCheck(request);
+  }
+
+  async getSongDetails(libraryId: string): Promise<MusicSongDetailsResult> {
+    if (!this.native.getSongDetails) {
+      return {
+        ok: false,
+        text: "",
+        items: [],
+        hasScore: false,
+        hasLyrics: false,
+        textsMissing: true,
+        errorMessage: "Song details are not available in this build.",
+      };
+    }
+    return this.native.getSongDetails(libraryId);
+  }
+
+  async getSongScore(libraryId: string): Promise<MusicSongScoreResult> {
+    if (!this.native.getSongScore) {
+      return {
+        ok: false,
+        abc: null,
+        inputAbc: null,
+        scoreGenerated: null,
+        textsMissing: true,
+        errorMessage: "Song score is not available in this build.",
+      };
+    }
+    return this.native.getSongScore(libraryId);
+  }
+
+  async stripChords(abc: string): Promise<MusicStripChordsResult> {
+    if (!this.native.stripChords) {
+      return { ok: false, abc: null, errorMessage: "Chord removal is not available in this build." };
+    }
+    return this.native.stripChords(abc);
+  }
+
+  async renderMelodyMidi(abc: string): Promise<MusicMelodyMidiResult> {
+    if (!this.native.renderMelodyMidi) {
+      return { ok: false, filePath: null, errorMessage: "Melody playback is not available in this build." };
+    }
+    return this.native.renderMelodyMidi(abc);
+  }
+
+  async compareScores(inputAbc: string, outputAbc: string): Promise<MusicScoreCompareResult> {
+    if (!this.native.compareScores) {
+      return { ok: false, match: false, summary: "", errorMessage: "Score comparison is not available in this build." };
+    }
+    return this.native.compareScores(inputAbc, outputAbc);
+  }
+
+  async getSongTags(libraryId: string): Promise<MusicSongTagsResult> {
+    if (!this.native.getSongTags) {
+      return { ok: false, tags: null, errorMessage: "Song tags are not available in this build." };
+    }
+    return this.native.getSongTags(libraryId);
+  }
+
+  async retagSong(libraryId: string, tags: MusicSongTags): Promise<MusicRetagResult> {
+    if (!this.native.retagSong) {
+      return { ok: false, title: null, errorMessage: "Saving song tags is not available in this build." };
+    }
+    return this.native.retagSong(libraryId, tags);
+  }
+
+  async checkFix(libraryId: string): Promise<MusicFixAvailability> {
+    if (!this.native.checkFix) {
+      return {
+        canFix: false,
+        fixReason: "Fix is not available in this build.",
+        canNewEnding: false,
+        newEndingReason: "New ending is not available in this build.",
+        faults: [],
+      };
+    }
+    return this.native.checkFix(libraryId);
+  }
+
+  async startFix(
+    libraryId: string,
+    newEnding: boolean,
+    jobId: string,
+    heat: string,
+    npuSessions: string,
+    power: string,
+    device: string,
+    cpuThreads: number,
+  ): Promise<MusicStartResult> {
+    if (!this.native.startFix) {
+      return { ok: false, jobId, error: NOT_IN_BUILD_ERROR };
+    }
+    return this.native.startFix(libraryId, newEnding, jobId, heat, npuSessions, power, device, cpuThreads);
+  }
+
+  async pause(jobId: string): Promise<void> {
+    await this.native.pause?.(jobId);
+  }
+
+  async listUnfinished(): Promise<MusicUnfinishedSong[]> {
+    return (await this.native.listUnfinished?.()) ?? [];
+  }
+
+  async resume(libraryId: string, jobId: string, heat: string): Promise<MusicStartResult> {
+    if (!this.native.resume) {
+      return { ok: false, jobId, error: NOT_IN_BUILD_ERROR };
+    }
+    return this.native.resume(libraryId, jobId, heat);
+  }
+
+  async deleteUnfinished(libraryId: string): Promise<boolean> {
+    return (await this.native.deleteUnfinished?.(libraryId)) ?? false;
+  }
+
+  async enqueue(request: MusicJobRequest): Promise<MusicEnqueueResult> {
+    if (!this.native.enqueue) {
+      return { ok: false, id: null, errorMessage: NOT_IN_BUILD_ERROR.detail };
+    }
+    return this.native.enqueue(request);
+  }
+
+  async enqueueFix(
+    libraryId: string,
+    newEnding: boolean,
+    heat: string,
+    npuSessions: string,
+    power: string,
+    device: string,
+    cpuThreads: number,
+  ): Promise<MusicEnqueueResult> {
+    if (!this.native.enqueueFix) {
+      return { ok: false, id: null, errorMessage: NOT_IN_BUILD_ERROR.detail };
+    }
+    return this.native.enqueueFix(libraryId, newEnding, heat, npuSessions, power, device, cpuThreads);
+  }
+
+  async removeQueued(libraryId: string): Promise<boolean> {
+    return (await this.native.removeQueued?.(libraryId)) ?? false;
+  }
+
+  async removeQueuedDetailed(libraryId: string): Promise<{ ok: boolean; reason?: "not_queued" | "already_started" | "still_queued" | "failed" | null }> {
+    if (this.native.removeQueuedDetailed) {
+      const res = await this.native.removeQueuedDetailed(libraryId);
+      const reason =
+        res.reason === "not_queued" ||
+        res.reason === "already_started" ||
+        res.reason === "still_queued" ||
+        res.reason === "failed"
+          ? res.reason
+          : null;
+      return { ok: Boolean(res.ok), reason };
+    }
+    const ok = await this.removeQueued(libraryId);
+    return { ok, reason: ok ? null : "failed" };
+  }
+
+  async holdQueue(hold: boolean): Promise<void> {
+    await this.native.holdQueue?.(hold);
+  }
+
+  async checkQueue(nowId?: string | null): Promise<MusicCheckQueueResult | void> {
+    return this.native.checkQueue?.(nowId ?? null);
+  }
+
+  async getQueueState(): Promise<MusicQueueState> {
+    if (!this.native.getQueueState) {
+      return {
+        items: [],
+        held: false,
+        hostWait: null,
+        note: null,
+        thermalStatus: 0,
+        batteryC: null,
+        cool: true,
+      };
+    }
+    return this.native.getQueueState();
+  }
+
+  async speedTest(
+    jobId: string,
+    backboneId: string,
+    device: string,
+    power: string,
+    npuSessions: string,
+    cpuThreads: number,
+  ): Promise<MusicStartResult> {
+    if (!this.native.speedTest) {
+      return { ok: false, jobId, error: NOT_IN_BUILD_ERROR };
+    }
+    return this.native.speedTest(jobId, backboneId, device, power, npuSessions, cpuThreads);
+  }
+
+  async getHeatNow(): Promise<MusicHeatInfo> {
+    if (!this.native.getHeatNow) {
+      return { thermalStatus: 0, thermalLabel: "no heat", batteryC: null, charging: false, cool: true };
+    }
+    return this.native.getHeatNow();
+  }
+
+  async describeScoreSource(
+    score: string,
+    abc: string | null,
+    lyrics: string,
+  ): Promise<MusicScoreSourceResult> {
+    if (!this.native.describeScoreSource) {
+      return {
+        kind: score === "off" ? "NONE" : "MODEL_GENERATED",
+        label: "Score source: unavailable",
+        detail: "",
+        abcInLyricsDetected: false,
+        normalizedNote: null,
+      };
+    }
+    return this.native.describeScoreSource(score, abc, lyrics);
+  }
+
+  async getSongRecordMeta(libraryId: string): Promise<MusicSongRecordMetaResult> {
+    if (!this.native.getSongRecordMeta) {
+      return { ok: false };
+    }
+    return this.native.getSongRecordMeta(libraryId);
+  }
+
+  async setRestingDim(dim: boolean): Promise<void> {
+    await this.native.setRestingDim?.(dim);
+  }
+
+  async transcribe(recordingUri: string, jobId: string, cpuThreads: number): Promise<MusicStartResult> {
+    if (!this.native.transcribe) {
+      return { ok: false, jobId, error: NOT_IN_BUILD_ERROR };
+    }
+    return this.native.transcribe(recordingUri, jobId, cpuThreads);
+  }
+
+  async validateAbc(
+    text: string,
+    arrangement: string,
+    policy: string,
+    outro: string,
+  ): Promise<MusicAbcValidateResult> {
+    if (!this.native.validateAbc) {
+      return {
+        dialect: "UNKNOWN",
+        nativeValid: false,
+        summary: "ABC validator is not available in this build.",
+        warnings: [],
+      };
+    }
+    return this.native.validateAbc(text, arrangement, policy, outro);
+  }
+
+  async convertAbc(
+    text: string,
+    arrangement: string,
+    policy: string,
+    outro: string,
+  ): Promise<MusicAbcConvertResult> {
+    if (!this.native.convertAbc) {
+      return {
+        ok: false,
+        dialect: "UNKNOWN",
+        convertedAbc: null,
+        nativeValidationPassed: false,
+        lossless: false,
+        isAlreadyNative: false,
+        suggestedCot: null,
+        summary: "ABC converter is not available in this build.",
+        warnings: [],
+      };
+    }
+    return this.native.convertAbc(text, arrangement, policy, outro);
   }
 
   subscribe(listener: (state: MusicEngineState) => void): () => void {

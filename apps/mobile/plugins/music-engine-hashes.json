@@ -1,13 +1,13 @@
 {
   "aar": {
     "file": "yue2.aar",
-    "sha256": "7e6db441a07001d7a640c309acea9563d698d1aacb4a78fb8f270568c59862cb",
-    "yue2_tree": "1e8d07f7920e095e0c666ee01ca943983dc0c25c",
+    "sha256": "101f699826f8ce679022af0f356027d1b38efc14a36952375ff14030e176a642",
+    "yue2_tree": "c538191a528339167d4d1100c798d95050a5937e",
     "yue2_cpp_commit": "1c5453a75dc8a52176dcb4dba21e5398bdd5e142",
     "llama_commit": "2cde9986583de78ac04b06b8652ccba31bc1b0eb"
   },
   "native": {
-    "libyue2engine.so": "abc0789cecee91715c805ce568e77f4b158f440609ace58f4c66a1598e1ed25a",
+    "libyue2engine.so": "99cd4a5bf417090d16fdac82ba8c5eec48521953eacc5725c4af22fedd4b0012",
     "libyue2probe.so": "e2ba0ef02fb1349f950e70daa27b8a32b29eb5b413dc3a4e5f96239489dd80ab"
   },
   "needs": {

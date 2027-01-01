@@ -366,9 +366,10 @@ describe("Brief 054 §A: real temp-folder cleanup safety", () => {
     if (out.kind !== "completed") return;
     expect(out.saveError).toContain("disk full");
     expect(fs.existsSync(out.song.filePath)).toBe(true);
+    expect(useMusicAddonStore.getState().unsavedSongs).toHaveLength(1);
     expect(useMusicAddonStore.getState().statusText).toBe(
-      t("music.status.songSaveFailed", {
-        status: t("music.status.completed", { device: t("music.songs.deviceNpu") }),
+      t("music.songs.unsavedWarning", {
+        count: 1,
         reason: "disk full",
       }),
     );
@@ -418,12 +419,13 @@ describe("Brief 054 §A: real temp-folder cleanup safety", () => {
     configureMusicDependencies({ engine: freshEngine, suspender: new RealChatEngineSuspender(makeSuspenderPorts()), songStore });
 
     await useMusicAddonStore.getState().hydrate();
-    expect(fs.existsSync(interrupted)).toBe(false);
+    // Brief 086 Q1/Q9: an app kill deletes NOTHING so the interrupted song stays under Unfinished.
+    expect(fs.existsSync(interrupted)).toBe(true);
     expect(fs.existsSync(old1)).toBe(true);
     expect(fs.existsSync(old2)).toBe(true);
   });
 
-  it("5. cancelled and failed songs delete ONLY that song's folder; older songs stay intact", async () => {
+  it("5. cancelled song deletes ONLY its known folder; failed song and older songs stay intact", async () => {
     const oldSong = path.join(outputsDir, "20261229-090001");
     fs.mkdirSync(oldSong, { recursive: true });
     fs.writeFileSync(path.join(oldSong, "song.mp3"), Buffer.from([0xff, 0xfb, 0x90, 0x64]));
@@ -441,6 +443,7 @@ describe("Brief 054 §A: real temp-folder cleanup safety", () => {
     engine.setMode("fail");
     const f = await ctrl.run(DEFAULT_MUSIC_SETTINGS, DRAFT);
     expect(f.kind).toBe("failed");
-    expect(listDirNames(outputsDir)).toEqual(["20261229-090001"]);
+    // Brief 086 Q9: failed songs stay untouched so any usable checkpoint remains under Unfinished.
+    expect(listDirNames(outputsDir)).toEqual(["20261229-090001", "20261229-160002"]);
   });
 });

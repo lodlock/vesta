@@ -8,11 +8,12 @@ export const MUSIC_MODEL_SOURCE = {
   baseUrl: "https://huggingface.co",
 } as const;
 
-export type MusicModelRole = "backbone" | "vae";
-export type MusicModelNeed = "one_of" | "always";
+export type MusicModelRole = "backbone" | "vae" | "transcriber";
+export type MusicModelNeed = "one_of" | "always" | "optional";
 
 export type MusicBackboneId = "yue2-3b-q5_k_m" | "yue2-3b-q6_k" | "yue2-3b-q8_0";
-export type MusicModelId = MusicBackboneId | "yue2-vae-f32";
+export type MusicTranscriberModelId = "mert-v2-fullsong-q8_0" | "sheetsage2-q8_0";
+export type MusicModelId = MusicBackboneId | "yue2-vae-f32" | MusicTranscriberModelId;
 
 export interface MusicModelAsset {
   readonly id: MusicModelId;
@@ -61,12 +62,35 @@ export const MUSIC_MODELS: readonly MusicModelAsset[] = [
     sha256: "93e49dfb1970e89ad64cacb17cf13b5d05f6bb30ef7ed3adae3050bcb728638a",
     url: `${MUSIC_MODEL_SOURCE.baseUrl}/${MUSIC_MODEL_SOURCE.repo}/resolve/${MUSIC_MODEL_SOURCE.revision}/YuE2-Vae-F32.gguf`,
   },
+  {
+    id: "mert-v2-fullsong-q8_0",
+    fileName: "MERT-v2-FullSong-Q8_0.gguf",
+    role: "transcriber",
+    needed: "optional",
+    sizeBytes: 902_283_712,
+    sha256: "35a6032ec7e8123c02becdefc7bfe10a3adb33faa8a1951dc0af864b4494b8ef",
+    url: `${MUSIC_MODEL_SOURCE.baseUrl}/${MUSIC_MODEL_SOURCE.repo}/resolve/${MUSIC_MODEL_SOURCE.revision}/MERT-v2-FullSong-Q8_0.gguf`,
+  },
+  {
+    id: "sheetsage2-q8_0",
+    fileName: "SheetSage2-Q8_0.gguf",
+    role: "transcriber",
+    needed: "optional",
+    sizeBytes: 105_629_856,
+    sha256: "95d8fa8761753b4833782a52b68d5c0afa3bd3cfbc03d3dcbbf8ded0c13f611e",
+    url: `${MUSIC_MODEL_SOURCE.baseUrl}/${MUSIC_MODEL_SOURCE.repo}/resolve/${MUSIC_MODEL_SOURCE.revision}/SheetSage2-Q8_0.gguf`,
+  },
 ] as const;
 
 export const MUSIC_BACKBONE_IDS: readonly MusicBackboneId[] = [
   "yue2-3b-q5_k_m",
   "yue2-3b-q6_k",
   "yue2-3b-q8_0",
+];
+
+export const MUSIC_TRANSCRIBER_IDS: readonly MusicTranscriberModelId[] = [
+  "mert-v2-fullsong-q8_0",
+  "sheetsage2-q8_0",
 ];
 
 export const MUSIC_VAE_ID: MusicModelId = "yue2-vae-f32";
@@ -140,10 +164,14 @@ export const MUSIC_LIMITS = {
   titleMaxLength: 120,
 } as const;
 
+export const MUSIC_LENGTH_MODES = ["auto", "fixed"] as const;
+export type MusicLengthMode = (typeof MUSIC_LENGTH_MODES)[number];
+
 export interface MusicSettings {
   model: MusicBackboneId;
   score: MusicScoreMode;
   adherenceMode: MusicAdherenceMode;
+  lengthMode: MusicLengthMode;
   seconds: number;
   /** Fixed seed (0..2^53-1), or null to pick a new random seed for every song. */
   seed: number | null;
@@ -167,6 +195,7 @@ export interface MusicSettings {
   npuSessions: MusicNpuSessions;
   cpuThreads: number;
   heat: MusicHeatMode;
+  dimWhileResting: boolean;
   endWithScore: boolean;
   faults: MusicFaultMode;
   /** Keep style, lyrics, and ABC on-device only (excluded from backup/logs/reports). */
@@ -196,6 +225,7 @@ export const DEFAULT_MUSIC_SETTINGS: Readonly<MusicSettings> = {
   model: "yue2-3b-q5_k_m",
   score: "full",
   adherenceMode: "creative",
+  lengthMode: "auto",
   seconds: 60,
   seed: null,
   lmSeed: null,
@@ -217,6 +247,7 @@ export const DEFAULT_MUSIC_SETTINGS: Readonly<MusicSettings> = {
   npuSessions: "auto",
   cpuThreads: 8,
   heat: "ease",
+  dimWhileResting: true,
   endWithScore: true,
   faults: "ask",
   keepSongTexts: true,
@@ -249,6 +280,7 @@ export interface MusicJobRequest
     MusicSettings,
     | "seed"
     | "keepSongTexts"
+    | "dimWhileResting"
     | "abcTemp"
     | "abcTopP"
     | "abcTopK"
@@ -329,7 +361,7 @@ function parseFiniteNumber(raw: unknown): number | null {
 }
 
 export function validateMusicInput(
-  settings: Omit<MusicSettings, "keepSongTexts">,
+  settings: Omit<MusicSettings, "keepSongTexts" | "dimWhileResting">,
   draft: MusicDraft,
 ): MusicValidationError[] {
   const errors: MusicValidationError[] = [];
@@ -349,10 +381,12 @@ export function validateMusicInput(
     errors.push({ field: "abc", code: "abc_not_allowed_when_score_off" });
   }
 
-  if (typeof settings.seconds !== "number" || !Number.isFinite(settings.seconds)) {
-    errors.push({ field: "seconds", code: "invalid_number" });
-  } else if (settings.seconds < MUSIC_LIMITS.seconds.min || settings.seconds > MUSIC_LIMITS.seconds.max) {
-    errors.push({ field: "seconds", code: "out_of_range" });
+  if (settings.lengthMode === "fixed") {
+    if (typeof settings.seconds !== "number" || !Number.isFinite(settings.seconds)) {
+      errors.push({ field: "seconds", code: "invalid_number" });
+    } else if (settings.seconds < MUSIC_LIMITS.seconds.min || settings.seconds > MUSIC_LIMITS.seconds.max) {
+      errors.push({ field: "seconds", code: "out_of_range" });
+    }
   }
 
   if (settings.seed !== null) {
@@ -459,6 +493,174 @@ export function validateMusicInput(
   return errors;
 }
 
+export const MUSIC_NUMERIC_SETTING_KEYS = [
+  "seconds",
+  "seed",
+  "lmSeed",
+  "steps",
+  "guidance",
+  "cpuThreads",
+  "abcTemp",
+  "abcTopP",
+  "abcTopK",
+  "abcRepPenalty",
+  "abcPenaltyWindow",
+  "semTemp",
+  "semTopP",
+  "semTopK",
+  "semRepPenalty",
+  "semPenaltyWindow",
+] as const;
+
+export type MusicNumericSettingKey = (typeof MUSIC_NUMERIC_SETTING_KEYS)[number];
+export type MusicNumericDrafts = Partial<Record<MusicNumericSettingKey, string | number>>;
+
+const MUSIC_NUMERIC_KEY_SET: ReadonlySet<string> = new Set(MUSIC_NUMERIC_SETTING_KEYS);
+const MUSIC_REQUIRED_NUMERIC_KEYS: ReadonlySet<MusicNumericSettingKey> = new Set([
+  "seconds",
+  "steps",
+  "cpuThreads",
+]);
+const MUSIC_INTEGER_NUMERIC_KEYS: ReadonlySet<MusicNumericSettingKey> = new Set([
+  "seed",
+  "lmSeed",
+  "steps",
+  "cpuThreads",
+  "abcTopK",
+  "abcPenaltyWindow",
+  "semTopK",
+  "semPenaltyWindow",
+]);
+
+/** Matches PTE's NUMBER_TEXT rule so intermediate text ("-", "1e", "abc") is rejected. */
+const NUMERIC_DRAFT_RE = /^[-+]?(\d+\.?\d*|\.\d+)([eE][-+]?\d+)?$/;
+
+export function isMusicNumericSettingKey(key: string): key is MusicNumericSettingKey {
+  return MUSIC_NUMERIC_KEY_SET.has(key);
+}
+
+export function isOptionalMusicNumericKey(key: MusicNumericSettingKey): boolean {
+  return !MUSIC_REQUIRED_NUMERIC_KEYS.has(key);
+}
+
+export type MusicNumericParseResult =
+  | { ok: true; value: number | null }
+  | { ok: false; code: MusicFieldErrorCode };
+
+export function parseNumericDraftValue(
+  key: MusicNumericSettingKey,
+  raw: string | number,
+): MusicNumericParseResult {
+  const isInt = MUSIC_INTEGER_NUMERIC_KEYS.has(key);
+  let num: number;
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (trimmed === "") {
+      if (isOptionalMusicNumericKey(key)) {
+        return { ok: true, value: null };
+      }
+      return { ok: false, code: isInt ? "invalid_integer" : "invalid_number" };
+    }
+    if (!NUMERIC_DRAFT_RE.test(trimmed)) {
+      return { ok: false, code: isInt ? "invalid_integer" : "invalid_number" };
+    }
+    num = Number(trimmed);
+  } else {
+    num = raw;
+  }
+
+  if (typeof num !== "number" || !Number.isFinite(num)) {
+    return { ok: false, code: isInt ? "invalid_integer" : "invalid_number" };
+  }
+  if (isInt && !Number.isInteger(num)) {
+    return { ok: false, code: "invalid_integer" };
+  }
+
+  switch (key) {
+    case "seconds":
+      if (num < MUSIC_LIMITS.seconds.min || num > MUSIC_LIMITS.seconds.max) {
+        return { ok: false, code: "out_of_range" };
+      }
+      break;
+    case "seed":
+    case "lmSeed":
+      if (num < MUSIC_LIMITS.seed.min || num > MUSIC_LIMITS.seed.max) {
+        return { ok: false, code: "out_of_range" };
+      }
+      break;
+    case "steps":
+      if (num < MUSIC_LIMITS.steps.min || num > MUSIC_LIMITS.steps.max) {
+        return { ok: false, code: "out_of_range" };
+      }
+      break;
+    case "guidance":
+      if (num < MUSIC_LIMITS.guidance.min || num > MUSIC_LIMITS.guidance.max) {
+        return { ok: false, code: "out_of_range" };
+      }
+      break;
+    case "cpuThreads":
+      if (num < MUSIC_LIMITS.cpuThreads.min || num > MUSIC_LIMITS.cpuThreads.max) {
+        return { ok: false, code: "out_of_range" };
+      }
+      break;
+    case "abcTemp":
+    case "semTemp":
+      if (num < MUSIC_LIMITS.temperature.min || num > MUSIC_LIMITS.temperature.max) {
+        return { ok: false, code: "out_of_range" };
+      }
+      break;
+    case "abcTopP":
+    case "semTopP":
+      if (num <= MUSIC_LIMITS.topP.minExclusive || num > MUSIC_LIMITS.topP.max) {
+        return { ok: false, code: "out_of_range" };
+      }
+      break;
+    case "abcTopK":
+    case "semTopK":
+      if (num < MUSIC_LIMITS.topK.min) {
+        return { ok: false, code: "out_of_range" };
+      }
+      break;
+    case "abcRepPenalty":
+    case "semRepPenalty":
+      if (num <= MUSIC_LIMITS.repetitionPenalty.minExclusive) {
+        return { ok: false, code: "out_of_range" };
+      }
+      break;
+    case "abcPenaltyWindow":
+    case "semPenaltyWindow":
+      if (num < MUSIC_LIMITS.penaltyWindow.min || num > MUSIC_LIMITS.penaltyWindow.max) {
+        return { ok: false, code: "out_of_range" };
+      }
+      break;
+  }
+
+  return { ok: true, value: num };
+}
+
+/** Resolves typed numeric drafts onto a copy of settings without falling back on invalid values. */
+export function resolveNumericDrafts(
+  settings: MusicSettings,
+  drafts: MusicNumericDrafts,
+  keys: readonly MusicNumericSettingKey[] = MUSIC_NUMERIC_SETTING_KEYS,
+): { settings: MusicSettings; errors: MusicValidationError[] } {
+  const next: MusicSettings = { ...settings };
+  const errors: MusicValidationError[] = [];
+  for (const key of keys) {
+    if (key === "seconds" && settings.lengthMode === "auto") continue;
+    if (!Object.prototype.hasOwnProperty.call(drafts, key)) continue;
+    const raw = drafts[key];
+    if (raw === undefined) continue;
+    const parsed = parseNumericDraftValue(key, raw);
+    if (!parsed.ok) {
+      errors.push({ field: key, code: parsed.code });
+    } else {
+      (next as unknown as Record<string, number | null>)[key] = parsed.value;
+    }
+  }
+  return { settings: next, errors };
+}
+
 function parseOptionalNumber(raw: unknown): number | null {
   if (raw === null || raw === undefined || raw === "") return null;
   return parseFiniteNumber(raw);
@@ -501,6 +703,7 @@ export function parseMusicSettings(raw: unknown): MusicSettings {
     model: isOneOf(src.model, MUSIC_BACKBONE_IDS) ? src.model : DEFAULT_MUSIC_SETTINGS.model,
     score: isOneOf(src.score, MUSIC_SCORES) ? src.score : DEFAULT_MUSIC_SETTINGS.score,
     adherenceMode: isOneOf(src.adherenceMode, MUSIC_ADHERENCE_MODES) ? src.adherenceMode : DEFAULT_MUSIC_SETTINGS.adherenceMode,
+    lengthMode: isOneOf(src.lengthMode, MUSIC_LENGTH_MODES) ? src.lengthMode : DEFAULT_MUSIC_SETTINGS.lengthMode,
     seconds:
       sec !== null && sec >= MUSIC_LIMITS.seconds.min && sec <= MUSIC_LIMITS.seconds.max
         ? sec
@@ -543,6 +746,10 @@ export function parseMusicSettings(raw: unknown): MusicSettings {
         ? cpuThreads
         : DEFAULT_MUSIC_SETTINGS.cpuThreads,
     heat: isOneOf(src.heat, MUSIC_HEAT_MODES) ? src.heat : DEFAULT_MUSIC_SETTINGS.heat,
+    dimWhileResting:
+      typeof src.dimWhileResting === "boolean"
+        ? src.dimWhileResting
+        : DEFAULT_MUSIC_SETTINGS.dimWhileResting,
     endWithScore: typeof src.endWithScore === "boolean" ? src.endWithScore : DEFAULT_MUSIC_SETTINGS.endWithScore,
     faults: isOneOf(src.faults, MUSIC_FAULT_MODES) ? src.faults : DEFAULT_MUSIC_SETTINGS.faults,
     keepSongTexts: typeof src.keepSongTexts === "boolean" ? src.keepSongTexts : DEFAULT_MUSIC_SETTINGS.keepSongTexts,
@@ -591,6 +798,15 @@ export function resolveSamplingOverride(
   };
 }
 
+/** Returns the base semantic sampling defaults for the selected score adherence preset. */
+export function semanticSamplingPresetForMode(
+  mode: MusicAdherenceMode,
+): Readonly<MusicResolvedSampling> {
+  if (mode === "score_fidelity") return MUSIC_SAMPLING_DEFAULTS.semanticFidelity;
+  if (mode === "guided") return MUSIC_SAMPLING_DEFAULTS.semanticGuided;
+  return MUSIC_SAMPLING_DEFAULTS.semanticCreative;
+}
+
 export function buildMusicJobRequest(
   jobId: string,
   settings: MusicSettings,
@@ -601,6 +817,7 @@ export function buildMusicJobRequest(
   const {
     seed,
     keepSongTexts: _keepSongTexts,
+    dimWhileResting: _dimWhileResting,
     abcTemp,
     abcTopP,
     abcTopK,
@@ -630,6 +847,7 @@ export function buildMusicJobRequest(
     },
     MUSIC_SAMPLING_DEFAULTS.abc,
   );
+  const presetSemantic = semanticSamplingPresetForMode(settings.adherenceMode);
   const customSemantic = resolveSamplingOverride(
     {
       temperature: semTemp,
@@ -638,15 +856,11 @@ export function buildMusicJobRequest(
       repetitionPenalty: semRepPenalty,
       penaltyWindow: semPenaltyWindow,
     },
-    MUSIC_SAMPLING_DEFAULTS.semanticCreative,
+    presetSemantic,
   );
   const semanticSampling =
     customSemantic ??
-    (settings.adherenceMode === "score_fidelity"
-      ? { ...MUSIC_SAMPLING_DEFAULTS.semanticFidelity }
-      : settings.adherenceMode === "guided"
-        ? { ...MUSIC_SAMPLING_DEFAULTS.semanticGuided }
-        : null);
+    (settings.adherenceMode === "creative" ? null : { ...presetSemantic });
   return {
     jobId,
     ...rest,

@@ -2,6 +2,7 @@
 // and share/save dialogs (SystemActionsModule) for generated music outputs.
 // Fakes remain exported for unit tests.
 
+import { Clipboard, Share } from "react-native";
 import * as DocumentPicker from "expo-document-picker";
 import {
   lodnarbMusicPlayerNative,
@@ -44,6 +45,8 @@ export interface MusicSharer {
   readonly isFake: boolean;
   share(song: MusicSongRecord): Promise<MusicShareResult>;
   save(song: MusicSongRecord): Promise<MusicSaveResult>;
+  copyText?(title: string, text: string): Promise<boolean>;
+  shareText?(title: string, text: string): Promise<MusicShareResult>;
 }
 
 export interface MusicPickedFile {
@@ -55,6 +58,7 @@ export interface MusicPickedFile {
 export interface MusicFilePicker {
   readonly isFake: boolean;
   pickModelFile(): Promise<MusicPickedFile | null>;
+  pickAudioFile?(): Promise<MusicPickedFile | null>;
 }
 
 export function audioMimeTypeForFormat(format: MusicOutputFormat): string {
@@ -189,6 +193,24 @@ export class NativeMusicSharer implements MusicSharer {
       return { ok: false, reason: "failed" };
     }
   }
+
+  async copyText(_title: string, text: string): Promise<boolean> {
+    try {
+      Clipboard.setString(text);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  async shareText(title: string, text: string): Promise<MusicShareResult> {
+    try {
+      const res = await Share.share({ title, message: text });
+      return res.action === Share.sharedAction ? { ok: true } : { ok: false, reason: "cancelled" };
+    } catch {
+      return { ok: false, reason: "failed" };
+    }
+  }
 }
 
 /**
@@ -215,6 +237,42 @@ export class DocumentPickerMusicFilePicker implements MusicFilePicker {
       name: asset.name ?? "model.gguf",
       sizeBytes: typeof asset.size === "number" ? asset.size : null,
     };
+  }
+
+  async pickAudioFile(): Promise<MusicPickedFile | null> {
+    const res = await DocumentPicker.getDocumentAsync({
+      type: "audio/*",
+      multiple: false,
+      copyToCacheDirectory: false,
+    });
+    if (res.canceled || !res.assets || res.assets.length === 0) {
+      return null;
+    }
+    const asset = res.assets[0];
+    if (!asset?.uri) return null;
+    return {
+      uri: asset.uri,
+      name: asset.name ?? "recording.wav",
+      sizeBytes: typeof asset.size === "number" ? asset.size : null,
+    };
+  }
+}
+
+/** Deletes a picked audio file copy only when it lives inside DocumentPicker's cache directory. */
+export async function deleteCachedPickedAudio(uri: string): Promise<void> {
+  if (!uri || !uri.startsWith("file://")) return;
+  try {
+    const FS = require("expo-file-system") as {
+      cacheDirectory?: string | null;
+      deleteAsync?: (fileUri: string, opts?: { idempotent?: boolean }) => Promise<void>;
+    };
+    const cacheDir = FS?.cacheDirectory;
+    if (!cacheDir || typeof FS.deleteAsync !== "function") return;
+    const prefix = `${cacheDir.replace(/\/+$/, "")}/DocumentPicker/`;
+    if (!uri.startsWith(prefix)) return;
+    await FS.deleteAsync(uri, { idempotent: true });
+  } catch {
+    // Non-fatal: cache cleanup is best-effort.
   }
 }
 
@@ -321,6 +379,8 @@ export class FakeMusicSharer implements MusicSharer {
   readonly isFake = true;
   readonly sharedSongIds: string[] = [];
   readonly savedSongIds: string[] = [];
+  readonly copiedTexts: Array<{ title: string; text: string }> = [];
+  readonly sharedTexts: Array<{ title: string; text: string }> = [];
   nextResult: MusicShareResult = { ok: false, reason: "unavailable" };
   nextSaveResult: MusicSaveResult = { ok: false, reason: "unavailable" };
 
@@ -333,13 +393,28 @@ export class FakeMusicSharer implements MusicSharer {
     this.savedSongIds.push(song.id);
     return this.nextSaveResult;
   }
+
+  async copyText(title: string, text: string): Promise<boolean> {
+    this.copiedTexts.push({ title, text });
+    return true;
+  }
+
+  async shareText(title: string, text: string): Promise<MusicShareResult> {
+    this.sharedTexts.push({ title, text });
+    return { ok: true };
+  }
 }
 
 export class FakeMusicFilePicker implements MusicFilePicker {
   readonly isFake = true;
   nextFile: MusicPickedFile | null = null;
+  nextAudioFile: MusicPickedFile | null = null;
 
   async pickModelFile(): Promise<MusicPickedFile | null> {
     return this.nextFile;
+  }
+
+  async pickAudioFile(): Promise<MusicPickedFile | null> {
+    return this.nextAudioFile;
   }
 }

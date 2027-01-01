@@ -348,6 +348,13 @@ export const MUSIC_UI_TEMPLATE: PostCogUiDefinition = {
         labelKey: `music.field.heat.${v}`,
       })),
     },
+    dimWhileResting: {
+      type: "boolean",
+      required: false,
+      default: DEFAULT_MUSIC_SETTINGS.dimWhileResting,
+      labelKey: "music.field.dimWhileResting",
+      label: t("music.field.dimWhileResting"),
+    },
     endWithScore: {
       type: "boolean",
       required: false,
@@ -455,6 +462,42 @@ export const MUSIC_UI_TEMPLATE: PostCogUiDefinition = {
                   },
                 },
                 {
+                  id: "music.compose.addToQueueBtn",
+                  type: "button",
+                  enabledWhen: {
+                    kind: "truthy",
+                    stateKey: "engineAvailable",
+                  },
+                  props: {
+                    label: t("music.action.addToQueue"),
+                    labelKey: "music.action.addToQueue",
+                    variant: "secondary",
+                  },
+                  action: {
+                    actionId: "music.queue.add",
+                    validateScreenBeforeDispatch: false,
+                  },
+                },
+                {
+                  id: "music.compose.pauseBtn",
+                  type: "button",
+                  enabledWhen: {
+                    kind: "and",
+                    conditions: [
+                      { kind: "truthy", stateKey: "isRunning" },
+                      { kind: "truthy", stateKey: "isPausable" },
+                    ],
+                  },
+                  props: {
+                    label: t("music.action.pauseJob"),
+                    labelKey: "music.action.pauseJob",
+                    variant: "secondary",
+                  },
+                  action: {
+                    actionId: "music.pause",
+                  },
+                },
+                {
                   id: "music.compose.cancelBtn",
                   type: "button",
                   enabledWhen: { kind: "truthy", stateKey: "isRunning" },
@@ -538,16 +581,6 @@ export const MUSIC_UI_TEMPLATE: PostCogUiDefinition = {
               },
             },
             {
-              id: "music.compose.scoreSlowNotice",
-              type: "text",
-              visibility: { kind: "truthy", stateKey: "scoreWritesOwn" },
-              styleRefs: { tone: "warning" },
-              props: {
-                text: t("music.compose.scoreSlowNotice"),
-                textKey: "music.compose.scoreSlowNotice",
-              },
-            },
-            {
               id: "music.field.adherenceMode",
               type: "select",
               field: { stateKey: "adherenceMode" },
@@ -575,6 +608,68 @@ export const MUSIC_UI_TEMPLATE: PostCogUiDefinition = {
               },
             },
             {
+              id: "music.field.dimWhileResting",
+              type: "toggle",
+              field: { stateKey: "dimWhileResting" },
+              props: {
+                label: t("music.field.dimWhileResting"),
+                labelKey: "music.field.dimWhileResting",
+              },
+            },
+            {
+              id: "music.compose.heatNow",
+              type: "text",
+              visibility: { kind: "truthy", stateKey: "heatStatusText" },
+              styleRefs: { tone: "secondary" },
+              props: {
+                textBinding: "heatStatusText",
+              },
+            },
+            {
+              id: "music.compose.scoreSource",
+              type: "text",
+              visibility: { kind: "truthy", stateKey: "scoreSourceText" },
+              styleRefs: { tone: "secondary" },
+              props: {
+                textBinding: "scoreSourceText",
+              },
+            },
+            {
+              id: "music.compose.abcMoveRow",
+              type: "hstack",
+              styleRefs: { gap: "sm", wrap: true },
+              children: [
+                {
+                  id: "music.compose.moveAbcBtn",
+                  type: "button",
+                  visibility: { kind: "truthy", stateKey: "abcInLyricsDetected" },
+                  props: {
+                    label: t("music.action.moveAbcToScore"),
+                    labelKey: "music.action.moveAbcToScore",
+                    variant: "secondary",
+                  },
+                  action: {
+                    actionId: "music.abc.moveFromLyrics",
+                    validateScreenBeforeDispatch: false,
+                  },
+                },
+                {
+                  id: "music.compose.restoreAbcBtn",
+                  type: "button",
+                  visibility: { kind: "truthy", stateKey: "hasPreviousAbc" },
+                  props: {
+                    label: t("music.action.restoreAbc"),
+                    labelKey: "music.action.restoreAbc",
+                    variant: "secondary",
+                  },
+                  action: {
+                    actionId: "music.abc.restorePrevious",
+                    validateScreenBeforeDispatch: false,
+                  },
+                },
+              ],
+            },
+            {
               id: "music.field.abc",
               type: "multiline-input",
               visibility: { kind: "notEquals", stateKey: "score", value: "off" },
@@ -590,6 +685,38 @@ export const MUSIC_UI_TEMPLATE: PostCogUiDefinition = {
               },
             },
             {
+              id: "music.field.lengthMode",
+              type: "select",
+              field: {
+                stateKey: "lengthMode",
+                options: [
+                  { value: "auto", label: t("music.field.lengthMode.auto"), labelKey: "music.field.lengthMode.auto" },
+                  { value: "fixed", label: t("music.field.lengthMode.fixed"), labelKey: "music.field.lengthMode.fixed" },
+                ],
+              },
+              props: {
+                label: t("music.field.lengthMode"),
+                labelKey: "music.field.lengthMode",
+                helperText: t("music.field.lengthModeHelp"),
+                helperTextKey: "music.field.lengthModeHelp",
+              },
+            },
+            {
+              id: "music.compose.autoLengthEstimate",
+              type: "text",
+              visibility: {
+                kind: "and",
+                conditions: [
+                  { kind: "equals", stateKey: "lengthMode", value: "auto" },
+                  { kind: "truthy", stateKey: "autoLengthText" },
+                ],
+              },
+              styleRefs: { tone: "muted" },
+              props: {
+                textBinding: "autoLengthText",
+              },
+            },
+            {
               id: "music.compose.lengthSeedRow",
               type: "hstack",
               styleRefs: { gap: "sm" },
@@ -600,6 +727,7 @@ export const MUSIC_UI_TEMPLATE: PostCogUiDefinition = {
                 {
                   id: "music.field.seconds",
                   type: "numeric-input",
+                  visibility: { kind: "equals", stateKey: "lengthMode", value: "fixed" },
                   field: { stateKey: "seconds" },
                   props: {
                     label: t("music.field.seconds"),
@@ -662,6 +790,59 @@ export const MUSIC_UI_TEMPLATE: PostCogUiDefinition = {
                   },
                   action: {
                     actionId: "music.preflight.check",
+                    validateScreenBeforeDispatch: false,
+                  },
+                },
+                {
+                  id: "music.compose.speedTestBtn",
+                  type: "button",
+                  enabledWhen: {
+                    kind: "and",
+                    conditions: [
+                      { kind: "falsy", stateKey: "isRunning" },
+                      { kind: "truthy", stateKey: "engineAvailable" },
+                    ],
+                  },
+                  props: {
+                    label: t("music.action.speedTest"),
+                    labelKey: "music.action.speedTest",
+                    variant: "secondary",
+                  },
+                  action: {
+                    actionId: "music.speedTest",
+                    validateScreenBeforeDispatch: false,
+                  },
+                },
+                {
+                  id: "music.compose.convertAbcBtn",
+                  type: "button",
+                  props: {
+                    label: t("music.action.convertAbc"),
+                    labelKey: "music.action.convertAbc",
+                    variant: "secondary",
+                  },
+                  action: {
+                    actionId: "music.abc.openConverter",
+                    validateScreenBeforeDispatch: false,
+                  },
+                },
+                {
+                  id: "music.compose.transcribeBtn",
+                  type: "button",
+                  enabledWhen: {
+                    kind: "and",
+                    conditions: [
+                      { kind: "falsy", stateKey: "isRunning" },
+                      { kind: "truthy", stateKey: "engineAvailable" },
+                    ],
+                  },
+                  props: {
+                    label: t("music.action.transcribeRecording"),
+                    labelKey: "music.action.transcribeRecording",
+                    variant: "secondary",
+                  },
+                  action: {
+                    actionId: "music.transcribe.recording",
                     validateScreenBeforeDispatch: false,
                   },
                 },
@@ -806,6 +987,15 @@ export const MUSIC_UI_TEMPLATE: PostCogUiDefinition = {
               },
             },
             {
+              id: "music.compose.semSamplingPresetNote",
+              type: "text",
+              visibility: { kind: "truthy", stateKey: "semSamplingPresetNoteText" },
+              styleRefs: { tone: "secondary" },
+              props: {
+                textBinding: "semSamplingPresetNoteText",
+              },
+            },
+            {
               id: "music.compose.semSamplingRow1",
               type: "hstack",
               styleRefs: { gap: "sm" },
@@ -819,7 +1009,7 @@ export const MUSIC_UI_TEMPLATE: PostCogUiDefinition = {
                     label: t("music.field.samplingTemp"),
                     labelKey: "music.field.samplingTemp",
                     placeholder: String(MUSIC_SAMPLING_DEFAULTS.semanticCreative.temperature),
-                    helperText: t("music.field.samplingTempHelper", { def: MUSIC_SAMPLING_DEFAULTS.semanticCreative.temperature }),
+                    helperText: t("music.field.samplingPresetHelper"),
                   },
                 },
                 {
@@ -830,7 +1020,7 @@ export const MUSIC_UI_TEMPLATE: PostCogUiDefinition = {
                     label: t("music.field.samplingTopP"),
                     labelKey: "music.field.samplingTopP",
                     placeholder: String(MUSIC_SAMPLING_DEFAULTS.semanticCreative.topP),
-                    helperText: t("music.field.samplingTopPHelper", { def: MUSIC_SAMPLING_DEFAULTS.semanticCreative.topP }),
+                    helperText: t("music.field.samplingPresetHelper"),
                   },
                 },
               ],
@@ -849,7 +1039,7 @@ export const MUSIC_UI_TEMPLATE: PostCogUiDefinition = {
                     label: t("music.field.samplingTopK"),
                     labelKey: "music.field.samplingTopK",
                     placeholder: String(MUSIC_SAMPLING_DEFAULTS.semanticCreative.topK),
-                    helperText: t("music.field.samplingTopKHelper", { def: MUSIC_SAMPLING_DEFAULTS.semanticCreative.topK }),
+                    helperText: t("music.field.samplingPresetHelper"),
                   },
                 },
                 {
@@ -860,7 +1050,7 @@ export const MUSIC_UI_TEMPLATE: PostCogUiDefinition = {
                     label: t("music.field.samplingRepPenalty"),
                     labelKey: "music.field.samplingRepPenalty",
                     placeholder: String(MUSIC_SAMPLING_DEFAULTS.semanticCreative.repetitionPenalty),
-                    helperText: t("music.field.samplingRepPenaltyHelper", { def: MUSIC_SAMPLING_DEFAULTS.semanticCreative.repetitionPenalty }),
+                    helperText: t("music.field.samplingPresetHelper"),
                   },
                 },
                 {
@@ -871,7 +1061,7 @@ export const MUSIC_UI_TEMPLATE: PostCogUiDefinition = {
                     label: t("music.field.samplingPenaltyWindow"),
                     labelKey: "music.field.samplingPenaltyWindow",
                     placeholder: String(MUSIC_SAMPLING_DEFAULTS.semanticCreative.penaltyWindow),
-                    helperText: t("music.field.samplingPenaltyWindowHelper", { def: MUSIC_SAMPLING_DEFAULTS.semanticCreative.penaltyWindow }),
+                    helperText: t("music.field.samplingPresetHelper"),
                   },
                 },
               ],
@@ -1115,6 +1305,28 @@ export const MUSIC_UI_TEMPLATE: PostCogUiDefinition = {
       title: t("music.tab.songs"),
       titleKey: "music.tab.songs",
       children: [
+        {
+          id: "music.songs.unsavedWarning",
+          type: "text",
+          visibility: { kind: "truthy", stateKey: "unsavedWarningText" },
+          styleRefs: { tone: "warning" },
+          props: {
+            textBinding: "unsavedWarningText",
+          },
+        },
+        {
+          id: "music.songs.unsavedRetry",
+          type: "button",
+          visibility: { kind: "truthy", stateKey: "hasUnsavedSongs" },
+          props: {
+            label: t("music.songs.unsavedRetry"),
+            labelKey: "music.songs.unsavedRetry",
+            variant: "secondary",
+          },
+          action: {
+            actionId: "music.songs.retryUnsaved",
+          },
+        },
         {
           id: "music.songs.statusText",
           type: "text",

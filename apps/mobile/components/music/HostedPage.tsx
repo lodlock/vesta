@@ -42,6 +42,8 @@ export interface HostedPageProps {
   controlledState?: AppStateMap;
   onControlledStateChange?: PteRendererProps["onStateChange"];
   externalFieldErrors?: Record<string, string>;
+  externalRevealNodeIds?: string[];
+  onTogglePanelCollapse?: PteRendererProps["onTogglePanelCollapse"];
   activeScreenId?: string;
   onSelectScreen?: (screenId: string) => void;
   componentRegistry?: ComponentRegistry;
@@ -66,6 +68,8 @@ export const HostedPage: React.FC<HostedPageProps> = (props) => {
     controlledState,
     onControlledStateChange,
     externalFieldErrors,
+    externalRevealNodeIds,
+    onTogglePanelCollapse,
     activeScreenId,
     onSelectScreen,
     componentRegistry,
@@ -90,6 +94,12 @@ export const HostedPage: React.FC<HostedPageProps> = (props) => {
     () => (externalFieldErrors ? { ...fieldErrors, ...externalFieldErrors } : fieldErrors),
     [fieldErrors, externalFieldErrors],
   );
+  const mergedRevealNodeIds = useMemo(() => {
+    const internal = revealNodeIds ?? [];
+    const external = externalRevealNodeIds ?? [];
+    if (internal.length === 0 && external.length === 0) return undefined;
+    return Array.from(new Set([...internal, ...external]));
+  }, [revealNodeIds, externalRevealNodeIds]);
 
   const prefixKey = actionPrefixes.join("|");
   const hostContext = useMemo(
@@ -159,7 +169,7 @@ export const HostedPage: React.FC<HostedPageProps> = (props) => {
       activeScreenId={activeScreenId ?? screenId}
       onSelectScreen={onSelectScreen ?? setScreenId}
       fieldErrors={mergedFieldErrors}
-      revealNodeIds={revealNodeIds}
+      revealNodeIds={mergedRevealNodeIds}
       componentRegistry={componentRegistry}
       localization={localization}
       scrollMode={scrollMode}
@@ -167,6 +177,7 @@ export const HostedPage: React.FC<HostedPageProps> = (props) => {
       onStateChange={onStateChange}
       onDispatchAction={onDispatchAction}
       onConfirmAction={props.confirm}
+      onTogglePanelCollapse={onTogglePanelCollapse}
     />
   );
 };

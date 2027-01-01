@@ -2,7 +2,7 @@ package com.postcog.lodnarb
 
 /**
  * Pure JVM mapping and guard helpers between LODNARB's JS `MusicEngine` contract
- * and YuE2's `Yue2Studio` API (version 2). No Android or React Native imports.
+ * and YuE2's `Yue2Studio` API (version 3). No Android or React Native imports.
  */
 internal object MusicBridgeCore {
     const val ENGINE_PROCESS_SUFFIX = ":yue2engine"
@@ -18,6 +18,50 @@ internal object MusicBridgeCore {
     val ALLOWED_HEAT = setOf("ease", "cool", "full")
     val ALLOWED_FAULTS = setOf("ask", "auto")
     val ALLOWED_ADHERENCE = setOf("creative", "guided", "score_fidelity")
+    val ALLOWED_LENGTH_MODES = setOf("auto", "fixed")
+    private val CONTEXT_EXCEEDED_RE = Regex("prefix\\s+\\d+.*\\+\\s*budget\\s+\\d+.*exceeds\\s+context", RegexOption.IGNORE_CASE)
+
+    /** True when the engine failed because text + score + music exceeded the context window. */
+    fun isContextExceededError(message: String?): Boolean =
+        !message.isNullOrBlank() && CONTEXT_EXCEEDED_RE.containsMatchIn(message)
+
+    /**
+     * Uses the larger of `SongPreflight.lengthCapForScore(score)` and the finished song's real
+     * length (capped at 600 s), never the high automatic limit it was started with. If the real
+     * length is unknown, falls back to the job's saved limit (and then the score cap).
+     */
+    fun resolveFixDurationSeconds(
+        songRealSeconds: Double?,
+        baseDurationSeconds: Double?,
+        fallbackCapSeconds: Double,
+    ): Double {
+        val scoreCap = fallbackCapSeconds.takeIf { it.isFinite() && it > 0.0 } ?: 0.0
+        val real = songRealSeconds?.takeIf { it.isFinite() && it > 0.0 }
+        val known = real ?: baseDurationSeconds?.takeIf { it.isFinite() && it > 0.0 } ?: 0.0
+        return maxOf(scoreCap, known).coerceAtMost(MAX_SECONDS)
+    }
+
+    private val STANDARD_TAG_KEYS = setOf(
+        "TITLE", "ARTIST", "ALBUM", "ALBUMARTIST", "TRACKNUMBER",
+        "DISCNUMBER", "DATE", "GENRE", "COMPOSER", "COMMENT",
+    )
+    private val RESERVED_TAG_KEYS = STANDARD_TAG_KEYS + setOf("LYRICS", "UNSYNCEDLYRICS", "YEAR", "YUE2_RECIPE")
+    private val CUSTOM_TAG_KEY_RE = Regex("[A-Za-z0-9 _.-]{1,40}")
+
+    /** Mirrors YuE2's `SongTags.validKey`. */
+    fun isValidCustomTagKey(key: String): Boolean =
+        CUSTOM_TAG_KEY_RE.matches(key) && key.trim() == key && key.uppercase() !in RESERVED_TAG_KEYS
+
+    /** Validates title and custom field names before calling `SongLibrary.retag`. */
+    fun validateTags(title: String, customKeys: List<String>): String? {
+        if (title.isBlank()) return "A song needs a title."
+        val bad = customKeys.firstOrNull { !isValidCustomTagKey(it) }
+        if (bad != null) return "Invalid field name: use letters, digits, spaces, _ . or -, and not a standard field name."
+        if (customKeys.map { it.lowercase() }.toSet().size < customKeys.size) {
+            return "Each field name can be used once."
+        }
+        return null
+    }
 
     data class SamplingOverride(
         val temperature: Double,
@@ -102,9 +146,80 @@ internal object MusicBridgeCore {
             "request", "configure" -> "invalid_request"
             "busy" -> "busy"
             "memory" -> "engine_failed"
+            "nothing_to_fix" -> "nothing_to_fix"
             else -> "engine_failed"
         }
     }
+
+    /** Computes LODNARB job status, preserving `"paused"` when a pause-requested job exits as cancelled. */
+    fun mapJobStatus(
+        running: Boolean,
+        ok: Boolean,
+        stage: String?,
+        paused: Boolean,
+        requestedDevice: String,
+        actualDevice: String?,
+    ): String = when {
+        running -> "running"
+        ok -> if (requestedDevice == "npu" && actualDevice != "npu") "failed" else "completed"
+        paused && stage?.equals("cancelled", ignoreCase = true) == true -> "paused"
+        stage?.equals("cancelled", ignoreCase = true) == true -> "cancelled"
+        else -> "failed"
+    }
+
+    /** Matches YuE2's EngineSections unfinished progress text without exposing song text. */
+    fun formatUnfinishedProgress(
+        musicSeconds: Double,
+        musicDone: Boolean,
+        soundSteps: Int,
+        totalSteps: Int,
+        hasCheckpoint: Boolean,
+    ): String = when {
+        soundSteps > 0 -> "music written, sound step $soundSteps of $totalSteps"
+        musicDone -> "music written"
+        musicSeconds > 0.0 -> "${musicSeconds.toInt()} s of music written"
+        hasCheckpoint -> "part of its score written"
+        else -> "stopped before any music was written"
+    }
+
+    /** True only when LODNARB may suspend the chat model and let the next queued song start. */
+    fun shouldAdmitQueue(
+        hasQueued: Boolean,
+        held: Boolean,
+        running: Boolean,
+        isCool: Boolean,
+        forceStart: Boolean,
+        chatBusy: Boolean,
+    ): Boolean = hasQueued && !running && !chatBusy && (forceStart || (!held && isCool))
+
+    /** Android PowerManager thermal status labels matching YuE2 Lab. */
+    private val THERMAL_LABELS = listOf(
+        "no heat",
+        "light",
+        "moderate",
+        "severe",
+        "critical",
+        "emergency",
+        "shutdown",
+    )
+
+    fun thermalStatusLabel(status: Int): String =
+        THERMAL_LABELS.getOrElse(status) { "status $status" }
+
+    /** True when the phone is hot enough (moderate+) to warn before starting a song. */
+    fun shouldWarnHotStart(thermalStatus: Int): Boolean = thermalStatus >= 2
+
+    /** True when a long (>= 90 s) NPU Burst song is started while charging. */
+    fun shouldWarnChargingLongBurst(device: String, power: String, seconds: Double, charging: Boolean): Boolean =
+        device != "cpu" && power == "burst" && seconds >= 90.0 && charging
+
+    /** True only when the next queued song can start immediately without restoring chat in between. */
+    fun shouldKeepChatSuspendedAfterSong(
+        hasMoreQueued: Boolean,
+        held: Boolean,
+        isCool: Boolean,
+        outcomeStatus: String,
+    ): Boolean = outcomeStatus == "completed" && hasMoreQueued && !held && isCool
 
     /** Classifies a synchronous refusal string returned by `Yue2Studio.generate(...)`. */
     fun mapRefusalErrorCode(message: String): String {
@@ -169,6 +284,7 @@ internal object MusicBridgeCore {
         val lmSeed: Long? = null,
         val abcSampling: SamplingOverride? = null,
         val semanticSampling: SamplingOverride? = null,
+        val lengthMode: String = "auto",
     )
 
     fun validateRequest(req: ValidatedRequest): String? {
@@ -176,7 +292,10 @@ internal object MusicBridgeCore {
         if (req.lyrics.isBlank()) return "lyrics are required"
         if (req.score !in ALLOWED_SCORES) return "invalid score mode"
         if (req.score == "off" && !req.abc.isNullOrBlank()) return "ABC is not allowed when score is off"
-        if (!req.seconds.isFinite() || req.seconds <= 0.0 || req.seconds > MAX_SECONDS) return "duration out of range"
+        if (req.lengthMode !in ALLOWED_LENGTH_MODES) return "invalid length mode"
+        if (req.lengthMode == "fixed" && (!req.seconds.isFinite() || req.seconds <= 0.0 || req.seconds > MAX_SECONDS)) {
+            return "duration out of range"
+        }
         if (req.seed < 0L) return "seed must be non-negative"
         if (req.steps !in 1..MAX_STEPS) return "steps out of range"
         if (req.guidance != null && (!req.guidance.isFinite() || req.guidance < 0.0 || req.guidance > MAX_GUIDANCE)) {
@@ -193,5 +312,66 @@ internal object MusicBridgeCore {
         req.abcSampling?.let { validateSampling(it, "abcSampling")?.let { err -> return err } }
         req.semanticSampling?.let { validateSampling(it, "semanticSampling")?.let { err -> return err } }
         return null
+    }
+
+    /**
+     * One-shot named admission gate for `Yue2Host.admit`.
+     *
+     * Closed by default so YuE2 cannot start a queued song behind LODNARB's back
+     * (for example while restoring the chat model or after a Create song finishes).
+     * Opening for a named job allows only the bounded synchronous `admit()` calls
+     * made by that launch (`1` for `start`/`resume`, `2` for `checkQueue` -> `generate`),
+     * and closes automatically once consumed or when `close()` runs in `finally`.
+     */
+    class OneShotAdmission(defaultReason: String = DEFAULT_ADMIT_REASON) {
+        companion object {
+            const val DEFAULT_ADMIT_REASON = "waiting for the chat model"
+        }
+
+        private val lock = Any()
+        private var admittedJobId: String? = null
+        private var remainingChecks: Int = 0
+        private var waitReason: String? = defaultReason
+
+        val currentJobId: String?
+            get() = synchronized(lock) { admittedJobId }
+
+        val currentReason: String?
+            get() = synchronized(lock) { if (remainingChecks > 0) null else waitReason }
+
+        val isOpen: Boolean
+            get() = synchronized(lock) { remainingChecks > 0 }
+
+        fun openFor(jobId: String, maxChecks: Int = 2) {
+            require(jobId.isNotBlank()) { "jobId must not be blank" }
+            require(maxChecks >= 1) { "maxChecks must be at least 1" }
+            synchronized(lock) {
+                admittedJobId = jobId
+                remainingChecks = maxChecks
+                waitReason = null
+            }
+        }
+
+        fun close(reason: String? = DEFAULT_ADMIT_REASON) {
+            synchronized(lock) {
+                admittedJobId = null
+                remainingChecks = 0
+                waitReason = reason?.takeIf { it.isNotBlank() } ?: DEFAULT_ADMIT_REASON
+            }
+        }
+
+        /** Returns null if admitted for the current named job, or the wait reason if closed. */
+        fun admit(): String? = synchronized(lock) {
+            if (remainingChecks > 0) {
+                remainingChecks -= 1
+                if (remainingChecks == 0) {
+                    admittedJobId = null
+                    waitReason = DEFAULT_ADMIT_REASON
+                }
+                null
+            } else {
+                waitReason ?: DEFAULT_ADMIT_REASON
+            }
+        }
     }
 }

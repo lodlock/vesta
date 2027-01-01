@@ -155,11 +155,8 @@ export async function maybeRestoreSavedChatBeforeLoad(
       return;
     }
 
-    // Remove leftover job folder/texts ONLY for an interrupted (`running`) song whose before-list exists.
-    // Never clean up a `finished` marker (e.g. a completed song whose chat restore returned `no_room`).
-    if (marker.stage !== "finished" && Array.isArray(marker.outputDirsBeforeStart)) {
-      await params.cleanupKilledJob?.(marker.jobId, marker.outputDirsBeforeStart).catch(() => undefined);
-    }
+    // An app kill NEVER deletes output folders (brief 086 Q1/Q9):
+    // interrupted songs stay under Unfinished with Continue and Delete.
 
     // Never touch or unload an already-resident model.
     if (params.isAlreadyLoaded()) {

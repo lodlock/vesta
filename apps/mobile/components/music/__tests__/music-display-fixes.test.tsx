@@ -172,7 +172,7 @@ describe("music display fixes (brief 078)", () => {
     });
 
     const checked = collectButtonContrasts(tree, cardBg);
-    expect(checked.length).toBeGreaterThanOrEqual(14);
+    expect(checked.length).toBeGreaterThanOrEqual(13);
     for (const item of checked) {
       expect({ testID: item.testID, passes: item.ratio >= 4.5, ratio: Number(item.ratio.toFixed(2)) }).toEqual({
         testID: item.testID,
@@ -218,6 +218,7 @@ describe("music display fixes (brief 078)", () => {
             modelsStatusText: "",
             songsStatusText: "",
           }}
+          controlledState={{ lengthMode: "fixed" }}
           activeScreenId={MUSIC_SCREEN_COMPOSE}
           localization={{ translate: translateMusicKey }}
           confirm={async () => true}

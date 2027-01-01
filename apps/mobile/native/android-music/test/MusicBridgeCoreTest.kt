@@ -95,7 +95,7 @@ class MusicBridgeCoreTest {
         assertNull(MusicBridgeCore.validateRequest(validReq().copy(seed = 9007199254740991L)))
         assertEquals("seed must be non-negative", MusicBridgeCore.validateRequest(validReq().copy(seed = -1L)))
         assertEquals("ABC is not allowed when score is off", MusicBridgeCore.validateRequest(validReq().copy(score = "off", abc = "X:1")))
-        assertEquals("duration out of range", MusicBridgeCore.validateRequest(validReq().copy(seconds = 601.0)))
+        assertEquals("duration out of range", MusicBridgeCore.validateRequest(validReq().copy(lengthMode = "fixed", seconds = 601.0)))
         assertEquals("steps out of range", MusicBridgeCore.validateRequest(validReq().copy(steps = 0)))
         assertEquals("invalid device", MusicBridgeCore.validateRequest(validReq().copy(device = "gpu")))
     }
@@ -172,5 +172,137 @@ class MusicBridgeCoreTest {
         assertEquals(0.75, MusicBridgeCore.resolveSemanticSampling("guided", null)!!.temperature, 1e-9)
         assertEquals(0.4, MusicBridgeCore.resolveSemanticSampling("score_fidelity", null)!!.temperature, 1e-9)
         assertEquals(0.88, MusicBridgeCore.resolveSemanticSampling("score_fidelity", goodSampling.copy(temperature = 0.88))!!.temperature, 1e-9)
+    }
+
+    @Test fun `validates Part B custom tag keys and song tag updates`() {
+        assertTrue(MusicBridgeCore.isValidCustomTagKey("Mood"))
+        assertTrue(MusicBridgeCore.isValidCustomTagKey("Band_Role-1.0"))
+        assertFalse(MusicBridgeCore.isValidCustomTagKey(""))
+        assertFalse(MusicBridgeCore.isValidCustomTagKey("TITLE"))
+        assertFalse(MusicBridgeCore.isValidCustomTagKey("artist"))
+        assertFalse(MusicBridgeCore.isValidCustomTagKey("YUE2_RECIPE"))
+        assertFalse(MusicBridgeCore.isValidCustomTagKey("bad/key"))
+        assertNull(MusicBridgeCore.validateTags("My Song", listOf("Mood", "Session")))
+        assertEquals("A song needs a title.", MusicBridgeCore.validateTags("   ", emptyList()))
+        assertTrue(MusicBridgeCore.validateTags("My Song", listOf("ARTIST"))!!.contains("field name"))
+        assertEquals("Each field name can be used once.", MusicBridgeCore.validateTags("My Song", listOf("Mood", "mood")))
+    }
+
+    @Test fun `formats Part C unfinished progress and preserves paused status`() {
+        assertEquals("paused", MusicBridgeCore.mapJobStatus(running = false, ok = false, stage = "cancelled", paused = true, requestedDevice = "npu", actualDevice = null))
+        assertEquals("cancelled", MusicBridgeCore.mapJobStatus(running = false, ok = false, stage = "cancelled", paused = false, requestedDevice = "npu", actualDevice = null))
+        assertEquals("completed", MusicBridgeCore.mapJobStatus(running = false, ok = true, stage = "done", paused = false, requestedDevice = "npu", actualDevice = "npu"))
+        assertEquals("failed", MusicBridgeCore.mapJobStatus(running = false, ok = true, stage = "done", paused = false, requestedDevice = "npu", actualDevice = "cpu"))
+        assertEquals("nothing_to_fix", MusicBridgeCore.mapResultErrorCode(false, "nothing_to_fix", "npu", null))
+        assertEquals("music written, sound step 12 of 32", MusicBridgeCore.formatUnfinishedProgress(60.0, true, 12, 32, true))
+        assertEquals("music written", MusicBridgeCore.formatUnfinishedProgress(60.0, true, 0, 32, true))
+        assertEquals("14 s of music written", MusicBridgeCore.formatUnfinishedProgress(14.2, false, 0, 32, true))
+        assertEquals("part of its score written", MusicBridgeCore.formatUnfinishedProgress(0.0, false, 0, 32, true))
+        assertEquals("stopped before any music was written", MusicBridgeCore.formatUnfinishedProgress(0.0, false, 0, 32, false))
+    }
+
+    @Test fun `decides Part D queue admission and chat retention cleanly`() {
+        assertTrue(MusicBridgeCore.shouldAdmitQueue(hasQueued = true, held = false, running = false, isCool = true, forceStart = false, chatBusy = false))
+        assertFalse(MusicBridgeCore.shouldAdmitQueue(hasQueued = true, held = false, running = false, isCool = true, forceStart = false, chatBusy = true))
+        assertFalse(MusicBridgeCore.shouldAdmitQueue(hasQueued = true, held = true, running = false, isCool = true, forceStart = false, chatBusy = false))
+        assertTrue(MusicBridgeCore.shouldAdmitQueue(hasQueued = true, held = true, running = false, isCool = false, forceStart = true, chatBusy = false))
+        assertFalse(MusicBridgeCore.shouldAdmitQueue(hasQueued = true, held = false, running = true, isCool = true, forceStart = true, chatBusy = false))
+        assertFalse(MusicBridgeCore.shouldAdmitQueue(hasQueued = false, held = false, running = false, isCool = true, forceStart = true, chatBusy = false))
+
+        assertTrue(MusicBridgeCore.shouldKeepChatSuspendedAfterSong(hasMoreQueued = true, held = false, isCool = true, outcomeStatus = "completed"))
+        assertFalse(MusicBridgeCore.shouldKeepChatSuspendedAfterSong(hasMoreQueued = true, held = true, isCool = true, outcomeStatus = "completed"))
+        assertFalse(MusicBridgeCore.shouldKeepChatSuspendedAfterSong(hasMoreQueued = true, held = false, isCool = false, outcomeStatus = "completed"))
+        assertFalse(MusicBridgeCore.shouldKeepChatSuspendedAfterSong(hasMoreQueued = false, held = false, isCool = true, outcomeStatus = "completed"))
+        assertFalse(MusicBridgeCore.shouldKeepChatSuspendedAfterSong(hasMoreQueued = true, held = false, isCool = true, outcomeStatus = "failed"))
+        assertFalse(MusicBridgeCore.shouldKeepChatSuspendedAfterSong(hasMoreQueued = true, held = false, isCool = true, outcomeStatus = "cancelled"))
+        assertFalse(MusicBridgeCore.shouldKeepChatSuspendedAfterSong(hasMoreQueued = true, held = false, isCool = true, outcomeStatus = "paused"))
+    }
+
+    @Test fun `D2 one-shot admission closes automatically after bounded checks and on close`() {
+        val gate = MusicBridgeCore.OneShotAdmission()
+        assertFalse(gate.isOpen)
+        assertEquals(MusicBridgeCore.OneShotAdmission.DEFAULT_ADMIT_REASON, gate.admit())
+
+        // checkQueue() -> generate() calls admit() twice synchronously for one named job.
+        gate.openFor("q-1", maxChecks = 2)
+        assertTrue(gate.isOpen)
+        assertEquals("q-1", gate.currentJobId)
+        assertNull(gate.admit()) // checkQueue check
+        assertTrue(gate.isOpen)
+        assertNull(gate.admit()) // generate check
+        assertFalse(gate.isOpen) // automatically closed!
+        assertNull(gate.currentJobId)
+        assertEquals(MusicBridgeCore.OneShotAdmission.DEFAULT_ADMIT_REASON, gate.admit())
+
+        // Refusal or early exit closes immediately even with remaining checks.
+        gate.openFor("q-2", maxChecks = 2)
+        assertNull(gate.admit())
+        gate.close("waiting for the current chat answer to finish")
+        assertFalse(gate.isOpen)
+        assertEquals("waiting for the current chat answer to finish", gate.admit())
+
+        // start() / resume() only needs 1 check and stays closed during the whole song.
+        gate.openFor("song-1", maxChecks = 1)
+        assertNull(gate.admit())
+        assertFalse(gate.isOpen)
+        assertEquals(MusicBridgeCore.OneShotAdmission.DEFAULT_ADMIT_REASON, gate.admit())
+    }
+
+    @Test fun `Part F thermal labels and pre-start heat warnings match YuE2`() {
+        assertEquals("no heat", MusicBridgeCore.thermalStatusLabel(0))
+        assertEquals("light", MusicBridgeCore.thermalStatusLabel(1))
+        assertEquals("moderate", MusicBridgeCore.thermalStatusLabel(2))
+        assertEquals("severe", MusicBridgeCore.thermalStatusLabel(3))
+        assertEquals("status 9", MusicBridgeCore.thermalStatusLabel(9))
+
+        assertFalse(MusicBridgeCore.shouldWarnHotStart(0))
+        assertFalse(MusicBridgeCore.shouldWarnHotStart(1))
+        assertTrue(MusicBridgeCore.shouldWarnHotStart(2))
+        assertTrue(MusicBridgeCore.shouldWarnHotStart(3))
+
+        assertTrue(MusicBridgeCore.shouldWarnChargingLongBurst("npu", "burst", 90.0, true))
+        assertTrue(MusicBridgeCore.shouldWarnChargingLongBurst("auto", "burst", 120.0, true))
+        assertFalse(MusicBridgeCore.shouldWarnChargingLongBurst("cpu", "burst", 180.0, true))
+        assertFalse(MusicBridgeCore.shouldWarnChargingLongBurst("npu", "sustained_high_performance", 180.0, true))
+        assertFalse(MusicBridgeCore.shouldWarnChargingLongBurst("npu", "burst", 60.0, true))
+        assertFalse(MusicBridgeCore.shouldWarnChargingLongBurst("npu", "burst", 180.0, false))
+    }
+
+    @Test fun `brief 085 lengthMode, fix real duration, and context-exceeded matching`() {
+        val autoReq = MusicBridgeCore.ValidatedRequest(
+            modelId = "yue2-3b-q5_k_m",
+            style = "Folk",
+            lyrics = "[Verse]\nHi",
+            abc = null,
+            score = "full",
+            seconds = 0.0,
+            seed = 1L,
+            steps = 32,
+            guidance = null,
+            format = "mp3",
+            device = "npu",
+            power = "sustained_high_performance",
+            npuSessions = "auto",
+            cpuThreads = 8,
+            heat = "ease",
+            endWithScore = true,
+            faults = "ask",
+            lengthMode = "auto",
+        )
+        assertNull(MusicBridgeCore.validateRequest(autoReq))
+        assertEquals("duration out of range", MusicBridgeCore.validateRequest(autoReq.copy(lengthMode = "fixed")))
+        assertEquals("invalid length mode", MusicBridgeCore.validateRequest(autoReq.copy(lengthMode = "weird")))
+
+        // Fix/New ending uses max(scoreCap, realLength) capped at 600s; falls back to saved limit when real length is unknown.
+        assertEquals(300.0, MusicBridgeCore.resolveFixDurationSeconds(94.5, 480.0, 300.0), 1e-6)   // below score cap
+        assertEquals(300.0, MusicBridgeCore.resolveFixDurationSeconds(300.0, 480.0, 300.0), 1e-6)  // equal to score cap
+        assertEquals(340.0, MusicBridgeCore.resolveFixDurationSeconds(340.0, 480.0, 300.0), 1e-6)  // above score cap
+        assertEquals(600.0, MusicBridgeCore.resolveFixDurationSeconds(650.0, 650.0, 300.0), 1e-6)  // capped at 600s
+        assertEquals(420.0, MusicBridgeCore.resolveFixDurationSeconds(null, 420.0, 300.0), 1e-6)   // unknown real, saved > cap
+        assertEquals(300.0, MusicBridgeCore.resolveFixDurationSeconds(null, 112.0, 300.0), 1e-6)   // unknown real, saved < cap
+        assertEquals(300.0, MusicBridgeCore.resolveFixDurationSeconds(0.0, null, 300.0), 1e-6)     // both unknown
+
+        assertTrue(MusicBridgeCore.isContextExceededError("prefix 1200 + budget 4000 exceeds context 4096"))
+        assertFalse(MusicBridgeCore.isContextExceededError("network timeout"))
     }
 }

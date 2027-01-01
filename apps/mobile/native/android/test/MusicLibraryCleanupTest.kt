@@ -162,14 +162,7 @@ class MusicLibraryCleanupTest {
         }
     }
 
-    @Test fun `C2 computeCancelledDiffTargets returns empty when either listing failed`() {
-        assertEquals(emptySet<String>(), MusicLibraryCleanup.computeCancelledDiffTargets(null, setOf("song-1", "song-2")))
-        assertEquals(emptySet<String>(), MusicLibraryCleanup.computeCancelledDiffTargets(setOf("song-1"), null))
-        assertEquals(emptySet<String>(), MusicLibraryCleanup.computeCancelledDiffTargets(null, null))
-        assertEquals(setOf("new-job"), MusicLibraryCleanup.computeCancelledDiffTargets(setOf("old-1", "old-2"), setOf("old-1", "old-2", "new-job")))
-    }
-
-    @Test fun `054 selectCleanupTargets protects finished songs, saved paths, and mismatched job ids`() {
+    @Test fun `086 selectCleanupTargets deletes only the single known libraryId and never diffs folder lists`() {
         val outputs = tempOutputs()
         try {
             val oldSong = File(outputs, "20261229-old").apply { mkdirs() }
@@ -180,12 +173,25 @@ class MusicLibraryCleanupTest {
             File(finishedNew, "info.json").writeText("{}")
             File(finishedNew, "song.mp3").apply { writeBytes(taggedMp3("NEW")) }
 
+            val queuedNew = File(outputs, "20261231-queued").apply { mkdirs() }
+            File(queuedNew, "job.json.queued").writeText("{}")
+
             val unfinished = File(outputs, "20261229-unfinished").apply { mkdirs() }
             File(unfinished, "job.json").writeText("{\"lyrics\":\"SECRET\"}")
 
-            val allDirs = setOf("20261229-old", "20261229-finished", "20261229-unfinished")
+            // 1. Unknown trackedLibraryId -> deletes NOTHING (even with other folders on disk).
+            assertEquals(
+                emptySet<String>(),
+                MusicLibraryCleanup.selectCleanupTargets(
+                    outputsDir = outputs,
+                    requestedJobId = "job-1",
+                    trackedJobId = "job-1",
+                    trackedLibraryId = null,
+                    trackedJobSucceeded = false,
+                ),
+            )
 
-            // 1. Succeeded job -> deletes NOTHING.
+            // 2. Succeeded job -> deletes NOTHING.
             assertEquals(
                 emptySet<String>(),
                 MusicLibraryCleanup.selectCleanupTargets(
@@ -193,14 +199,11 @@ class MusicLibraryCleanupTest {
                     requestedJobId = "job-1",
                     trackedJobId = "job-1",
                     trackedLibraryId = "20261229-unfinished",
-                    trackedBeforeDirs = setOf("20261229-old"),
                     trackedJobSucceeded = true,
-                    explicitBeforeDirs = null,
-                    afterDirs = allDirs,
                 ),
             )
 
-            // 2. Mismatched jobId (e.g. start threw before replacing previous job) -> deletes NOTHING.
+            // 3. Mismatched jobId -> deletes NOTHING.
             assertEquals(
                 emptySet<String>(),
                 MusicLibraryCleanup.selectCleanupTargets(
@@ -208,31 +211,38 @@ class MusicLibraryCleanupTest {
                     requestedJobId = "job-2",
                     trackedJobId = "job-1",
                     trackedLibraryId = "20261229-unfinished",
-                    trackedBeforeDirs = setOf("20261229-old"),
                     trackedJobSucceeded = false,
-                    explicitBeforeDirs = null,
-                    afterDirs = allDirs,
                 ),
             )
 
-            // 3. Explicit beforeDirs from OS-kill marker -> ONLY unfinished folder is selected;
-            //    finished song and saved audio path are both protected.
+            // 4. Exact matching trackedLibraryId -> deletes ONLY that one folder; leaves queuedNew and finishedNew.
             assertEquals(
                 setOf("20261229-unfinished"),
                 MusicLibraryCleanup.selectCleanupTargets(
                     outputsDir = outputs,
-                    requestedJobId = "job-killed",
-                    trackedJobId = null,
-                    trackedLibraryId = null,
-                    trackedBeforeDirs = null,
+                    requestedJobId = "job-1",
+                    trackedJobId = "job-1",
+                    trackedLibraryId = "20261229-unfinished",
                     trackedJobSucceeded = false,
-                    explicitBeforeDirs = setOf("20261229-old"),
-                    afterDirs = allDirs,
                     savedAudioPaths = setOf(oldAudio.absolutePath),
                 ),
             )
+            assertTrue(queuedNew.exists())
+            assertTrue(finishedNew.exists())
 
-            // 4. Saved audio path protection blocks deletion even without info.json.
+            // 5. Finished song folder -> protected even with matching trackedLibraryId.
+            assertEquals(
+                emptySet<String>(),
+                MusicLibraryCleanup.selectCleanupTargets(
+                    outputsDir = outputs,
+                    requestedJobId = "job-fin",
+                    trackedJobId = "job-fin",
+                    trackedLibraryId = "20261229-finished",
+                    trackedJobSucceeded = false,
+                ),
+            )
+
+            // 6. Saved audio path protection blocks deletion even without info.json.
             val savedNoInfo = File(outputs, "20261229-saved").apply { mkdirs() }
             val savedAudio = File(savedNoInfo, "song.mp3").apply { writeBytes(taggedMp3("SAVED")) }
             assertEquals(
@@ -242,15 +252,31 @@ class MusicLibraryCleanupTest {
                     requestedJobId = "job-x",
                     trackedJobId = "job-x",
                     trackedLibraryId = "20261229-saved",
-                    trackedBeforeDirs = emptySet(),
                     trackedJobSucceeded = false,
-                    explicitBeforeDirs = null,
-                    afterDirs = setOf("20261229-saved"),
                     savedAudioPaths = setOf(savedAudio.absolutePath),
                 ),
             )
         } finally {
             outputs.deleteRecursively()
         }
+    }
+
+    @Test fun `086 evaluateRemoveQueued reports real queue removal outcome`() {
+        assertEquals(
+            MusicLibraryCleanup.RemoveQueuedOutcome.REMOVED,
+            MusicLibraryCleanup.evaluateRemoveQueued(wasQueued = true, stillQueued = false, runningThisSong = false),
+        )
+        assertEquals(
+            MusicLibraryCleanup.RemoveQueuedOutcome.STILL_QUEUED,
+            MusicLibraryCleanup.evaluateRemoveQueued(wasQueued = true, stillQueued = true, runningThisSong = false),
+        )
+        assertEquals(
+            MusicLibraryCleanup.RemoveQueuedOutcome.NOT_QUEUED,
+            MusicLibraryCleanup.evaluateRemoveQueued(wasQueued = false, stillQueued = false, runningThisSong = false),
+        )
+        assertEquals(
+            MusicLibraryCleanup.RemoveQueuedOutcome.ALREADY_STARTED,
+            MusicLibraryCleanup.evaluateRemoveQueued(wasQueued = false, stillQueued = false, runningThisSong = true),
+        )
     }
 }

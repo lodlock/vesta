@@ -329,9 +329,29 @@ export function transitionEngineOwner(
  * already been superseded, and clearing the slot anyway would hand the engine
  * away from whoever legitimately holds it now.
  */
+const releaseListeners = new Set<() => void>();
+
+/**
+ * Subscribe to engine releases (for example, the music queue coordinator waiting
+ * for a chat answer or model load to finish). Never throws to the releaser.
+ */
+export function onEngineReleased(listener: () => void): () => void {
+  releaseListeners.add(listener);
+  return () => {
+    releaseListeners.delete(listener);
+  };
+}
+
 export function releaseEngine(claim: EngineClaim): boolean {
   if (!owner || owner.turnId !== claim.turnId) return false;
   owner = null;
+  for (const listener of releaseListeners) {
+    try {
+      listener();
+    } catch {
+      // Listeners must never break releasing the engine claim.
+    }
+  }
   return true;
 }
 
