@@ -11,7 +11,7 @@ const APP_JSON_PATH = path.join(MOBILE_ROOT, "app.json");
 const MODULE_KT_PATH = path.join(MOBILE_ROOT, "native/android-music/LodnarbMusicModule.kt");
 const AAR_CANDIDATES = [
   path.join(MOBILE_ROOT, "native/music-package/yue2.aar"),
-  path.resolve(MOBILE_ROOT, "../../../../YuE2-Android/.local/aar/out-r83b/yue2.aar"),
+  path.resolve(MOBILE_ROOT, "../../../../YuE2-Android/.local/aar/out-r83c/yue2.aar"),
   path.resolve(MOBILE_ROOT, "../../../../trip-build/apps/mobile/native/music-package/yue2.aar"),
 ];
 

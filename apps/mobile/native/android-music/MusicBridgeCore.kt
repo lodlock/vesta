@@ -25,19 +25,20 @@ internal object MusicBridgeCore {
     fun isContextExceededError(message: String?): Boolean =
         !message.isNullOrBlank() && CONTEXT_EXCEEDED_RE.containsMatchIn(message)
 
-    /** Uses the finished song's real length for Fix/New ending, never the limit it was started with. */
+    /**
+     * Uses the larger of `SongPreflight.lengthCapForScore(score)` and the finished song's real
+     * length (capped at 600 s), never the high automatic limit it was started with. If the real
+     * length is unknown, falls back to the job's saved limit (and then the score cap).
+     */
     fun resolveFixDurationSeconds(
         songRealSeconds: Double?,
         baseDurationSeconds: Double?,
         fallbackCapSeconds: Double,
     ): Double {
-        if (songRealSeconds != null && songRealSeconds.isFinite() && songRealSeconds > 0.0) {
-            return songRealSeconds
-        }
-        if (baseDurationSeconds != null && baseDurationSeconds.isFinite() && baseDurationSeconds > 0.0) {
-            return baseDurationSeconds
-        }
-        return fallbackCapSeconds
+        val scoreCap = fallbackCapSeconds.takeIf { it.isFinite() && it > 0.0 } ?: 0.0
+        val real = songRealSeconds?.takeIf { it.isFinite() && it > 0.0 }
+        val known = real ?: baseDurationSeconds?.takeIf { it.isFinite() && it > 0.0 } ?: 0.0
+        return maxOf(scoreCap, known).coerceAtMost(MAX_SECONDS)
     }
 
     private val STANDARD_TAG_KEYS = setOf(

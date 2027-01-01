@@ -698,9 +698,10 @@ class LodnarbMusicModule(reactContext: ReactApplicationContext) : ReactContextBa
                     })
                     return@execute
                 }
-                val duration = maxOf(
-                    base.durationSeconds ?: 0.0,
-                    SongPreflight.lengthCapForScore(score.nominalSeconds).toDouble(),
+                val duration = MusicBridgeCore.resolveFixDurationSeconds(
+                    songRealSeconds = song?.info?.seconds,
+                    baseDurationSeconds = base.durationSeconds,
+                    fallbackCapSeconds = SongPreflight.lengthCapForScore(score.nominalSeconds).toDouble(),
                 )
                 val opt = EngineOptions(
                     durationSeconds = duration,

@@ -293,10 +293,14 @@ class MusicBridgeCoreTest {
         assertEquals("duration out of range", MusicBridgeCore.validateRequest(autoReq.copy(lengthMode = "fixed")))
         assertEquals("invalid length mode", MusicBridgeCore.validateRequest(autoReq.copy(lengthMode = "weird")))
 
-        // Fix/New ending uses the finished song's real length, not the limit cap it was started with.
-        assertEquals(94.5, MusicBridgeCore.resolveFixDurationSeconds(94.5, 240.0, 300.0), 1e-6)
-        assertEquals(112.0, MusicBridgeCore.resolveFixDurationSeconds(null, 112.0, 300.0), 1e-6)
-        assertEquals(300.0, MusicBridgeCore.resolveFixDurationSeconds(0.0, null, 300.0), 1e-6)
+        // Fix/New ending uses max(scoreCap, realLength) capped at 600s; falls back to saved limit when real length is unknown.
+        assertEquals(300.0, MusicBridgeCore.resolveFixDurationSeconds(94.5, 480.0, 300.0), 1e-6)   // below score cap
+        assertEquals(300.0, MusicBridgeCore.resolveFixDurationSeconds(300.0, 480.0, 300.0), 1e-6)  // equal to score cap
+        assertEquals(340.0, MusicBridgeCore.resolveFixDurationSeconds(340.0, 480.0, 300.0), 1e-6)  // above score cap
+        assertEquals(600.0, MusicBridgeCore.resolveFixDurationSeconds(650.0, 650.0, 300.0), 1e-6)  // capped at 600s
+        assertEquals(420.0, MusicBridgeCore.resolveFixDurationSeconds(null, 420.0, 300.0), 1e-6)   // unknown real, saved > cap
+        assertEquals(300.0, MusicBridgeCore.resolveFixDurationSeconds(null, 112.0, 300.0), 1e-6)   // unknown real, saved < cap
+        assertEquals(300.0, MusicBridgeCore.resolveFixDurationSeconds(0.0, null, 300.0), 1e-6)     // both unknown
 
         assertTrue(MusicBridgeCore.isContextExceededError("prefix 1200 + budget 4000 exceeds context 4096"))
         assertFalse(MusicBridgeCore.isContextExceededError("network timeout"))
