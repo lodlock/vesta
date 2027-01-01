@@ -129,6 +129,27 @@ export async function persistCompletedSongRecord(
   return { song, saveError };
 }
 
+export interface MusicUnsavedMeta {
+  libraryId: string | null;
+  filePath: string;
+  format: MusicJobResult["format"];
+  durationSeconds: number;
+  sizeBytes: number;
+  deviceUsed: MusicJobResult["deviceUsed"];
+  faults: MusicJobResult["faults"];
+  createdAt: number;
+  modelId: MusicBackboneId;
+  seed: number;
+  steps: number;
+  score: MusicScoreMode;
+  guidance: number | null;
+  styleBytes: number;
+  lyricsBytes: number;
+  abcBytes: number;
+  keepSongTexts: boolean;
+  scrubOnDisk: boolean;
+}
+
 export type MusicRunOutcome =
   | {
       kind: "completed";
@@ -144,6 +165,7 @@ export type MusicRunOutcome =
       timingSummary?: string;
       transcriptionScore?: string | null;
       saveError?: string | null;
+      unsavedMeta?: MusicUnsavedMeta;
       restoreError: string | null;
       restoreErrorKind?: ChatRestoreErrorKind | null;
     }
@@ -729,6 +751,30 @@ export class MusicController {
         timingSummary: result.timingSummary,
         transcriptionScore: result.transcriptionScore ?? null,
         saveError,
+        ...(saveError
+          ? {
+              unsavedMeta: {
+                libraryId: result.libraryId ?? null,
+                filePath: result.filePath,
+                format: result.format,
+                durationSeconds: result.durationSeconds,
+                sizeBytes: result.sizeBytes,
+                deviceUsed: result.deviceUsed,
+                faults: result.faults,
+                createdAt,
+                modelId: settings.model,
+                seed: request.seed,
+                steps: settings.steps,
+                score: settings.score,
+                guidance: settings.guidance,
+                styleBytes: content.styleBytes,
+                lyricsBytes: content.lyricsBytes,
+                abcBytes: content.abcBytes,
+                keepSongTexts: settings.keepSongTexts,
+                scrubOnDisk: !settings.keepSongTexts,
+              },
+            }
+          : {}),
         restoreError: null,
       };
       return outcome;
@@ -985,6 +1031,7 @@ export class MusicController {
         song = persisted.song;
         saveError = persisted.saveError;
       }
+      const keepTexts = options?.keepTexts ?? settings.keepSongTexts;
       outcome = {
         kind: "completed",
         jobId,
@@ -997,6 +1044,30 @@ export class MusicController {
         timingSummary: result.timingSummary,
         transcriptionScore: result.transcriptionScore ?? null,
         saveError,
+        ...(saveError && !options?.skipSaveRecord
+          ? {
+              unsavedMeta: {
+                libraryId: result.libraryId ?? null,
+                filePath: result.filePath,
+                format: result.format,
+                durationSeconds: result.durationSeconds,
+                sizeBytes: result.sizeBytes,
+                deviceUsed: result.deviceUsed,
+                faults: result.faults,
+                createdAt,
+                modelId: song.modelId,
+                seed: song.seed,
+                steps: song.steps,
+                score: song.score,
+                guidance: song.guidance,
+                styleBytes: song.styleBytes,
+                lyricsBytes: song.lyricsBytes,
+                abcBytes: song.abcBytes,
+                keepSongTexts: keepTexts,
+                scrubOnDisk: !keepTexts,
+              },
+            }
+          : {}),
         restoreError: null,
       };
       return outcome;

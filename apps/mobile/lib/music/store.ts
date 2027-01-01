@@ -128,62 +128,195 @@ export interface PendingUnsavedSong {
   keepSongTexts: boolean;
   scrubOnDisk: boolean;
   saveError: string;
+  /** True when engine.result threw or returned null; retryUnsavedSongs re-reads engine.result. */
+  resultMissing?: boolean;
 }
 
-async function loadJobTextPrefs(): Promise<Record<string, boolean>> {
-  const raw = await getConfig(MUSIC_JOB_TEXT_PREFS_KEY).catch(() => null);
-  if (!raw || !raw.trim()) return {};
+let jobTextPrefsChain: Promise<void> = Promise.resolve();
+function withJobTextPrefsLock<T>(fn: () => Promise<T>): Promise<T> {
+  const next = jobTextPrefsChain.then(fn, fn);
+  jobTextPrefsChain = next.then(
+    () => undefined,
+    () => undefined,
+  );
+  return next;
+}
+
+async function loadJobTextPrefsStrict(): Promise<{ ok: boolean; prefs: Record<string, boolean> }> {
+  let raw: string | null;
+  try {
+    raw = await getConfig(MUSIC_JOB_TEXT_PREFS_KEY);
+  } catch {
+    return { ok: false, prefs: {} };
+  }
+  if (!raw || !raw.trim()) return { ok: true, prefs: {} };
   try {
     const parsed = JSON.parse(raw) as unknown;
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return { ok: false, prefs: {} };
+    }
     const out: Record<string, boolean> = {};
     for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
       if (typeof v === "boolean") out[k] = v;
     }
-    return out;
+    return { ok: true, prefs: out };
   } catch {
-    return {};
+    return { ok: false, prefs: {} };
   }
 }
 
-async function saveJobKeepTextsChoice(jobId: string, keep: boolean): Promise<void> {
-  const prefs = await loadJobTextPrefs();
-  prefs[jobId] = keep;
-  await setConfig(MUSIC_JOB_TEXT_PREFS_KEY, JSON.stringify(prefs)).catch(() => undefined);
+async function saveJobKeepTextsChoice(jobId: string, keep: boolean): Promise<boolean> {
+  return withJobTextPrefsLock(async () => {
+    const loaded = await loadJobTextPrefsStrict();
+    if (!loaded.ok) return false;
+    loaded.prefs[jobId] = keep;
+    try {
+      await setConfig(MUSIC_JOB_TEXT_PREFS_KEY, JSON.stringify(loaded.prefs));
+      return true;
+    } catch {
+      return false;
+    }
+  });
 }
 
 async function loadJobKeepTextsChoice(jobId: string): Promise<boolean | null> {
-  const prefs = await loadJobTextPrefs();
-  return Object.prototype.hasOwnProperty.call(prefs, jobId) ? prefs[jobId] : null;
+  return withJobTextPrefsLock(async () => {
+    const loaded = await loadJobTextPrefsStrict();
+    if (!loaded.ok) return null;
+    return Object.prototype.hasOwnProperty.call(loaded.prefs, jobId) ? loaded.prefs[jobId] : null;
+  });
 }
 
-async function deleteJobKeepTextsChoice(jobId: string): Promise<void> {
-  const prefs = await loadJobTextPrefs();
-  if (!Object.prototype.hasOwnProperty.call(prefs, jobId)) return;
-  delete prefs[jobId];
-  await setConfig(MUSIC_JOB_TEXT_PREFS_KEY, JSON.stringify(prefs)).catch(() => undefined);
+async function deleteJobKeepTextsChoice(jobId: string): Promise<boolean> {
+  return withJobTextPrefsLock(async () => {
+    const loaded = await loadJobTextPrefsStrict();
+    if (!loaded.ok) return false;
+    if (!Object.prototype.hasOwnProperty.call(loaded.prefs, jobId)) return true;
+    delete loaded.prefs[jobId];
+    try {
+      await setConfig(MUSIC_JOB_TEXT_PREFS_KEY, JSON.stringify(loaded.prefs));
+      return true;
+    } catch {
+      return false;
+    }
+  });
+}
+
+let unsavedSongsReadFailed = false;
+let unsavedSongsDirty = false;
+let unsavedSongsChain: Promise<void> = Promise.resolve();
+function withUnsavedSongsLock<T>(fn: () => Promise<T>): Promise<T> {
+  const next = unsavedSongsChain.then(fn, fn);
+  unsavedSongsChain = next.then(
+    () => undefined,
+    () => undefined,
+  );
+  return next;
 }
 
 async function loadUnsavedSongs(): Promise<PendingUnsavedSong[]> {
-  const raw = await getConfig(MUSIC_UNSAVED_SONGS_KEY).catch(() => null);
-  if (!raw || !raw.trim()) return [];
-  try {
-    const parsed = JSON.parse(raw) as unknown;
-    if (!Array.isArray(parsed)) return [];
-    return parsed.filter(
-      (item): item is PendingUnsavedSong =>
-        Boolean(item) &&
-        typeof item === "object" &&
-        typeof (item as PendingUnsavedSong).jobId === "string" &&
-        typeof (item as PendingUnsavedSong).filePath === "string",
-    );
-  } catch {
-    return [];
-  }
+  return withUnsavedSongsLock(async () => {
+    let raw: string | null;
+    try {
+      raw = await getConfig(MUSIC_UNSAVED_SONGS_KEY);
+    } catch {
+      unsavedSongsReadFailed = true;
+      return [];
+    }
+    unsavedSongsReadFailed = false;
+    if (!raw || !raw.trim()) return [];
+    try {
+      const parsed = JSON.parse(raw) as unknown;
+      if (!Array.isArray(parsed)) {
+        unsavedSongsReadFailed = true;
+        return [];
+      }
+      return parsed.filter(
+        (item): item is PendingUnsavedSong =>
+          Boolean(item) &&
+          typeof item === "object" &&
+          typeof (item as PendingUnsavedSong).jobId === "string" &&
+          typeof (item as PendingUnsavedSong).filePath === "string",
+      );
+    } catch {
+      unsavedSongsReadFailed = true;
+      return [];
+    }
+  });
 }
 
-async function saveUnsavedSongs(items: PendingUnsavedSong[]): Promise<void> {
-  await setConfig(MUSIC_UNSAVED_SONGS_KEY, JSON.stringify(items)).catch(() => undefined);
+async function saveUnsavedSongs(items: PendingUnsavedSong[]): Promise<boolean> {
+  return withUnsavedSongsLock(async () => {
+    if (unsavedSongsReadFailed) {
+      unsavedSongsDirty = true;
+      return false;
+    }
+    try {
+      await setConfig(MUSIC_UNSAVED_SONGS_KEY, JSON.stringify(items));
+      unsavedSongsDirty = false;
+      return true;
+    } catch {
+      unsavedSongsDirty = true;
+      return false;
+    }
+  });
+}
+
+async function flushDirtyUnsavedSongs(): Promise<void> {
+  if (!unsavedSongsDirty || unsavedSongsReadFailed) return;
+  await saveUnsavedSongs(useMusicAddonStore.getState().unsavedSongs);
+}
+
+async function recordUnsavedSongEntry(entry: PendingUnsavedSong): Promise<{
+  nextUnsaved: PendingUnsavedSong[];
+  persisted: boolean;
+}> {
+  const currentUnsaved = useMusicAddonStore.getState().unsavedSongs;
+  const nextUnsaved = [
+    ...currentUnsaved.filter((item) => item.jobId !== entry.jobId),
+    entry,
+  ];
+  const persisted = await saveUnsavedSongs(nextUnsaved);
+  return { nextUnsaved, persisted };
+}
+
+function formatUnsavedWarning(count: number, reason: string, persisted: boolean): string {
+  const base = t("music.songs.unsavedWarning", { count, reason });
+  return persisted ? base : `${base} ${t("music.songs.unsavedNotPersisted")}`;
+}
+
+async function recordUnsavedFromCompletedOutcome(
+  outcome: Extract<MusicRunOutcome, { kind: "completed" }>,
+): Promise<{ nextUnsaved: PendingUnsavedSong[]; warning: string } | null> {
+  if (!outcome.saveError || !outcome.unsavedMeta) return null;
+  const m = outcome.unsavedMeta;
+  const entry: PendingUnsavedSong = {
+    jobId: outcome.jobId,
+    libraryId: m.libraryId,
+    filePath: m.filePath,
+    format: m.format,
+    durationSeconds: m.durationSeconds,
+    sizeBytes: m.sizeBytes,
+    deviceUsed: m.deviceUsed,
+    faults: m.faults,
+    createdAt: m.createdAt,
+    modelId: m.modelId,
+    seed: m.seed,
+    steps: m.steps,
+    score: m.score,
+    guidance: m.guidance,
+    styleBytes: m.styleBytes,
+    lyricsBytes: m.lyricsBytes,
+    abcBytes: m.abcBytes,
+    keepSongTexts: m.keepSongTexts,
+    scrubOnDisk: m.scrubOnDisk,
+    saveError: outcome.saveError,
+  };
+  const { nextUnsaved, persisted } = await recordUnsavedSongEntry(entry);
+  return {
+    nextUnsaved,
+    warning: formatUnsavedWarning(nextUnsaved.length, entry.saveError, persisted),
+  };
 }
 
 export interface MusicDependencies {
@@ -1040,8 +1173,60 @@ async function handleQueuedJobFinished(engineState: MusicEngineState): Promise<v
     pendingQueuedMeta.delete(finishedJobId);
 
     if (engineState.status === "completed") {
-      const res = await deps.engine.result(finishedJobId).catch(() => null);
-      if (res) {
+      let resultReadFailed = false;
+      const res = await deps.engine.result(finishedJobId).catch(() => {
+        resultReadFailed = true;
+        return null;
+      });
+      if (!res) {
+        const storedKeepChoice = await loadJobKeepTextsChoice(finishedJobId);
+        const createdAt = Date.now();
+        const errMsg = t("music.songs.resultReadFailed");
+        const entry: PendingUnsavedSong = {
+          jobId: finishedJobId,
+          libraryId: finishedJobId,
+          filePath: "",
+          format: "mp3",
+          durationSeconds: meta?.seconds ?? 0,
+          sizeBytes: 0,
+          deviceUsed: engineState.deviceUsed ?? "npu",
+          faults: [],
+          createdAt,
+          modelId:
+            meta && (meta.modelId === "yue2-3b-q5_k_m" || meta.modelId === "yue2-3b-q6_k" || meta.modelId === "yue2-3b-q8_0")
+              ? meta.modelId
+              : "yue2-3b-q5_k_m",
+          seed: 0,
+          steps: 32,
+          score: meta && (meta.score === "off" || meta.score === "melody" || meta.score === "full") ? meta.score : "full",
+          guidance: null,
+          styleBytes: 0,
+          lyricsBytes: 0,
+          abcBytes: 0,
+          keepSongTexts: storedKeepChoice !== false,
+          scrubOnDisk: storedKeepChoice === false,
+          saveError: errMsg,
+          resultMissing: true,
+        };
+        const { nextUnsaved, persisted } = await recordUnsavedSongEntry(entry);
+        const [songs, queue] = await Promise.all([
+          deps.songStore.list().catch(() => useMusicAddonStore.getState().songs),
+          deps.engine.getQueueState?.().catch(() => EMPTY_QUEUE) ?? Promise.resolve(EMPTY_QUEUE),
+        ]);
+        const warningText = formatUnsavedWarning(nextUnsaved.length, errMsg, persisted);
+        useMusicAddonStore.setState({
+          songs,
+          queue,
+          unsavedSongs: nextUnsaved,
+          statusText: warningText,
+          statusTone: "warning",
+        });
+        pendingFinishedQueueJobId = null;
+        void resultReadFailed;
+        await restoreQueueChatUnlocked(null, warningText);
+        return;
+      }
+      {
         const createdAt = Date.now();
         let textsReadFailed = false;
         let savedTexts: MusicSongTexts | null = null;
@@ -1106,18 +1291,10 @@ async function handleQueuedJobFinished(engineState: MusicEngineState): Promise<v
             scrubOnDisk,
             saveError: persisted.saveError,
           };
-          const currentUnsaved = useMusicAddonStore.getState().unsavedSongs;
-          const nextUnsaved = [
-            ...currentUnsaved.filter((item) => item.jobId !== entry.jobId),
-            entry,
-          ];
-          await saveUnsavedSongs(nextUnsaved);
+          const { nextUnsaved, persisted: listSaved } = await recordUnsavedSongEntry(entry);
           useMusicAddonStore.setState({
             unsavedSongs: nextUnsaved,
-            statusText: t("music.songs.unsavedWarning", {
-              count: nextUnsaved.length,
-              reason: entry.saveError,
-            }),
+            statusText: formatUnsavedWarning(nextUnsaved.length, entry.saveError, listSaved),
             statusTone: "warning",
           });
         } else {
@@ -1476,6 +1653,10 @@ export function resetMusicDependenciesForTests(): void {
   appForeground = true;
   resetMusicRecoveryForTests();
   previousScoreSnapshot = null;
+  unsavedSongsReadFailed = false;
+  unsavedSongsDirty = false;
+  jobTextPrefsChain = Promise.resolve();
+  unsavedSongsChain = Promise.resolve();
   useMusicAddonStore.setState({
     loaded: false,
     config: { enabled: false, settings: { ...DEFAULT_MUSIC_SETTINGS } },
@@ -1808,6 +1989,7 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
       });
       void get().refreshHeat();
       void get().refreshScoreSource();
+      void flushDirtyUnsavedSongs();
     })();
     let tracked!: Promise<void>;
     tracked = run.finally(() => {
@@ -2654,6 +2836,9 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
       progressText: t("music.status.suspending"),
     });
 
+    const beforeUnfinishedIds = new Set(
+      ((await deps.engine.listUnfinished?.().catch(() => [])) ?? []).map((u) => u.id),
+    );
     const outcome = await controller.run(effectiveSettings, draft);
     void get().updateRestingDim(false);
     if (outcome.kind !== "suspend_failed" && outcome.kind !== "suspend_cancelled" && outcome.kind !== "busy" && outcome.kind !== "validation_failed" && outcome.restoreErrorKind === "no_room") {
@@ -2669,6 +2854,7 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
 
     if (outcome.kind === "completed") {
       const songs = await deps.songStore.list().catch(() => get().songs);
+      const unsavedRecord = await recordUnsavedFromCompletedOutcome(outcome);
       const rested = outcome.restedSeconds ?? 0;
       const completedBase = formatCompletionSummary({
         deviceUsed: outcome.deviceUsed,
@@ -2680,14 +2866,17 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
         fadedSeconds: outcome.fadedSeconds,
         timingSummary: outcome.timingSummary,
       });
-      const base = outcome.saveError
-        ? t("music.status.songSaveFailed", { status: completedBase, reason: outcome.saveError })
-        : completedBase;
+      const base = unsavedRecord
+        ? unsavedRecord.warning
+        : outcome.saveError
+          ? t("music.status.songSaveFailed", { status: completedBase, reason: outcome.saveError })
+          : completedBase;
       void get().updateRestingDim(false);
       set({
         isRunning: false,
         isHashing: false,
         songs,
+        ...(unsavedRecord ? { unsavedSongs: unsavedRecord.nextUnsaved } : {}),
         lastRestedSeconds: rested,
         progressText: "",
         statusTone: outcome.restoreError || outcome.saveError ? "warning" : "success",
@@ -2706,10 +2895,17 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
         statusText: formatRestoreStatus(base, outcome.restoreError, outcome.restoreErrorKind),
       });
     } else if (outcome.kind === "cancelled") {
-      const base = t("music.status.cancelled");
+      const unfinishedSongs = (await deps.engine.listUnfinished?.().catch(() => [])) ?? [];
+      const keptUnfinished = unfinishedSongs.some(
+        (u) => u.id === outcome.jobId || !beforeUnfinishedIds.has(u.id),
+      );
+      const base = keptUnfinished
+        ? t("music.status.cancelledKeptUnfinished")
+        : t("music.status.cancelled");
       set({
         isRunning: false,
         isHashing: false,
+        unfinishedSongs,
         progressText: "",
         statusTone: outcome.restoreError ? "warning" : "idle",
         statusText: formatRestoreStatus(base, outcome.restoreError, outcome.restoreErrorKind),
@@ -2808,14 +3004,19 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
     };
     if (outcome.kind === "completed") {
       const songs = await deps.songStore.list().catch(() => get().songs);
+      const unsavedRecord = await recordUnsavedFromCompletedOutcome(outcome);
+      const base = unsavedRecord
+        ? unsavedRecord.warning
+        : t("music.status.completed", { device: formatMusicDevice(outcome.deviceUsed) });
       set({
         isRunning: false,
         isPausable: false,
         songs,
+        ...(unsavedRecord ? { unsavedSongs: unsavedRecord.nextUnsaved } : {}),
         unfinishedSongs,
         progressText: "",
-        statusTone: outcome.restoreError ? "warning" : "success",
-        statusText: formatRestore(t("music.status.completed", { device: formatMusicDevice(outcome.deviceUsed) }), outcome.restoreError, outcome.restoreErrorKind),
+        statusTone: outcome.restoreError || unsavedRecord ? "warning" : "success",
+        statusText: formatRestore(base, outcome.restoreError, outcome.restoreErrorKind),
       });
     } else if (outcome.kind === "paused") {
       set({
@@ -2951,13 +3152,18 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
     };
     if (outcome.kind === "completed") {
       const songs = await deps.songStore.list().catch(() => get().songs);
+      const unsavedRecord = await recordUnsavedFromCompletedOutcome(outcome);
+      const base = unsavedRecord
+        ? unsavedRecord.warning
+        : t("music.status.completed", { device: formatMusicDevice(outcome.deviceUsed) });
       set({
         isRunning: false,
         isPausable: false,
         songs,
+        ...(unsavedRecord ? { unsavedSongs: unsavedRecord.nextUnsaved } : {}),
         progressText: "",
-        statusTone: outcome.restoreError ? "warning" : "success",
-        statusText: formatRestore(t("music.status.completed", { device: formatMusicDevice(outcome.deviceUsed) }), outcome.restoreError, outcome.restoreErrorKind),
+        statusTone: outcome.restoreError || unsavedRecord ? "warning" : "success",
+        statusText: formatRestore(base, outcome.restoreError, outcome.restoreErrorKind),
       });
     } else if (outcome.kind === "paused") {
       const unfinishedSongs = (await deps.engine.listUnfinished?.().catch(() => [])) ?? [];
@@ -3751,6 +3957,25 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
     if (current.length === 0) return;
     const remaining: PendingUnsavedSong[] = [];
     for (const entry of current) {
+      let jobResult: MusicJobResult | null = null;
+      if (entry.resultMissing || !entry.filePath) {
+        jobResult = await deps.engine.result(entry.jobId).catch(() => null);
+        if (!jobResult) {
+          remaining.push({ ...entry, saveError: t("music.songs.resultReadFailed") });
+          continue;
+        }
+      } else {
+        jobResult = {
+          jobId: entry.jobId,
+          libraryId: entry.libraryId,
+          filePath: entry.filePath,
+          format: entry.format,
+          durationSeconds: entry.durationSeconds,
+          sizeBytes: entry.sizeBytes,
+          deviceUsed: entry.deviceUsed,
+          faults: entry.faults,
+        };
+      }
       let texts: MusicSongTexts | null = null;
       let textsReadFailed = false;
       if (entry.keepSongTexts) {
@@ -3760,6 +3985,14 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
           textsReadFailed = true;
         }
       }
+      const resolvedMeta = entry.resultMissing
+        ? await resolveCompletedSongMeta(
+            deps.engine,
+            jobResult.libraryId ?? entry.jobId,
+            null,
+            texts,
+          )
+        : entry;
       const persisted = await persistCompletedSongRecord(
         {
           songStore: deps.songStore,
@@ -3769,48 +4002,52 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
         },
         {
           jobId: entry.jobId,
-          result: {
-            jobId: entry.jobId,
-            libraryId: entry.libraryId,
-            filePath: entry.filePath,
-            format: entry.format,
-            durationSeconds: entry.durationSeconds,
-            sizeBytes: entry.sizeBytes,
-            deviceUsed: entry.deviceUsed,
-            faults: entry.faults,
-          },
+          result: jobResult,
           createdAt: entry.createdAt,
-          modelId: entry.modelId,
-          seed: entry.seed,
-          steps: entry.steps,
-          score: entry.score,
-          guidance: entry.guidance,
-          styleBytes: entry.styleBytes,
-          lyricsBytes: entry.lyricsBytes,
-          abcBytes: entry.abcBytes,
+          modelId: resolvedMeta.modelId,
+          seed: resolvedMeta.seed,
+          steps: resolvedMeta.steps,
+          score: resolvedMeta.score,
+          guidance: resolvedMeta.guidance,
+          styleBytes: resolvedMeta.styleBytes,
+          lyricsBytes: resolvedMeta.lyricsBytes,
+          abcBytes: resolvedMeta.abcBytes,
           keepSongTexts: entry.keepSongTexts && !textsReadFailed,
           scrubOnDisk: entry.scrubOnDisk,
           texts,
         },
       );
       if (persisted.saveError) {
-        remaining.push({ ...entry, saveError: persisted.saveError });
+        remaining.push({
+          ...entry,
+          libraryId: jobResult.libraryId ?? entry.libraryId,
+          filePath: jobResult.filePath,
+          format: jobResult.format,
+          durationSeconds: jobResult.durationSeconds,
+          sizeBytes: jobResult.sizeBytes,
+          deviceUsed: jobResult.deviceUsed,
+          faults: jobResult.faults,
+          resultMissing: false,
+          saveError: persisted.saveError,
+        });
       } else {
         await deleteJobKeepTextsChoice(entry.jobId);
       }
     }
-    await saveUnsavedSongs(remaining);
+    const listSaved = await saveUnsavedSongs(remaining);
     const songs = await deps.songStore.list().catch(() => get().songs);
     set({
       songs,
       unsavedSongs: remaining,
       ...(remaining.length === 0
-        ? { statusText: t("music.songs.unsavedRetryDone"), statusTone: "success" as const }
+        ? {
+            statusText: listSaved
+              ? t("music.songs.unsavedRetryDone")
+              : `${t("music.songs.unsavedRetryDone")} ${t("music.songs.unsavedNotPersisted")}`,
+            statusTone: listSaved ? ("success" as const) : ("warning" as const),
+          }
         : {
-            statusText: t("music.songs.unsavedWarning", {
-              count: remaining.length,
-              reason: remaining[0].saveError,
-            }),
+            statusText: formatUnsavedWarning(remaining.length, remaining[0].saveError, listSaved),
             statusTone: "warning" as const,
           }),
     });
