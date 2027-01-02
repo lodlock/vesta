@@ -52,7 +52,7 @@ export function installCrashRecorder(
           at: Date.now(),
           name: e.name,
           message: withheld(e.message),
-          stack: framesOf(e.stack)?.slice(0, MAX_NOTE) ?? null,
+          stack: framesOf(e.stack, e.message)?.slice(0, MAX_NOTE) ?? null,
         } satisfies CrashNote);
       } catch {
         // No second fault out of the first.

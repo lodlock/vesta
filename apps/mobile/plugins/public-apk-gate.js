@@ -172,6 +172,11 @@ function isZip(bytes) {
   return bytes.length >= 4 && bytes.readUInt32BE(0) === 0x504b0304;
 }
 
+/** Android code, whatever the file is called. */
+function isDex(bytes) {
+  return bytes.length >= 4 && bytes.readUInt32BE(0) === 0x6465780a; // "dex\n"
+}
+
 function elfMachine(bytes) {
   return bytes[5] === 2 ? bytes.readUInt16BE(18) : bytes.readUInt16LE(18);
 }
@@ -262,7 +267,7 @@ function inspectFile(file, bytes, engines = new Map()) {
     if (found.length > 0) add("CONTENT", `contains ${found.join(", ")}`);
   }
 
-  if (/\.dex$/.test(name)) {
+  if (isDex(bytes) || /\.dex$/.test(name)) {
     const found = FORBIDDEN_CLASSES.filter((c) => bytes.includes(c));
     if (found.length > 0) add("CLASS", `contains ${found.join(", ")}`);
   }

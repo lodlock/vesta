@@ -232,6 +232,11 @@ describe("public APK gate", () => {
   it("refuses GenieX classes and LODNARB's NPU bridge in any DEX file", async () => {
     expect(await rules({ "classes7.dex": "..Lcom/geniex/sdk/LlmWrapper;.." })).toEqual(["CLASS classes7.dex"]);
     expect(await rules({ "classes2.dex": "Lcom/postcog/lodnarb/LodnarbNpuModule;" })).toEqual(["CLASS classes2.dex"]);
+    // Code under another name is known by its header, also inside an archive.
+    const hidden = "dex\n039\0..Lcom/geniex/sdk/LlmWrapper;..";
+    expect(await rules({ "assets/data.bin": hidden })).toEqual(["CLASS assets/data.bin"]);
+    expect(await rules({ "assets/more.dat": await zip({ "notes.txt": hidden }) })).toEqual(["CLASS assets/more.dat!notes.txt"]);
+    expect(await rules({ "assets/notes.txt": "Lcom/geniex/sdk/LlmWrapper;" })).toEqual([]);
   });
 
   it("refuses the DSP declaration in the binary manifest, in both encodings", async () => {

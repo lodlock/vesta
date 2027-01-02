@@ -316,9 +316,17 @@ let capturing = false;
 /** The automatic report behind the error on screen. The banner does not outlive the process. */
 let onScreen: { conversationId: string; text: string; id: string } | null = null;
 
-/** Only the lines that name places in the code; the first ones repeat the error's words. */
-export const framesOf = (stack: string | null | undefined): string | null =>
-  stack?.split("\n").filter((line) => /^\s*at\s/.test(line)).join("\n") || null;
+/** "at name (file or address:line:column)", or without a name. */
+const FRAME = /^\s*at (?:(?:(?:async|new|get|set) )*[\w$.<>#?/]+(?: \[as [\w$.]+\])? \((?:address at )?[^\s()]+:\d+:\d+\)|(?:address at )?[^\s()]+:\d+:\d+)\s*$/;
+
+/** Only the lines that name places in the code. The error's own words come before them and may have several lines. */
+export function framesOf(stack: string | null | undefined, message?: string | null): string | null {
+  if (!stack) return null;
+  const start = message ? stack.indexOf(message) : -1;
+  // The words follow the error's name on the first line.
+  const places = start >= 0 && !stack.slice(0, start).includes("\n") ? stack.slice(start + message!.length) : stack;
+  return places.split("\n").filter((line) => FRAME.test(line)).join("\n") || null;
+}
 
 export const withheld = (message: string | null | undefined): string | null =>
   message ? t("bug.wordsNotKept", { length: message.length }) : null;
@@ -354,7 +362,7 @@ export async function captureFault(fault: Fault): Promise<string | null> {
   capturing = true;
   try {
     if (!(await mayCapture())) return null;
-    const id = addCaptured(await incidentNow({ ...fault, message: withheld(fault.message), stack: framesOf(fault.stack) }));
+    const id = addCaptured(await incidentNow({ ...fault, message: withheld(fault.message), stack: framesOf(fault.stack, fault.message) }));
     const text = fault.shown ?? fault.message;
     if (id && text && fault.conversationId) onScreen = { conversationId: fault.conversationId, text, id };
     return id;

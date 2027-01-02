@@ -5220,6 +5220,19 @@ got the new notice. The banner for a chat with its own model was not looked at t
   the queue would not go on. The page now reads the queue again after every song, so "Queue is on hold." and the button to
   let it go on appear at once.
 
+### 187. The public check looked for forbidden code only in files named .dex
+**Status:** Fixed; tested with made-up files. No app is known that it let through.
+
+- Android code under another name, also inside an archive in the app, was not searched for GenieX classes and LODNARB's NPU
+  bridge. The check now knows code by its header as well as by its name.
+
+### 188. A line of an error message could get into an automatic bug report
+**Status:** Fixed in code, tested; not seen on a phone.
+
+- Automatic reports keep the places in the code and leave out the error's words. Every line that began with "at " counted as
+  a place, so a second line of a message could stay in. The message is now cut off first, and a line counts only with a file
+  or address, a line and a column. Reports leave the phone only when the user shares them.
+
 ## Existing parked issues
 
 ### 19. Ambiguous world-time follow-up can fall into old chat
