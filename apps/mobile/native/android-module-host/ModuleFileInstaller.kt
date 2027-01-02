@@ -117,16 +117,71 @@ internal object ModuleFileInstaller {
         deleteRecursiveWritable(modDir)
     }
 
-    /** S2: Removes stale `.incoming-*` and `.staging` directories left by interrupted installs. */
+    private const val BACKUP_PREFIX = ".backup-"
+    private const val ACTIVATING_FILE = ".activating"
+
+    /** S2 / Brief 103: Removes stale `.incoming-*`, `.staging`, leftover promote backups, and interrupted activations. */
     fun cleanupStaleStaging(modulesRoot: File) {
         if (!modulesRoot.isDirectory) return
         modulesRoot.listFiles()?.forEach { child ->
             if (child.name.startsWith(".incoming-")) {
                 deleteRecursiveWritable(child)
             } else if (child.isDirectory && isValidId(child.name)) {
-                val staging = File(child, ".staging")
+                val modCanon = child.canonicalFile
+                val staging = File(modCanon, ".staging")
                 if (staging.exists()) deleteRecursiveWritable(staging)
+                val versionsDir = File(modCanon, "versions")
+                child.listFiles()?.forEach { entry ->
+                    if (entry.name.startsWith(BACKUP_PREFIX)) {
+                        val ver = entry.name.removePrefix(BACKUP_PREFIX)
+                        if (isValidVersion(ver)) {
+                            versionsDir.mkdirs()
+                            val target = File(versionsDir, ver)
+                            if (target.canonicalFile.parentFile?.path == versionsDir.canonicalPath) {
+                                if (!target.exists()) {
+                                    try {
+                                        moveDir(entry, target)
+                                    } catch (_: Throwable) {
+                                        // Keep backup if restoring failed so nothing is silently lost.
+                                    }
+                                } else {
+                                    deleteRecursiveWritable(entry)
+                                }
+                            }
+                        } else {
+                            deleteRecursiveWritable(entry)
+                        }
+                    }
+                }
+                val activatingFile = File(modCanon, ACTIVATING_FILE)
+                if (activatingFile.isFile) {
+                    val activatingVer = try {
+                        activatingFile.readText(Charsets.UTF_8).trim()
+                    } catch (_: Throwable) {
+                        ""
+                    }
+                    val (current, previous) = try {
+                        readPointer(modulesRoot, child.name)
+                    } catch (_: Throwable) {
+                        null to null
+                    }
+                    if (isValidVersion(activatingVer) && activatingVer != current && activatingVer != previous && versionsDir.isDirectory) {
+                        val unpointed = File(versionsDir, activatingVer)
+                        if (unpointed.canonicalFile.parentFile?.path == versionsDir.canonicalPath && unpointed.exists()) {
+                            deleteRecursiveWritable(unpointed)
+                        }
+                    }
+                    activatingFile.delete()
+                }
             }
+        }
+    }
+
+    private fun moveDir(from: File, to: File) {
+        try {
+            Files.move(from.toPath(), to.toPath(), StandardCopyOption.ATOMIC_MOVE)
+        } catch (_: AtomicMoveNotSupportedException) {
+            Files.move(from.toPath(), to.toPath())
         }
     }
 
@@ -142,16 +197,66 @@ internal object ModuleFileInstaller {
     }
 
     /**
-     * Moves a verified staging folder to its version folder. This is native because Expo's file
-     * library refuses to create anything outside `files` and `cache`, and modules live in `no_backup`.
+     * Moves a verified staging folder to its version folder safely:
+     * moves any existing target aside first, moves the new folder in, then deletes the old backup.
+     * On failure, puts the old folder back. Also records `.activating` so a kill before
+     * `writePointer` never leaves an unpointed version active.
      */
     fun promoteStaging(modulesRoot: File, moduleId: String?, version: String?) {
+        promoteStagingWithMove(modulesRoot, moduleId, version, ::moveDir)
+    }
+
+    internal fun promoteStagingWithMove(
+        modulesRoot: File,
+        moduleId: String?,
+        version: String?,
+        moveFn: (File, File) -> Unit,
+    ) {
+        val modDir = resolveDirectChild(modulesRoot, moduleId)
         val from = versionedDir(modulesRoot, moduleId, ".staging", version)
         val to = versionedDir(modulesRoot, moduleId, "versions", version)
         if (!from.isDirectory) throw ModuleFileException(ERR_NOT_FOUND, "Nothing is staged for this version.")
         to.parentFile?.mkdirs()
-        deleteRecursiveWritable(to)
-        Files.move(from.toPath(), to.toPath())
+
+        val (current, previous) = readPointer(modulesRoot, moduleId)
+        val isNewUnpointed = version != current && version != previous
+
+        var backup: File? = null
+        if (to.exists()) {
+            val candidate = File(modDir, "$BACKUP_PREFIX$version")
+            if (candidate.canonicalFile.parentFile?.path != modDir.canonicalPath) {
+                throw ModuleFileException(ERR_UNSAFE_PATH, "Backup path escaped module root.")
+            }
+            if (candidate.exists()) deleteRecursiveWritable(candidate)
+            moveFn(to, candidate)
+            backup = candidate
+        }
+
+        val activatingFile = File(modDir, ACTIVATING_FILE)
+        var movedNew = false
+        try {
+            if (isNewUnpointed) {
+                writeFileAtomic(activatingFile, version!!.toByteArray(Charsets.UTF_8))
+            }
+            moveFn(from, to)
+            movedNew = true
+        } catch (e: Throwable) {
+            if (!movedNew && isNewUnpointed) {
+                activatingFile.delete()
+            }
+            if (backup != null && backup.exists() && !to.exists()) {
+                try {
+                    moveFn(backup, to)
+                } catch (_: Throwable) {
+                    // Keep backup on disk so cleanupStaleStaging can recover it next start.
+                }
+            }
+            throw e
+        }
+
+        if (backup != null && backup.exists()) {
+            deleteRecursiveWritable(backup)
+        }
     }
 
     fun hasVersion(modulesRoot: File, moduleId: String?, version: String?): Boolean =
@@ -164,7 +269,10 @@ internal object ModuleFileInstaller {
         }
         fun quoted(version: String?) = if (version == null) "null" else "\"$version\""
         val json = "{\"current\":${quoted(current)},\"previous\":${quoted(previous)}}"
-        writeFileAtomic(File(resolveDirectChild(modulesRoot, moduleId), "pointer.json"), json.toByteArray(Charsets.UTF_8))
+        val modDir = resolveDirectChild(modulesRoot, moduleId)
+        writeFileAtomic(File(modDir, "pointer.json"), json.toByteArray(Charsets.UTF_8))
+        val activatingFile = File(modDir, ACTIVATING_FILE)
+        if (activatingFile.exists()) activatingFile.delete()
     }
 
     fun readPointer(modulesRoot: File, moduleId: String?): Pair<String?, String?> {
@@ -214,9 +322,19 @@ internal object ModuleFileInstaller {
                     previous = WorkerJson.getString(ptrJson, "previous")
                 } catch (_: Throwable) {}
             }
+            val activatingFile = File(modDir, ACTIVATING_FILE)
+            val activatingVer = if (activatingFile.isFile) {
+                try { activatingFile.readText(Charsets.UTF_8).trim() } catch (_: Throwable) { null }
+            } else {
+                null
+            }
             val versions = mutableListOf<Map<String, Any?>>()
             versionsDir.listFiles()?.forEach { verDir ->
                 if (!verDir.isDirectory || !isValidVersion(verDir.name)) return@forEach
+                // Brief 103 #1: Never expose a version promoted right before a kill without pointer update.
+                if (activatingVer != null && verDir.name == activatingVer && verDir.name != current && verDir.name != previous) {
+                    return@forEach
+                }
                 val mf = File(verDir, "manifest.json")
                 if (!mf.isFile) return@forEach
                 try {
@@ -881,6 +999,22 @@ internal object ModuleFileInstaller {
         return raw.split('/').all { it.isNotEmpty() && it != "." && it != ".." }
     }
 
+    internal fun resolveStagingTarget(stagingCanon: File, relPath: String): File {
+        if (!isSafeRelPath(relPath)) {
+            throw ModuleFileException(ERR_UNSAFE_PATH, "Unsafe archive path refused: $relPath")
+        }
+        val prefix = if (stagingCanon.path.endsWith(File.separator)) {
+            stagingCanon.path
+        } else {
+            stagingCanon.path + File.separator
+        }
+        val target = File(stagingCanon, relPath).canonicalFile
+        if (!target.path.startsWith(prefix) || target.path == stagingCanon.path) {
+            throw ModuleFileException(ERR_UNSAFE_PATH, "Archive entry escapes staging directory: $relPath")
+        }
+        return target
+    }
+
     /**
      * Streams a `.lodmod` zip archive directly to [stagingDir] (read-only `0444` files),
      * checking entry paths, sizes, and SHA-256 hashes without loading the archive into JS.
@@ -945,9 +1079,10 @@ internal object ModuleFileInstaller {
                     }
                 }
                 stagingDir.mkdirs()
+                val stagingCanon = stagingDir.canonicalFile
 
                 // Extract manifest.json read-only
-                val mDest = File(stagingDir, "manifest.json")
+                val mDest = resolveStagingTarget(stagingCanon, "manifest.json")
                 mDest.writeText(manifestJson, Charsets.UTF_8)
                 mDest.setReadOnly()
                 val seenNames = entries.map { it.name }.toSet()
@@ -968,11 +1103,12 @@ internal object ModuleFileInstaller {
                 for ((relPath, spec) in declared) {
                     val entry = zip.getEntry(relPath)
                         ?: throw ModuleFileException(ERR_INVALID_PACKAGE, "Missing entry: $relPath")
-                    val dest = File(stagingDir, relPath)
+                    val dest = resolveStagingTarget(stagingCanon, relPath)
                     dest.parentFile?.mkdirs()
+                    val destAfterMkdir = resolveStagingTarget(stagingCanon, relPath)
                     val digest = MessageDigest.getInstance("SHA-256")
                     var fileBytes = 0L
-                    FileOutputStream(dest).use { out ->
+                    FileOutputStream(destAfterMkdir).use { out ->
                         zip.getInputStream(entry).use { input ->
                             while (true) {
                                 if (cancelled()) throw CancellationException()
@@ -994,7 +1130,7 @@ internal object ModuleFileInstaller {
                     if (actualSha != spec.second) {
                         throw ModuleFileException(ERR_HASH_MISMATCH, "SHA-256 mismatch for $relPath")
                     }
-                    dest.setReadOnly()
+                    destAfterMkdir.setReadOnly()
                 }
 
                 return ExtractedLodmodInfo(

@@ -37,6 +37,7 @@ export default function ModulesScreen() {
   const catalogSources = useModuleHostStore((s) => s.catalogSources);
   const catalogAllowPrerelease = useModuleHostStore((s) => s.catalogAllowPrerelease);
   const catalogCache = useModuleHostStore((s) => s.catalogCache);
+  const catalogLastAnswerAt = useModuleHostStore((s) => s.catalogLastAnswerAt);
   const catalogChecking = useModuleHostStore((s) => s.catalogChecking);
   const catalogErrors = useModuleHostStore((s) => s.catalogErrors);
   const exploreDetails = useModuleHostStore((s) => s.exploreDetails);
@@ -321,14 +322,15 @@ export default function ModulesScreen() {
         {catalogSources.map((source) => {
           const cached = catalogCache[source.id];
           const err = catalogErrors[source.id];
+          const lastCheckedAt = catalogLastAnswerAt[source.id] || (cached?.fetchedAt ?? 0);
           return (
             <View key={source.id} style={styles.modelRow}>
               <Text style={styles.body}>
                 {source.name} · {source.id === OFFICIAL_SOURCE_ID ? t("modules.catalog.official") : t("modules.catalog.community")}
               </Text>
               <Text style={styles.muted}>
-                {cached && cached.fetchedAt > 0
-                  ? t("modules.catalog.lastChecked", { date: new Date(cached.fetchedAt).toLocaleString() })
+                {lastCheckedAt > 0
+                  ? t("modules.catalog.lastChecked", { date: new Date(lastCheckedAt).toLocaleString() })
                   : t("modules.catalog.neverChecked")}
               </Text>
               <View style={styles.row}>

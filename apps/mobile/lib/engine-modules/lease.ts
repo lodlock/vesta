@@ -162,6 +162,8 @@ export interface AtomicInstallFs {
   writePointerAtomic(id: string, current: string | null, previous: string | null): Promise<void>;
   readPointer(id: string): Promise<{ current: string | null; previous: string | null }>;
   removeStaging(id: string, version: string): Promise<void>;
+  removeVersion?(id: string, version: string): Promise<void>;
+  hasVersion?(id: string, version: string): Promise<boolean>;
 }
 
 export async function activateModuleVersion(
@@ -170,6 +172,7 @@ export async function activateModuleVersion(
   newVersion: string,
 ): Promise<AtomicInstallResult> {
   const prev = await fs.readPointer(id);
+  const existedBefore = fs.hasVersion ? await fs.hasVersion(id, newVersion) : false;
   await fs.promoteStaging(id, newVersion);
   let probe: { ok: boolean; error?: string };
   try {
@@ -179,6 +182,15 @@ export async function activateModuleVersion(
   }
   if (!probe.ok) {
     await fs.writePointerAtomic(id, prev.current, prev.previous);
+    // Brief 103 #1: Remove the broken version just promoted, NEVER one that was already
+    // there before, is currently in use, or is the rollback target.
+    const safeToRemove =
+      !existedBefore &&
+      newVersion !== prev.current &&
+      newVersion !== prev.previous;
+    if (safeToRemove && fs.removeVersion) {
+      await fs.removeVersion(id, newVersion);
+    }
     await fs.removeStaging(id, newVersion);
     return {
       id,
