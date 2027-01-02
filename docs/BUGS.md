@@ -5252,24 +5252,55 @@ got the new notice. The banner for a chat with its own model was not looked at t
 - Moving a module to its place and noting which version is in use now happen in native code, like the other module files.
 
 ### 192. Removing a module named one version and removed them all
-**Status:** Fixed in code; not seen on a phone. Seen on a phone in 0.4.1.25698 (2027-01-02).
+**Status:** Fixed; seen on a phone in 0.4.1.27332 with one version installed (2027-01-02). First seen in 0.4.1.25698.
 
 - Remove is meant to take every version. The question now names them all.
 
 ### 193. While a picture is made, the page says "denoise (298/298)"
-**Status:** Open; belongs to the image module, not the app. Seen on a phone in 0.4.1.25698 (2027-01-02).
+**Status:** Fixed in version 0.1.1 of the image module, seen on a phone (2027-01-02). It was never a fault of the app.
 
 - While its models load, the module reports the loaded parts as picture steps, so the progress looks finished at the start.
 
 ### 194. The Images page shows a memory warning in raw bytes, and keeps it
-**Status:** Memory warning fixed in code with tests, not seen on a phone. Seen in 0.4.1.25698 (2027-01-02); the pictures
-were made all the same.
+**Status:** Fixed; seen on a phone in 0.4.1.27332 (2027-01-02). First seen in 0.4.1.25698; the pictures were made all the same.
 
 - With a chat model loaded, the page says "Projected reclaimable free 43823104 B below soft floor+headroom …". It should be
   one plain sentence. It also stays on the page after the picture, and under the next message.
 - Fix: the page says "Memory is low (… free)" while the picture is made, and clears it at the end. Without a figure from
   the phone it says nothing.
-- Still open, of the same kind: a source that answered with an empty catalog still says "Not checked yet (offline)".
+- Of the same kind, fixed in code: a source that answered with an empty catalog said "Not checked yet (offline)".
+
+### 195. "Check for modules" waits long without internet when a VPN is on
+**Status:** Open, small. Seen on a phone in 0.4.1.27332 (2027-01-02).
+
+- In airplane mode the page said "Checking…" for about 86 seconds and then "The server took too long to respond", not
+  that the phone is offline. The date of the last check stayed, as it should.
+- With a VPN on, the phone still reports a network, so each of the server's four addresses is tried for 20 seconds
+  (`ModuleFileInstaller.openValidatedConnection`). One limit for all of them together would do.
+
+### 196. Small faults in the look of the chat
+**Status:** Open, small. Seen on a phone in 0.4.1.27332 (2027-01-02).
+
+- In the opened details of an answer the row with the prompt tokens is squeezed into a very narrow column.
+- "Copy" and "Close" in the window for selecting text are not quite at the same height.
+
+### 197. With two image modules the user cannot choose one
+**Status:** Open; built on the branch for module actions (docs/plans/module-actions.md). Seen on a phone in 0.4.1.27332 (2027-01-02).
+
+- The Images page takes the first image module. To use the other one, the first must be removed, and its models go with it.
+
+### 198. Without lyrics the music page expects a song of 30 seconds
+**Status:** Open, small. Seen on a phone in 0.4.1.27332 (2027-01-02).
+
+- The form said "Likely about 0:30 (0 words)". The song became 4:25 long and took almost 24 minutes, because the engine writes its
+  own score first. Without words and without a score the length is not known; the page should say that.
+- The check before the start still says "Lyrics are empty; for a song without words use an instrumental workflow". Empty lyrics are allowed now; the text comes from YuE2.
+
+### 199. The window for converting a score cuts off its choices and hides its result
+**Status:** Open. Seen on a phone with a larger font (1.15) in 0.4.1.27332 (2027-01-02).
+
+- The choices stand in rows that do not wrap: "Instrumental" is cut off at the left and "Best effort" is not there at all.
+- The result of "Convert" gets almost no height, so nobody can read whether it worked. Converting and "Apply to Score" do work.
 
 ## Existing parked issues
 

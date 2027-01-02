@@ -2,16 +2,14 @@
 
 For whoever continues LODNARB from this repository alone. Read after
 [REMOTE-DEVELOPMENT.md](REMOTE-DEVELOPMENT.md), which has the rules and the way to an app.
-State: 30 December 2026. Replace what is outdated here instead of adding to it, in the commit that
+State: 2 January 2027. Replace what is outdated here instead of adding to it, in the commit that
 changes it. Details belong in the document of the subsystem, faults in [BUGS.md](BUGS.md).
 
 ## Where things stand
 
 - **Branch:** `trip-build` has everything. `main` is still the state of the original project.
-- **Newest test build:** 0.4.1.19678, made and signed on a PC from commit `036abbd`, not published. After 19055 it adds the
-  open message field without a model (BUGS #177), song names in local time (BUGS #179), the new song settings (score
-  adherence, sampling, length from the score, memory estimate, song check) and the YuE2 engine that writes scores on the
-  NPU (BUGS #178). On a phone: three songs made and played; 20 s takes 45 s without a score and 2 min 23 s with one.
+- **Newest app on a phone:** 0.4.1.27332, made and signed on a PC from commit `952b5a4`, not published. Its phone checks
+  passed on 2 January 2027 (a song without lyrics: 4:25 long in 24 minutes; one with a 19 s score: 43 s); the small faults found are in BUGS.md (#195 to #199).
 - **Last published app:** 0.4.1.19055, signed on GitHub (prerelease `apk-19055`, 30 December), from commit `69df33c`, profile
   `public`, official key, with music. SHA-256 `08346ca7d45de09b8e523278babf72bd883e62d7965ffed938d47f8616fb0418`.
   On a phone: a 20 s song was made to its end and played, another was cancelled, and the chat model came back both times
@@ -31,12 +29,18 @@ changes it. Details belong in the document of the subsystem, faults in [BUGS.md]
   A test build without the key and with music passed on 30 December (`3db1ed6`, 27 minutes for the app), and the first signed app the same day (29 minutes).
 - **Off on purpose:** the Vulkan engine (variable `VULKAN_ENGINE`), GenieX and QNN (not in a public app).
 
-## What 0.4.1.19055 added to 0.4.1.18841
+## What 0.4.1.27332 added to 0.4.1.19055, the last published app
 
-- The music engine starts: R8 no longer removes a method it needs, and the public gate checks for it.
-- Settings, Models, History, Memories, Documents, the MCP server and other screens say when loading or saving failed.
-  Before, some showed an empty page or a setting that had not been saved.
-- Greyed-out Download buttons are readable, the Create tab fits the screen, and the parked live figures are visible.
+- **Songs:** automatic length, a queue, pause and continue after the app or engine ended, Fix and New ending that keep the file's format,
+  tags, scores written on the NPU, songs without lyrics. The chat comes back after a song.
+- **Pictures and modules:** modules are installed from a file or from the catalog (`lodlock/lodnarb-modules`), updated, put back to the version before and
+  removed. An image module makes pictures on the NPU. Songs and pictures take turns. A picture goes on when the app is swiped away.
+- **Chat:** copy, select text, copy code, a menu on a long press, icons under the answers that no longer overlap.
+- **Look:** theme files for the music and image pages.
+- **Memories** are only deleted by the user (BUGS #182). Stored data is unchanged: still version 26.
+
+The image module that was tried is not public: it has a file made with the Hexagon SDK. It never goes into this repository or into
+the catalog. The public example is the test module in the catalog.
 
 **Exists, but not in the app:**
 
@@ -49,11 +53,12 @@ changes it. Details belong in the document of the subsystem, faults in [BUGS.md]
 
 ## Next steps, in this order
 
-1. The next published app, with the memories that no longer vanish (BUGS #182). YuE2-Android's commit `d4ba331`, which it
-   needs, is on GitHub. Before that: the changed sampling value that cancels "Guided" (BUGS #180).
+1. The first app from GitHub with the module host. Its step "Add the module host" in `public-apk.yml` has not run there
+   yet. The music engine's pin is newer than the last run too: GitHub has to make exactly that file, or it stops before
+   it asks for the signature. The sources of both engines are on GitHub.
 2. Faults that the owner reports from the phone. They come before everything else.
 3. The phone checks below, by the owner. Write each result into BUGS.md or the subsystem's document.
-4. Then new work: `DEVELOPMENT_INDEX.md`, and the "Open" table in [LIMITS.md](LIMITS.md).
+4. Then new work: the plans in [plans/](plans/README.md), modules ([BUILD_A_MODULE.md](BUILD_A_MODULE.md)), `DEVELOPMENT_INDEX.md`, and the "Open" table in [LIMITS.md](LIMITS.md).
 
 Set aside, not started: the CPU and GPU part of the device test, expert models in "Test this model", estimated
 speeds, the suspended state (LOW-MEMORY.md, step 3), experts on the CPU with the rest on the NPU.
