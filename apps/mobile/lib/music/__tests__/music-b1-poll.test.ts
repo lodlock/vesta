@@ -2,6 +2,7 @@
 // AppState resume check, and transient state() failure tolerance.
 
 import { AppState } from "react-native";
+import { resetNpuGuardForTests } from "../../engine-modules/npu-guard";
 import { MusicController } from "../controller";
 import { FakeChatEngineSuspender } from "../chat-suspender";
 import type { MusicEngine, MusicEngineState } from "../engine";
@@ -137,7 +138,7 @@ describe("Brief 061 B1: waitForTerminalState reliability", () => {
     expect(suspender.events.some((e) => e.startsWith("restore:"))).toBe(true);
   }, 5000);
 
-  it("gives up and releases chat after consecutive state() failures", async () => {
+  it("holds chat and NPU when consecutive state() failures prevent confirming stop (brief 092)", async () => {
     const { engine, stateCalls } = makeSubscribingEngine(async () => {
       throw new Error("engine died");
     });
@@ -148,12 +149,16 @@ describe("Brief 061 B1: waitForTerminalState reliability", () => {
       songStore: new InMemoryMusicSongStore(),
       pollIntervalMs: 25,
       fallbackPollIntervalMs: 40,
+      stopConfirmTimeoutMs: 60,
     });
 
     const outcome = await ctrl.run(DEFAULT_MUSIC_SETTINGS, DRAFT);
     expect(outcome.kind).toBe("failed");
+    expect((outcome as { stopUnconfirmed?: boolean }).stopUnconfirmed).toBe(true);
     expect(stateCalls()).toBeGreaterThanOrEqual(5);
-    expect(suspender.events.some((e) => e.startsWith("restore:"))).toBe(true);
+    expect(suspender.events.some((e) => e.startsWith("restore:"))).toBe(false);
+    expect(ctrl.hasPendingStop).toBe(true);
+    resetNpuGuardForTests();
   }, 15000);
 
   it("re-checks engine.state() when AppState returns to active", async () => {

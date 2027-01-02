@@ -25,6 +25,22 @@ internal object MusicBridgeCore {
     fun isContextExceededError(message: String?): Boolean =
         !message.isNullOrBlank() && CONTEXT_EXCEEDED_RE.containsMatchIn(message)
 
+    /** True when a polled state matches the active queued job and reached a terminal state. */
+    fun isMissedQueueTerminalState(expectedJobId: String?, reportedJobId: String?, status: String?): Boolean {
+        if (expectedJobId.isNullOrBlank() || reportedJobId != expectedJobId) return false
+        return status == "completed" || status == "failed" || status == "cancelled" || status == "paused"
+    }
+
+    /**
+     * Picks the queued job id to admit. When an explicit `nowId` was requested, returns it only
+     * if it is still queued — never silently falls back to the first item in the queue.
+     */
+    fun selectQueueCandidate(nowId: String?, queuedIds: List<String>): String? {
+        val clean = nowId?.trim()?.takeIf { it.isNotEmpty() }
+        if (clean != null) return queuedIds.firstOrNull { it == clean }
+        return queuedIds.firstOrNull()
+    }
+
     /**
      * Uses the larger of `SongPreflight.lengthCapForScore(score)` and the finished song's real
      * length (capped at 600 s), never the high automatic limit it was started with. If the real

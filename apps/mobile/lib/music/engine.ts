@@ -434,6 +434,8 @@ export interface MusicEngine {
   start(request: MusicJobRequest): Promise<MusicStartResult>;
   state(jobId?: string): Promise<MusicEngineState>;
   cancel(jobId: string): Promise<void>;
+  /** Optional hook to terminate the music engine process when cancel does not confirm stop in time. */
+  stopEngineProcess?(): Promise<boolean>;
   result(jobId: string): Promise<MusicJobResult | null>;
   deleteSong?(libraryId: string): Promise<boolean>;
   scrubSongTexts?(libraryId: string): Promise<boolean>;
