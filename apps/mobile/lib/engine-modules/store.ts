@@ -10,6 +10,7 @@ import builtInCatalogJson from "../../assets/module-catalog.json";
 import { resolveHostDspInterfaceSha256, validateModuleManifest } from "./manifest";
 import {
   CATALOG_CACHE_CONFIG_KEY,
+  CATALOG_LAST_ANSWER_CONFIG_KEY,
   CATALOG_PREFS_CONFIG_KEY,
   CATALOG_SOURCES_CONFIG_KEY,
   OFFICIAL_SOURCE_ID,
@@ -17,6 +18,7 @@ import {
   createDefaultCatalogSources,
   fetchCatalogIndex,
   fetchExploreDetails,
+  isServerAnswerCatalogError,
   mapNativeCatalogError,
   normalizeCatalogUrl,
   parseCatalogIndex,
@@ -255,6 +257,7 @@ export interface ModuleHostStoreState {
   catalogSourcesReadFailed: boolean;
   catalogAllowPrerelease: boolean;
   catalogCache: Record<string, CachedCatalogRecord>;
+  catalogLastAnswerAt: Record<string, number>;
   catalogChecking: boolean;
   catalogErrors: Record<string, string>;
   exploreDetails: Record<string, ExploreDetails>;
@@ -363,6 +366,7 @@ export const useModuleHostStore = create<ModuleHostStoreState>((set, get) => ({
   catalogSourcesReadFailed: false,
   catalogAllowPrerelease: false,
   catalogCache: {},
+  catalogLastAnswerAt: {},
   catalogChecking: false,
   catalogErrors: {},
   exploreDetails: {},
@@ -444,6 +448,20 @@ export const useModuleHostStore = create<ModuleHostStoreState>((set, get) => ({
       }
     } catch {
       // Keep existing cache if bundled JSON fails to parse.
+    }
+    const rawLastAnswer = await readJsonConfig(CATALOG_LAST_ANSWER_CONFIG_KEY);
+    const catalogLastAnswerAt: Record<string, number> = {};
+    if (rawLastAnswer && typeof rawLastAnswer === "object" && !Array.isArray(rawLastAnswer)) {
+      for (const [k, v] of Object.entries(rawLastAnswer as Record<string, unknown>)) {
+        if (typeof v === "number" && Number.isFinite(v) && v > 0) {
+          catalogLastAnswerAt[k] = v;
+        }
+      }
+    }
+    for (const [k, rec] of Object.entries(catalogCache)) {
+      if (!catalogLastAnswerAt[k] && rec.fetchedAt > 0) {
+        catalogLastAnswerAt[k] = rec.fetchedAt;
+      }
     }
     const galleryRead = await readGalleryStrict();
     let gallery: ImageGalleryItem[] = galleryRead.ok ? galleryRead.items : get().gallery;
@@ -535,16 +553,23 @@ export const useModuleHostStore = create<ModuleHostStoreState>((set, get) => ({
               // Skip unreadable/invalid manifest on disk.
             }
           }
-          const verKeys = Object.keys(versions).sort();
-          if (verKeys.length > 0) {
-            const current = dm.current && versions[dm.current] ? dm.current : verKeys[verKeys.length - 1]!;
+          // Brief 103 #1: Only expose versions referenced by pointer.json. A version left in
+          // versions/ after a kill between promoteStaging and writePointer is never used or listed.
+          const current = dm.current && versions[dm.current] ? dm.current : null;
+          if (current) {
             const previous = dm.previous && dm.previous !== current && versions[dm.previous] ? dm.previous : null;
+            const pointedVersions: Record<string, InstalledVersionRecord> = {
+              [current]: versions[current]!,
+            };
+            if (previous) {
+              pointedVersions[previous] = versions[previous]!;
+            }
             rebuilt[dm.id] = {
               id: dm.id,
-              kind: versions[current]!.kind,
+              kind: pointedVersions[current]!.kind,
               currentVersion: current,
               previousVersion: previous,
-              versions,
+              versions: pointedVersions,
             };
           }
         }
@@ -678,6 +703,7 @@ export const useModuleHostStore = create<ModuleHostStoreState>((set, get) => ({
       catalogSourcesReadFailed,
       catalogAllowPrerelease,
       catalogCache,
+      catalogLastAnswerAt,
       imageSettings,
       gallery,
       galleryReadFailed,
@@ -994,6 +1020,7 @@ export const useModuleHostStore = create<ModuleHostStoreState>((set, get) => ({
     const native = lodnarbModuleHostNative();
     const sources = get().catalogSources.filter((s) => s.enabled);
     const nextCache: Record<string, CachedCatalogRecord> = { ...get().catalogCache };
+    const nextLastAnswerAt: Record<string, number> = { ...get().catalogLastAnswerAt };
     const nextErrors: Record<string, string> = {};
     for (const source of sources) {
       try {
@@ -1004,6 +1031,9 @@ export const useModuleHostStore = create<ModuleHostStoreState>((set, get) => ({
         });
         const existing = nextCache[source.id] ?? null;
         const checkedAt = Date.now();
+        // Brief 103 #4: Always record the time of the server's answer separately from the list,
+        // even when the list is empty or has a lower revision.
+        nextLastAnswerAt[source.id] = checkedAt;
         if (shouldReplaceCachedCatalog(existing, index)) {
           nextCache[source.id] = {
             sourceId: source.id,
@@ -1019,14 +1049,21 @@ export const useModuleHostStore = create<ModuleHostStoreState>((set, get) => ({
           };
         }
       } catch (err) {
-        // Brief 096 C8: Map native error codes to our own strings; never expose raw hostnames.
-        nextErrors[source.id] = mapNativeCatalogError(err).message;
+        // Brief 096 C8 / Brief 103 #4: Map native error codes to our own strings without leaking
+        // hostnames. Record last-answer time when the server answered (404, HTTP error, etc.).
+        const mapped = mapNativeCatalogError(err);
+        nextErrors[source.id] = mapped.message;
+        if (isServerAnswerCatalogError(mapped.code)) {
+          nextLastAnswerAt[source.id] = Date.now();
+        }
       }
     }
     await writeJsonConfig(CATALOG_CACHE_CONFIG_KEY, nextCache);
+    await writeJsonConfig(CATALOG_LAST_ANSWER_CONFIG_KEY, nextLastAnswerAt);
     set({
       catalogChecking: false,
       catalogCache: nextCache,
+      catalogLastAnswerAt: nextLastAnswerAt,
       catalogErrors: nextErrors,
     });
   },

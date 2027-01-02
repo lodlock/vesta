@@ -22,6 +22,7 @@ export const OFFICIAL_CATALOG_URL =
 
 export const CATALOG_SOURCES_CONFIG_KEY = "engine_module_catalog_sources";
 export const CATALOG_CACHE_CONFIG_KEY = "engine_module_catalog_cache";
+export const CATALOG_LAST_ANSWER_CONFIG_KEY = "engine_module_catalog_last_answer";
 export const CATALOG_PREFS_CONFIG_KEY = "engine_module_catalog_prefs";
 
 export const CATALOG_MAX_INDEX_BYTES = 2 * 1024 * 1024; // 2 MB
@@ -282,11 +283,30 @@ export function mapNativeCatalogError(err: unknown): CatalogError {
       return new CatalogError("too_large", t("modules.catalog.tooLarge"));
     case "MODULE_HASH_MISMATCH":
       return new CatalogError("hash_mismatch", t("modules.catalog.hashMismatch"));
+    case "MODULE_DOWNLOAD_FAILED":
+      return new CatalogError("http_error", t("modules.catalog.downloadFailed"));
     case "MODULE_NO_SPACE":
       return new CatalogError("http_error", t("modules.catalog.noSpace"));
     default:
       return new CatalogError("offline", t("modules.catalog.downloadFailed"));
   }
+}
+
+/**
+ * Brief 103 #4: True when the error means the remote server actually answered
+ * (e.g. 404, HTTP error, HTML page, invalid JSON, unsupported schema, too large, hash mismatch),
+ * as opposed to no answer (offline, timeout, or refused locally before connecting).
+ */
+export function isServerAnswerCatalogError(code: CatalogErrorCode): boolean {
+  return (
+    code === "not_found" ||
+    code === "http_error" ||
+    code === "html_response" ||
+    code === "invalid_json" ||
+    code === "unsupported_schema" ||
+    code === "too_large" ||
+    code === "hash_mismatch"
+  );
 }
 
 function asStringArray(raw: unknown): string[] {
