@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { View, Text, StyleSheet, TouchableOpacity } from "react-native";
+import { Alert, Modal, Pressable, ScrollView, StyleSheet, Text, TouchableOpacity, View } from "react-native";
 import type { Language, Message, ToolCallResult } from "../lib/orchestrator/types";
 import { Markdown } from "./Markdown";
 import { IconAction, PlayAnswerButton } from "./SpeechControls";
@@ -20,8 +20,10 @@ import {
   type ActionLifecycle,
   type StoredActionWording,
 } from "../lib/orchestrator/action-wording";
+import { markdownToPlainText } from "../lib/markdown/plain-text";
+import { copyTextToClipboard } from "../lib/ui/clipboard";
 import { t } from "../lib/strings";
-import { colors, radii, typography } from "../lib/theme";
+import { colors, radii, spacing, typography } from "../lib/theme";
 
 interface Props {
   message: Message;
@@ -110,6 +112,8 @@ export const ChatBubble = React.memo(function ChatBubble({
 }: Props) {
   const isUser = message.role === "user";
   const [thinkExpanded, setThinkExpanded] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [selectOpen, setSelectOpen] = useState(false);
   const [actionHint, setActionHint] = useState<string | null>(null);
   const hintTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -193,9 +197,30 @@ export const ChatBubble = React.memo(function ChatBubble({
     ...(cut?.actions.filter((a) => !aloud || a !== "continue") ?? []),
   ];
 
+  const copyableText = useMemo(() => {
+    if (actionText) return actionText;
+    if (!content) return "";
+    return isUser ? content : markdownToPlainText(content);
+  }, [actionText, content, isUser]);
+
+  const handleCopyText = (text: string) => {
+    const res = copyTextToClipboard(text);
+    if (!res.ok) {
+      Alert.alert(
+        t("chat.copyFailedTitle"),
+        t(res.reason === "too_large" ? "chat.copyTooLarge" : "chat.copyFailed"),
+      );
+      return;
+    }
+    showActionHint(t("chat.copied"));
+  };
+
   return (
     <View style={[styles.row, isUser ? styles.rowUser : styles.rowAssistant]}>
-      <View
+      <Pressable
+        onLongPress={copyableText ? () => setMenuOpen(true) : undefined}
+        accessible={false}
+        testID="message-bubble-pressable"
         style={[
           styles.bubble,
           isUser ? styles.bubbleUser : styles.bubbleAssistant,
@@ -351,9 +376,10 @@ export const ChatBubble = React.memo(function ChatBubble({
           </TouchableOpacity>
         )}
 
-        {/* Compact icon row at the bottom of the bubble (extensible for future actions like copy/menu). */}
+        {/* Compact icon row at the bottom of the bubble (extensible for future actions). */}
         {(() => {
           const showPlay = !isUser && !actionText && !awaitingConfirmation && Boolean(content) && canSpeak() && Boolean(playableText(content ?? ""));
+          const showCopy = !isUser && !awaitingConfirmation && Boolean(copyableText);
           const showReport = Boolean(
             onReport &&
             !isUser &&
@@ -361,6 +387,7 @@ export const ChatBubble = React.memo(function ChatBubble({
             !dispatching &&
             (message.failure || message.generation || (message.planFailure && message.planFailure.kind !== "stopped")),
           );
+          const showMore = !awaitingConfirmation && Boolean(copyableText);
           const iconItems: React.ReactNode[] = [];
           if (showPlay) {
             iconItems.push(
@@ -369,6 +396,19 @@ export const ChatBubble = React.memo(function ChatBubble({
                 content={content}
                 language={language}
                 onLongPressLabel={showActionHint}
+              />,
+            );
+          }
+          if (showCopy) {
+            const copyLabel = t("chat.copy");
+            iconItems.push(
+              <IconAction
+                key="copy"
+                glyph={"⧉\uFE0E"}
+                label={copyLabel}
+                onPress={() => handleCopyText(copyableText)}
+                onLongPress={() => showActionHint(copyLabel)}
+                testID="copy-answer"
               />,
             );
           }
@@ -385,6 +425,20 @@ export const ChatBubble = React.memo(function ChatBubble({
               />,
             );
           }
+          if (showMore) {
+            const moreLabel = t("chat.menu.more");
+            iconItems.push(
+              <IconAction
+                key="more"
+                glyph={"⋯\uFE0E"}
+                label={moreLabel}
+                color={isUser ? colors.userText : undefined}
+                onPress={() => setMenuOpen(true)}
+                onLongPress={() => showActionHint(moreLabel)}
+                testID="more-message-actions"
+              />,
+            );
+          }
           if (iconItems.length === 0) return null;
           return (
             <View style={styles.actionIconWrap}>
@@ -396,14 +450,123 @@ export const ChatBubble = React.memo(function ChatBubble({
                 {iconItems}
               </View>
               {actionHint ? (
-                <Text style={styles.actionHint} testID="bubble-action-hint">
+                <Text style={[styles.actionHint, isUser && styles.textUser]} testID="bubble-action-hint">
                   {actionHint}
                 </Text>
               ) : null}
             </View>
           );
         })()}
-      </View>
+      </Pressable>
+
+      <Modal
+        visible={menuOpen}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setMenuOpen(false)}
+      >
+        <Pressable
+          style={styles.modalBackdrop}
+          onPress={() => setMenuOpen(false)}
+          accessible={false}
+        >
+          <Pressable style={styles.modalCard} onPress={() => {}} testID="message-menu">
+            <Text style={styles.modalTitle}>{t("chat.menu.title")}</Text>
+            <TouchableOpacity
+              style={styles.menuItem}
+              accessibilityRole="button"
+              testID="message-menu-copy"
+              onPress={() => {
+                setMenuOpen(false);
+                handleCopyText(copyableText);
+              }}
+            >
+              <Text style={styles.menuItemText}>{t("chat.copy")}</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={styles.menuItem}
+              accessibilityRole="button"
+              testID="message-menu-select"
+              onPress={() => {
+                setMenuOpen(false);
+                setSelectOpen(true);
+              }}
+            >
+              <Text style={styles.menuItemText}>{t("chat.selectText")}</Text>
+            </TouchableOpacity>
+            {Boolean(
+              onReport &&
+              !isUser &&
+              !awaitingConfirmation &&
+              !dispatching &&
+              (message.failure || message.generation || (message.planFailure && message.planFailure.kind !== "stopped")),
+            ) ? (
+              <TouchableOpacity
+                style={styles.menuItem}
+                accessibilityRole="button"
+                testID="message-menu-report"
+                onPress={() => {
+                  setMenuOpen(false);
+                  onReport?.(message);
+                }}
+              >
+                <Text style={styles.menuItemText}>{t("chat.menu.report")}</Text>
+              </TouchableOpacity>
+            ) : null}
+            <TouchableOpacity
+              style={styles.menuItem}
+              accessibilityRole="button"
+              testID="message-menu-close"
+              onPress={() => setMenuOpen(false)}
+            >
+              <Text style={styles.menuCloseText}>{t("chat.menu.close")}</Text>
+            </TouchableOpacity>
+          </Pressable>
+        </Pressable>
+      </Modal>
+
+      <Modal
+        visible={selectOpen}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setSelectOpen(false)}
+      >
+        <View style={styles.modalBackdrop}>
+          <View style={styles.selectCard}>
+            <Text style={styles.modalTitle}>{t("chat.selectTextTitle")}</Text>
+            <ScrollView style={styles.selectScroll}>
+              {thinkExpanded && thinking ? (
+                <Text selectable style={styles.selectThinkingText} testID="message-select-thinking">
+                  {thinking}
+                </Text>
+              ) : null}
+              <Text selectable style={styles.selectBodyText} testID="message-select-text">
+                {copyableText}
+              </Text>
+            </ScrollView>
+            <View style={styles.selectActions}>
+              <TouchableOpacity
+                style={styles.menuItem}
+                accessibilityRole="button"
+                testID="message-select-copy"
+                onPress={() => {
+                  handleCopyText(copyableText);
+                }}
+              >
+                <Text style={styles.alwaysText}>{t("chat.copy")}</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={styles.menuItem}
+                accessibilityRole="button"
+                testID="message-select-close"
+                onPress={() => setSelectOpen(false)}
+              >
+                <Text style={styles.menuCloseText}>{t("chat.menu.close")}</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
     </View>
   );
 });
@@ -624,5 +787,65 @@ const styles = StyleSheet.create({
   actionHint: {
     ...typography.caption,
     color: colors.textSecondary,
+  },
+  modalBackdrop: {
+    flex: 1,
+    backgroundColor: colors.overlay,
+    justifyContent: "center",
+    padding: spacing.lg,
+  },
+  modalCard: {
+    backgroundColor: colors.surface,
+    borderRadius: radii.md,
+    borderWidth: 1,
+    borderColor: colors.border,
+    padding: spacing.md,
+    gap: spacing.xs,
+  },
+  selectCard: {
+    backgroundColor: colors.surface,
+    borderRadius: radii.md,
+    borderWidth: 1,
+    borderColor: colors.border,
+    padding: spacing.lg,
+    maxHeight: "80%",
+    gap: spacing.sm,
+  },
+  modalTitle: {
+    ...typography.body,
+    fontWeight: "600",
+    color: colors.textPrimary,
+    marginBottom: spacing.xs,
+  },
+  menuItem: {
+    minHeight: 44,
+    justifyContent: "center",
+    paddingHorizontal: spacing.sm,
+  },
+  menuItemText: {
+    ...typography.body,
+    color: colors.textPrimary,
+  },
+  menuCloseText: {
+    ...typography.body,
+    color: colors.textSecondary,
+  },
+  selectScroll: {
+    maxHeight: 360,
+  },
+  selectThinkingText: {
+    ...typography.bodySmall,
+    color: colors.textMuted,
+    fontStyle: "italic",
+    marginBottom: spacing.md,
+  },
+  selectBodyText: {
+    ...typography.body,
+    color: colors.textPrimary,
+  },
+  selectActions: {
+    flexDirection: "row",
+    justifyContent: "flex-end",
+    gap: spacing.md,
   },
 });

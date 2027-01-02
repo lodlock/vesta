@@ -214,11 +214,14 @@ describe("Brief 102 §2-3: compact icon action row at bottom of bubble", () => {
     expect(tree!.root.findAllByProps({ testID: "bubble-action-hint" })).toHaveLength(0);
   });
 
-  it("omits the icon row on user messages and keeps length/confirmation buttons as text buttons", () => {
+  it("shows only the More icon on user messages and keeps length/confirmation buttons as text buttons", () => {
     act(() => {
       tree = renderer.create(<ChatBubble message={nextMsg} onReport={jest.fn()} />);
     });
-    expect(tree!.root.findAllByProps({ testID: "bubble-action-row" })).toHaveLength(0);
+    expect(tree!.root.findAllByProps({ testID: "more-message-actions" }).length).toBeGreaterThan(0);
+    expect(tree!.root.findAllByProps({ testID: "play-answer" })).toHaveLength(0);
+    expect(tree!.root.findAllByProps({ testID: "report-answer" })).toHaveLength(0);
+    expect(tree!.root.findAllByProps({ testID: "copy-answer" })).toHaveLength(0);
 
     const cutMsg: Message = {
       id: "m4",

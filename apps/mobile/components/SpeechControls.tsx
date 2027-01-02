@@ -18,6 +18,7 @@ export function IconAction({
   onPress,
   onLongPress,
   active = false,
+  color,
   testID,
 }: {
   glyph: string;
@@ -25,6 +26,7 @@ export function IconAction({
   onPress: () => void;
   onLongPress?: () => void;
   active?: boolean;
+  color?: string;
   testID: string;
 }) {
   return (
@@ -39,7 +41,7 @@ export function IconAction({
       accessibilityState={{ selected: active }}
       testID={testID}
     >
-      <Text style={styles.iconGlyph} allowFontScaling={false}>
+      <Text style={[styles.iconGlyph, color ? { color } : null]} allowFontScaling={false}>
         {glyph}
       </Text>
     </TouchableOpacity>

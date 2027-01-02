@@ -1,11 +1,63 @@
-import React, { useMemo } from "react";
-import { View, Text, StyleSheet, Platform } from "react-native";
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import { Alert, Platform, StyleSheet, Text, TouchableOpacity, View } from "react-native";
 import { parseMarkdown, type Block, type Inline } from "../lib/markdown/parse";
+import { t } from "../lib/strings";
 import { colors, typography } from "../lib/theme";
+import { copyTextToClipboard } from "../lib/ui/clipboard";
 
 interface Props {
   content: string;
   color: string;
+}
+
+const CODE_HIT_SLOP = { top: 10, bottom: 10, left: 10, right: 10 } as const;
+
+function CodeBlock({ code, lang }: { code: string; lang?: string }) {
+  const [copied, setCopied] = useState(false);
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current !== null) clearTimeout(timerRef.current);
+    };
+  }, []);
+
+  const handleCopy = () => {
+    const res = copyTextToClipboard(code);
+    if (!res.ok) {
+      Alert.alert(
+        t("chat.copyFailedTitle"),
+        t(res.reason === "too_large" ? "chat.copyTooLarge" : "chat.copyFailed"),
+      );
+      return;
+    }
+    setCopied(true);
+    if (timerRef.current !== null) clearTimeout(timerRef.current);
+    const timer = setTimeout(() => {
+      timerRef.current = null;
+      setCopied(false);
+    }, 1800);
+    timer.unref?.();
+    timerRef.current = timer;
+  };
+
+  return (
+    <View style={styles.codeBlock}>
+      <View style={styles.codeHeader}>
+        <Text style={styles.codeLang}>{lang ?? ""}</Text>
+        <TouchableOpacity
+          onPress={handleCopy}
+          hitSlop={CODE_HIT_SLOP}
+          accessibilityRole="button"
+          accessibilityLabel={t("chat.copyCode")}
+          testID="copy-code-block"
+        >
+          <Text style={styles.codeCopyText}>{t(copied ? "chat.copied" : "chat.copy")}</Text>
+        </TouchableOpacity>
+      </View>
+      <Text style={styles.codeText}>{code}</Text>
+    </View>
+  );
 }
 
 function renderInline(nodes: Inline[], keyPrefix: string): React.ReactNode {
@@ -58,11 +110,7 @@ function renderBlock(block: Block, idx: number, color: string): React.ReactNode 
       );
     }
     case "code":
-      return (
-        <View key={key} style={styles.codeBlock}>
-          <Text style={styles.codeText}>{block.v}</Text>
-        </View>
-      );
+      return <CodeBlock key={key} code={block.v} lang={block.lang} />;
     case "ul":
       return (
         <View key={key} style={styles.list}>
@@ -121,6 +169,21 @@ const styles = StyleSheet.create({
     borderColor: colors.border,
     padding: 10,
     marginVertical: 6,
+  },
+  codeHeader: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+    marginBottom: 6,
+  },
+  codeLang: {
+    ...typography.caption,
+    color: colors.textMuted,
+  },
+  codeCopyText: {
+    ...typography.caption,
+    color: colors.accent,
+    fontWeight: "600",
   },
   codeText: {
     fontFamily: mono,
