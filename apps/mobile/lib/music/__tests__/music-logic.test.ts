@@ -73,7 +73,6 @@ describe("music settings and validation", () => {
     const missing = validateMusicInput(DEFAULT_MUSIC_SETTINGS, { style: "", lyrics: " ", abc: "" });
     expect(missing).toEqual([
       { field: "style", code: "required" },
-      { field: "lyrics", code: "required" },
     ]);
 
     const badRanges = validateMusicInput(

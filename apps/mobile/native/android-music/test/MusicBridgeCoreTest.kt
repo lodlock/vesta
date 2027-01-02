@@ -98,6 +98,10 @@ class MusicBridgeCoreTest {
         assertEquals("duration out of range", MusicBridgeCore.validateRequest(validReq().copy(lengthMode = "fixed", seconds = 601.0)))
         assertEquals("steps out of range", MusicBridgeCore.validateRequest(validReq().copy(steps = 0)))
         assertEquals("invalid device", MusicBridgeCore.validateRequest(validReq().copy(device = "gpu")))
+        assertNull(MusicBridgeCore.validateRequest(validReq().copy(lyrics = "", score = "off")))
+        assertNull(MusicBridgeCore.validateRequest(validReq().copy(lyrics = "   ", score = "melody")))
+        assertNull(MusicBridgeCore.validateRequest(validReq().copy(lyrics = "", score = "full")))
+        assertEquals("style is required", MusicBridgeCore.validateRequest(validReq().copy(style = "  ", lyrics = "")))
     }
 
     @Test fun `B7 wake lock acquires with timeout, handles on-off-on-twice, and releases on destroy`() {

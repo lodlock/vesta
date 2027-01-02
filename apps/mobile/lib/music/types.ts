@@ -372,9 +372,6 @@ export function validateMusicInput(
   if (!draft.style || draft.style.trim().length === 0) {
     errors.push({ field: "style", code: "required" });
   }
-  if (!draft.lyrics || draft.lyrics.trim().length === 0) {
-    errors.push({ field: "lyrics", code: "required" });
-  }
   if (!isOneOf(settings.score, MUSIC_SCORES)) {
     errors.push({ field: "score", code: "invalid_choice" });
   } else if (settings.score === "off" && draft.abc.trim().length > 0) {

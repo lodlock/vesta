@@ -325,7 +325,6 @@ internal object MusicBridgeCore {
 
     fun validateRequest(req: ValidatedRequest): String? {
         if (req.style.isBlank()) return "style is required"
-        if (req.lyrics.isBlank()) return "lyrics are required"
         if (req.score !in ALLOWED_SCORES) return "invalid score mode"
         if (req.score == "off" && !req.abc.isNullOrBlank()) return "ABC is not allowed when score is off"
         if (req.lengthMode !in ALLOWED_LENGTH_MODES) return "invalid length mode"
