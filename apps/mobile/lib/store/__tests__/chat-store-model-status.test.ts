@@ -179,4 +179,18 @@ describe("ensureModelLoaded", () => {
       if (taken.acquired) releaseEngine(taken.claim);
     }
   });
+
+  it("N1 (097): reports the stopUnconfirmed sentence when music stop cannot be confirmed", async () => {
+    const { useMusicAddonStore } = jest.requireActual("../../music/store") as typeof import("../../music/store");
+    const { t } = jest.requireActual("../../strings") as typeof import("../../strings");
+    mockActive.mockResolvedValue(activeModel);
+    useMusicAddonStore.setState({ stopUnconfirmed: true });
+    try {
+      await useChatStore.getState().ensureModelLoaded();
+      expect(mockLoad).not.toHaveBeenCalled();
+      expect(useChatStore.getState().modelLoadError).toBe(t("music.status.stopUnconfirmed"));
+    } finally {
+      useMusicAddonStore.setState({ stopUnconfirmed: false });
+    }
+  });
 });

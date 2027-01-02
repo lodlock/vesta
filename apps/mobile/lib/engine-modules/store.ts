@@ -694,10 +694,13 @@ export const useModuleHostStore = create<ModuleHostStoreState>((set, get) => ({
     const guard = canStartImage();
     if (!guard.allowed) {
       // S5: Explain why Create was refused instead of failing silently.
+      const musicWaitingStop = useMusicAddonStore.getState().stopUnconfirmed;
       set({
         imageStatusText:
           guard.reason === "music_running"
-            ? t("images.status.musicRunning")
+            ? musicWaitingStop
+              ? t("music.status.stopUnconfirmed")
+              : t("images.status.musicRunning")
             : t("images.status.alreadyRunning"),
       });
       return;
@@ -707,7 +710,11 @@ export const useModuleHostStore = create<ModuleHostStoreState>((set, get) => ({
       return isMusicStateBusy({ status: engineState?.status, queue });
     };
     if (musicBusy()) {
-      set({ imageStatusText: t("images.status.musicRunning") });
+      set({
+        imageStatusText: useMusicAddonStore.getState().stopUnconfirmed
+          ? t("music.status.stopUnconfirmed")
+          : t("images.status.musicRunning"),
+      });
       return;
     }
 

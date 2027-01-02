@@ -435,9 +435,25 @@ export const useChatStore = create<ChatState>((set, get) => {
     }
   };
 
+  const musicStopUnconfirmedMessage = (): string | null => {
+    try {
+      const musicStore = require("../music/store") as typeof import("../music/store");
+      return musicStore.useMusicAddonStore.getState().stopUnconfirmed
+        ? t("music.status.stopUnconfirmed")
+        : null;
+    } catch {
+      return null;
+    }
+  };
+
   /** The load behind `ensureModelLoaded`, which is its only caller. */
   const loadSelectedModel = async (): Promise<void> => {
     // Never load a chat model while a system owner (e.g. phone test or music generation) holds the engine.
+    const stopMsg = musicStopUnconfirmedMessage();
+    if (stopMsg) {
+      set({ modelLoadError: stopMsg });
+      return;
+    }
     if (currentEngineOwner()?.surface === "system") return;
     let active: InstalledModel | null = null;
     try {
@@ -541,6 +557,11 @@ export const useChatStore = create<ChatState>((set, get) => {
           : await FileSystem.getInfoAsync(active.filePath);
         if (fileInfo.exists) {
           // Re-check directly before the native load: a system owner (e.g. music) may have taken over during awaits.
+          const lateStopMsg = musicStopUnconfirmedMessage();
+          if (lateStopMsg) {
+            set({ modelLoadError: lateStopMsg });
+            return;
+          }
           if (currentEngineOwner()?.surface === "system") return;
           set({ modelLoading: true, modelLoadError: null });
           beginModelLoad();
@@ -735,6 +756,10 @@ export const useChatStore = create<ChatState>((set, get) => {
             if (modelLoad) {
               transitionEngineOwner(owner, "loading");
               await modelLoad.catch(() => {});
+            }
+            const turnStopMsg = musicStopUnconfirmedMessage();
+            if (turnStopMsg) {
+              return { ok: false, error: turnStopMsg };
             }
             // Check/run any pending music recovery BEFORE prepareConversationTurn so a message sent
             // after `no_room` restores with `--state-keep` under THIS turn's own claim.

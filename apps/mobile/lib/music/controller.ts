@@ -452,6 +452,11 @@ export class MusicController {
   private cancelRequested = false;
   private pauseRequested = false;
   private pendingStop: { jobId: string; token: ChatSuspendToken; draft?: MusicDraft } | null = null;
+  private retryingStop: Promise<{
+    stopped: boolean;
+    restoreError: string | null;
+    restoreErrorKind: ChatRestoreErrorKind | null;
+  }> | null = null;
   private seq = 1;
 
   constructor(deps: MusicControllerDeps) {
@@ -480,6 +485,10 @@ export class MusicController {
 
   get hasPendingStop(): boolean {
     return this.pendingStop !== null;
+  }
+
+  get pendingStopJobId(): string | null {
+    return this.pendingStop?.jobId ?? null;
   }
 
   /**
@@ -560,21 +569,57 @@ export class MusicController {
   }
 
   /** Retries confirming that a previously unconfirmed job stopped; releases chat & NPU once proven. */
-  async retryStopAndRelease(): Promise<{
+  async retryStopAndRelease(opts?: {
+    sendCancel?: boolean;
+    singleCheck?: boolean;
+  }): Promise<{
     stopped: boolean;
     restoreError: string | null;
     restoreErrorKind: ChatRestoreErrorKind | null;
   }> {
+    if (this.retryingStop) return this.retryingStop;
     const pending = this.pendingStop;
     if (!pending) return { stopped: true, restoreError: null, restoreErrorKind: null };
-    const status = await this.confirmEngineStopped(pending.jobId, { sendCancel: true });
-    if (status === "unconfirmed") {
-      return { stopped: false, restoreError: null, restoreErrorKind: null };
-    }
-    this.pendingStop = null;
-    const restored = await this.restoreChatAndSettle(pending.jobId, pending.token, pending.draft);
-    releaseNpuOwner("music", pending.jobId);
-    return { stopped: true, ...restored };
+
+    const run = async (): Promise<{
+      stopped: boolean;
+      restoreError: string | null;
+      restoreErrorKind: ChatRestoreErrorKind | null;
+    }> => {
+      let status: "stopped" | "completed" | "unconfirmed" = "unconfirmed";
+      if (opts?.singleCheck) {
+        if (opts.sendCancel) {
+          await this.engine.cancel(pending.jobId).catch(() => undefined);
+        }
+        try {
+          const st = await this.engine.state(pending.jobId);
+          if (st.jobId === pending.jobId && TERMINAL.has(st.status)) {
+            status = st.status === "completed" ? "completed" : "stopped";
+          } else if (st.status === "idle") {
+            status = "stopped";
+          }
+        } catch {
+          status = "unconfirmed";
+        }
+      } else {
+        status = await this.confirmEngineStopped(pending.jobId, {
+          sendCancel: opts?.sendCancel ?? false,
+        });
+      }
+      if (status === "unconfirmed") {
+        return { stopped: false, restoreError: null, restoreErrorKind: null };
+      }
+      this.pendingStop = null;
+      const restored = await this.restoreChatAndSettle(pending.jobId, pending.token, pending.draft);
+      releaseNpuOwner("music", pending.jobId);
+      return { stopped: true, ...restored };
+    };
+
+    const p = run().finally(() => {
+      if (this.retryingStop === p) this.retryingStop = null;
+    });
+    this.retryingStop = p;
+    return p;
   }
 
   async run(settings: MusicSettings, draft: MusicDraft): Promise<MusicRunOutcome> {

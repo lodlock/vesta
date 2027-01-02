@@ -137,6 +137,7 @@ export default function MusicScreen() {
   const abcInLyricsDetected = useMusicAddonStore((s) => s.abcInLyricsDetected);
   const hasPreviousAbc = useMusicAddonStore((s) => s.previousAbc !== null);
   const lastTranscribedScore = useMusicAddonStore((s) => s.lastTranscribedScore);
+  const stopUnconfirmed = useMusicAddonStore((s) => s.stopUnconfirmed);
   const modelsStatusText = useMusicAddonStore((s) => s.modelsStatusText);
   const songsStatusText = useMusicAddonStore((s) => s.songsStatusText);
   const unsavedSongs = useMusicAddonStore((s) => s.unsavedSongs);
@@ -872,6 +873,26 @@ export default function MusicScreen() {
           );
         })}
       </View>
+      {stopUnconfirmed ? (
+        <View
+          style={[styles.tabBar, { justifyContent: "space-between", alignItems: "center", gap: spacing.sm }]}
+          testID="music-stop-unconfirmed-banner"
+        >
+          <Text style={[styles.modalNoteText, { flex: 1, color: colors.textPrimary }]}>
+            {t("music.status.stopUnconfirmed")}
+          </Text>
+          <Pressable
+            style={styles.modalBtnSecondary}
+            accessibilityRole="button"
+            testID="music-retry-stop"
+            onPress={() => {
+              void useMusicAddonStore.getState().retryStopAndRelease({ sendCancel: false });
+            }}
+          >
+            <Text style={styles.modalBtnSecondaryText}>{t("music.action.retryStop")}</Text>
+          </Pressable>
+        </View>
+      ) : null}
       {lastTranscribedScore ? (
         <View style={[styles.tabBar, { justifyContent: "space-between", alignItems: "center" }]}>
           <Pressable

@@ -992,6 +992,45 @@ let lastQueueRefusalReason: string | null = null;
 let queueRefusalCount = 0;
 let queueNextRetryAt = 0;
 
+/** Automatic retry schedule while stop confirmation is pending (brief 097 N1). */
+const STOP_RETRY_DELAYS_MS = [2000, 4000, 8000, 16000, 30000];
+let stopRetryTimer: ReturnType<typeof setTimeout> | null = null;
+let stopRetryAttempt = 0;
+
+function clearStopRetryTimer(): void {
+  if (stopRetryTimer !== null) {
+    clearTimeout(stopRetryTimer);
+    stopRetryTimer = null;
+  }
+  stopRetryAttempt = 0;
+}
+
+function scheduleStopRetry(): void {
+  if (stopRetryTimer !== null) return;
+  if (!controller.hasPendingStop) return;
+  const delay = STOP_RETRY_DELAYS_MS[Math.min(stopRetryAttempt, STOP_RETRY_DELAYS_MS.length - 1)]!;
+  stopRetryAttempt += 1;
+  stopRetryTimer = setTimeout(() => {
+    stopRetryTimer = null;
+    if (!controller.hasPendingStop) return;
+    void useMusicAddonStore.getState().retryStopAndRelease({ singleCheck: true, sendCancel: false });
+  }, delay);
+  stopRetryTimer.unref?.();
+}
+
+function stopUnconfirmedPatch(): {
+  stopUnconfirmed: true;
+  statusTone: "warning";
+  statusText: string;
+} {
+  scheduleStopRetry();
+  return {
+    stopUnconfirmed: true,
+    statusTone: "warning",
+    statusText: t("music.status.stopUnconfirmed"),
+  };
+}
+
 function resetQueueRefusalBackoff(): void {
   lastQueueRefusalReason = null;
   queueRefusalCount = 0;
@@ -1629,7 +1668,7 @@ export interface MusicStoreState {
   deleteSong: (id: string) => Promise<void>;
   retryUnsavedSongs: () => Promise<void>;
   stopUnconfirmed: boolean;
-  retryStopAndRelease: () => Promise<boolean>;
+  retryStopAndRelease: (opts?: { sendCancel?: boolean; singleCheck?: boolean }) => Promise<boolean>;
   deleteAllSongTexts: () => Promise<number>;
 }
 
@@ -1689,6 +1728,9 @@ function attachSubscriptions(): void {
           statusTone: running ? "running" : prev.statusTone,
         }));
         void useMusicAddonStore.getState().updateRestingDim(running && Boolean(engineState.heat));
+        if (controller.hasPendingStop && engineState.jobId === controller.pendingStopJobId) {
+          void useMusicAddonStore.getState().retryStopAndRelease({ singleCheck: true, sendCancel: false });
+        }
         if (running && queueJobId !== null && engineState.jobId === queueJobId) {
           queueJobSawRunningId = queueJobId;
         }
@@ -1827,6 +1869,7 @@ export function resetMusicDependenciesForTests(): void {
   releaseQueueNpu();
   queueSuspending = false;
   queueRestoring = false;
+  clearStopRetryTimer();
   resetQueueRefusalBackoff();
   queueJobId = null;
   queueJobSawRunningId = null;
@@ -2039,11 +2082,7 @@ async function runTranscription(
         isPausable: false,
         progressText: "",
         ...(outcome.stopUnconfirmed
-          ? {
-              stopUnconfirmed: true,
-              statusTone: "warning" as const,
-              statusText: t("music.status.stopUnconfirmed"),
-            }
+          ? stopUnconfirmedPatch()
           : {
               statusTone: "danger" as const,
               statusText: formatRestoreStatus(base, outcome.restoreError, outcome.restoreErrorKind),
@@ -2770,11 +2809,7 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
         isPausable: false,
         progressText: "",
         ...(outcome.stopUnconfirmed
-          ? {
-              stopUnconfirmed: true,
-              statusTone: "warning" as const,
-              statusText: t("music.status.stopUnconfirmed"),
-            }
+          ? stopUnconfirmedPatch()
           : {
               statusTone: "danger" as const,
               statusText: formatRestoreStatus(formatEngineError(outcome.error), outcome.restoreError, outcome.restoreErrorKind),
@@ -2923,6 +2958,9 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
     appForeground = foreground;
     if (foreground) {
       lastScreenTouchAt = nowMs;
+      if (get().stopUnconfirmed || controller.hasPendingStop) {
+        void get().retryStopAndRelease({ singleCheck: true, sendCancel: false });
+      }
       await pollQueuedJobCompletion();
       return;
     }
@@ -3144,11 +3182,7 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
         isHashing: false,
         progressText: "",
         ...(outcome.stopUnconfirmed
-          ? {
-              stopUnconfirmed: true,
-              statusTone: "warning" as const,
-              statusText: t("music.status.stopUnconfirmed"),
-            }
+          ? stopUnconfirmedPatch()
           : {
               statusTone: "danger" as const,
               statusText: formatRestoreStatus(base, outcome.restoreError, outcome.restoreErrorKind),
@@ -3258,11 +3292,7 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
         unfinishedSongs,
         progressText: "",
         ...(outcome.stopUnconfirmed
-          ? {
-              stopUnconfirmed: true,
-              statusTone: "warning" as const,
-              statusText: t("music.status.stopUnconfirmed"),
-            }
+          ? stopUnconfirmedPatch()
           : {
               statusTone: outcome.error.code === "nothing_to_fix" ? ("success" as const) : ("danger" as const),
               statusText: formatRestore(formatEngineError(outcome.error), outcome.restoreError, outcome.restoreErrorKind),
@@ -3415,11 +3445,7 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
         isPausable: false,
         progressText: "",
         ...(outcome.stopUnconfirmed
-          ? {
-              stopUnconfirmed: true,
-              statusTone: "warning" as const,
-              statusText: t("music.status.stopUnconfirmed"),
-            }
+          ? stopUnconfirmedPatch()
           : {
               statusTone: "danger" as const,
               statusText: formatRestore(formatEngineError(outcome.error), outcome.restoreError, outcome.restoreErrorKind),
@@ -4032,16 +4058,13 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
     return queue;
   },
 
-  retryStopAndRelease: async () => {
-    const res = await controller.retryStopAndRelease();
+  retryStopAndRelease: async (opts) => {
+    const res = await controller.retryStopAndRelease(opts);
     if (!res.stopped) {
-      set({
-        stopUnconfirmed: true,
-        statusText: t("music.status.stopUnconfirmed"),
-        statusTone: "warning",
-      });
+      set(stopUnconfirmedPatch());
       return false;
     }
+    clearStopRetryTimer();
     set({
       stopUnconfirmed: false,
       isRunning: false,
@@ -4050,6 +4073,9 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
       statusTone: res.restoreError ? "warning" : "idle",
       statusText: formatRestoreStatus(t("music.status.idle"), res.restoreError, res.restoreErrorKind),
     });
+    if (get().queue.items.length > 0 && !get().queue.held) {
+      void get().admitQueueIfReady();
+    }
     return true;
   },
 
