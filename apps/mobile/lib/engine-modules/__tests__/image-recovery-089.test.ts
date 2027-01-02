@@ -123,6 +123,7 @@ import { FakeMusicEngine } from "../../music/fake-engine";
 import { InMemoryMusicSongStore } from "../../music/songs";
 import { InMemoryMusicSongTextStore } from "../../music/song-texts";
 import { MUSIC_MODELS } from "../../music/types";
+import { formatBytes } from "../../models/format";
 import { t } from "../../strings";
 import { IMAGES_GALLERY_CONFIG_KEY } from "../image-template";
 import { ImageJobController, type ImageJobPorts } from "../image-controller";
@@ -652,5 +653,60 @@ describe("Brief 089: shared active job marker & kill recovery", () => {
     } finally {
       engine.dispose();
     }
+  });
+});
+
+describe("BUGS #194: low memory is said in plain words, and only while the picture is made", () => {
+  const OK_JOB = { status: 0, durationUs: 1_000_000, peakRamBytes: 10, mimeType: "image/png", metaJson: "{}", outputPath: "x", error: "" };
+  // The phone reports the same figure for both.
+  const enoughMemory = { totalBytes: 16e9, availableBytes: 9e9, reclaimableBytes: 9e9 };
+  const lowMemory = { totalBytes: 16e9, availableBytes: 1_400_000_000, reclaimableBytes: 1_400_000_000 };
+  let during: string | null = null;
+
+  function runJobWith(result: () => unknown) {
+    mockNative.runJob.mockImplementation(async () => {
+      during = useModuleHostStore.getState().imageWarningText;
+      return result();
+    });
+  }
+
+  beforeEach(() => {
+    during = null;
+  });
+  afterEach(() => {
+    mockNative.getMemoryInfo.mockReset().mockResolvedValue({ totalBytes: 16e9, availableBytes: 9e9, reclaimableBytes: 0 });
+  });
+
+  it.each([
+    ["finished", () => OK_JOB],
+    ["cancelled", () => ({ ...OK_JOB, status: 6 })],
+    ["failed", () => ({ ...OK_JOB, status: 3, error: "no luck" })],
+  ])("shows the sentence during the picture and clears it once it is %s", async (_name, result) => {
+    mockNative.getMemoryInfo.mockResolvedValue(lowMemory);
+    runJobWith(result);
+    await useModuleHostStore.getState().createImage();
+    expect(during).toBe(t("images.status.lowMemoryWarn", { available: formatBytes(lowMemory.availableBytes) }));
+    expect(during).not.toMatch(/reclaimable|headroom|MemAvailable/);
+    expect(useModuleHostStore.getState().imageWarningText).toBeNull();
+  });
+
+  it("says nothing with enough memory, and never invents a number when the phone gives none", async () => {
+    mockNative.getMemoryInfo.mockResolvedValue(enoughMemory);
+    runJobWith(() => OK_JOB);
+    await useModuleHostStore.getState().createImage();
+    expect(during).toBeNull();
+
+    mockNative.getMemoryInfo.mockRejectedValue(new Error("unavailable"));
+    await useModuleHostStore.getState().createImage();
+    expect(mockNative.runJob).toHaveBeenCalledTimes(2);
+    expect(during).toBeNull();
+  });
+
+  it("still says afterwards that the chat found no room", async () => {
+    mockNative.getMemoryInfo.mockResolvedValue(lowMemory);
+    mockSuspenderState.failRestore = new ChatRestoreError("no_room", "No room for chat", true);
+    runJobWith(() => OK_JOB);
+    await useModuleHostStore.getState().createImage();
+    expect(useModuleHostStore.getState().imageWarningText).toBe(t("images.status.chatNoRoom"));
   });
 });

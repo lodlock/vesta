@@ -72,6 +72,8 @@ export interface ImageJobPorts {
   ): Promise<ImageWorkerRunResult>;
   stopWorker(): Promise<void>;
   isCancelRequested?(): boolean;
+  /** Called once, before the work starts, when the picture is allowed but something deserves a warning. */
+  onWarnings?(warnings: readonly AdmissionWarning[]): void;
   onChatSuspended?(req: ImageJobRequest, token: ChatSuspendToken): Promise<void>;
   onImageFinished?(req: ImageJobRequest, token: ChatSuspendToken, result: ImageWorkerRunResult): Promise<void>;
   onChatRestored?(
@@ -163,6 +165,7 @@ export class ImageJobController {
     }
 
     const warnings = admission.warnings;
+    if (warnings.length > 0) this.ports.onWarnings?.(warnings);
     let suspendToken: ChatSuspendToken | null = null;
     let workerStarted = false;
     let imageFinished = false;

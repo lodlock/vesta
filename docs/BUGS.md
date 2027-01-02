@@ -5262,11 +5262,14 @@ got the new notice. The banner for a chat with its own model was not looked at t
 - While its models load, the module reports the loaded parts as picture steps, so the progress looks finished at the start.
 
 ### 194. The Images page shows a memory warning in raw bytes, and keeps it
-**Status:** Open. Seen on a phone in 0.4.1.25698 (2027-01-02); the pictures were made all the same.
+**Status:** Memory warning fixed in code with tests, not seen on a phone. Seen in 0.4.1.25698 (2027-01-02); the pictures
+were made all the same.
 
 - With a chat model loaded, the page says "Projected reclaimable free 43823104 B below soft floor+headroom …". It should be
   one plain sentence. It also stays on the page after the picture, and under the next message.
-- Small, of the same kind: a source that answered with an empty catalog still says "Not checked yet (offline)".
+- Fix: the page says "Memory is low (… free)" while the picture is made, and clears it at the end. Without a figure from
+  the phone it says nothing.
+- Still open, of the same kind: a source that answered with an empty catalog still says "Not checked yet (offline)".
 
 ## Existing parked issues
 

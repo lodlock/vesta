@@ -58,6 +58,7 @@ import {
   type ImageGalleryItem,
   type ImageSettings,
 } from "./image-template";
+import { formatBytes } from "../models/format";
 import { t } from "../strings";
 import {
   installLodmodPackage,
@@ -1409,6 +1410,13 @@ export const useModuleHostStore = create<ModuleHostStoreState>((set, get) => ({
         probeHtpAvailable: async () => native.probeHtpAvailable(),
         isWorkerAlive: () => workerAlive,
         isCancelRequested: () => get().imageCancelRequested,
+        onWarnings: (warnings) => {
+          // Shown while the picture is made. The warning's own text has raw figures and stays out of the page.
+          const low = warnings.some((w) => w.code === "low_reclaimable_memory");
+          if (low && mem.availableBytes > 0) {
+            set({ imageWarningText: t("images.status.lowMemoryWarn", { available: formatBytes(mem.availableBytes) }) });
+          }
+        },
         runModuleJob: async (req, onProgress) => {
           workerAlive = true;
           try {
@@ -1501,9 +1509,7 @@ export const useModuleHostStore = create<ModuleHostStoreState>((set, get) => ({
           durationMs: outcome.durationMs,
         };
         const nextGallery = upsertGalleryItem(get().gallery, item);
-        const warnText = restoreErrKind === "no_room"
-          ? t("images.status.chatNoRoom")
-          : outcome.warnings[0]?.detail ?? null;
+        const warnText = restoreErrKind === "no_room" ? t("images.status.chatNoRoom") : null;
         if (get().galleryReadFailed) {
           // Brief 089 (4): Never overwrite an unreadable stored gallery list.
           set({
@@ -1550,14 +1556,12 @@ export const useModuleHostStore = create<ModuleHostStoreState>((set, get) => ({
       } else {
         set({
           imageStatusText: outcome.message,
-          imageWarningText: restoreErrKind === "no_room"
-            ? t("images.status.chatNoRoom")
-            : outcome.warnings[0]?.detail ?? null,
+          imageWarningText: restoreErrKind === "no_room" ? t("images.status.chatNoRoom") : null,
         });
       }
     } catch (err) {
       const msg = sanitizeImageMessage(err instanceof Error ? err.message : String(err));
-      set({ imageStatusText: msg });
+      set({ imageStatusText: msg, imageWarningText: null });
     } finally {
       set({ imageRunning: false, imageProgress: null });
       releaseNpuOwner("image", jobId);
