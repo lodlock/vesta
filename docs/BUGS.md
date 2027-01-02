@@ -5234,7 +5234,7 @@ got the new notice. The banner for a chat with its own model was not looked at t
   or address, a line and a column. Reports leave the phone only when the user shares them.
 
 ### 189. A repaired song was saved as MP3, and the song list named the wrong depth
-**Status:** Fixed in code, Kotlin tests; not seen on a phone. Seen on a phone in 0.4.1.24864 (2027-01-01).
+**Status:** Fixed; seen on a phone in 0.4.1.25698 (2027-01-02): a FLAC song got a FLAC ending, and the list says FLAC24. Seen on a phone in 0.4.1.24864 (2027-01-01).
 
 - "Fix" and "New ending" gave the engine no format, so a FLAC song got its new version as MP3. They now use the format that
   the song's file has. The original song was never changed.
@@ -5260,6 +5260,13 @@ got the new notice. The banner for a chat with its own model was not looked at t
 **Status:** Open; belongs to the image module, not the app. Seen on a phone in 0.4.1.25698 (2027-01-02).
 
 - While its models load, the module reports the loaded parts as picture steps, so the progress looks finished at the start.
+
+### 194. The Images page shows a memory warning in raw bytes, and keeps it
+**Status:** Open. Seen on a phone in 0.4.1.25698 (2027-01-02); the pictures were made all the same.
+
+- With a chat model loaded, the page says "Projected reclaimable free 43823104 B below soft floor+headroom …". It should be
+  one plain sentence. It also stays on the page after the picture, and under the next message.
+- Small, of the same kind: a source that answered with an empty catalog still says "Not checked yet (offline)".
 
 ## Existing parked issues
 
