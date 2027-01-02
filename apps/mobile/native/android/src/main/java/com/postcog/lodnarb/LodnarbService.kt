@@ -82,6 +82,9 @@ internal class ModuleForegroundState {
 
     fun shouldStayForeground(): Boolean = chatActive || musicActive || moduleActive
 
+    /** Brief 089 (5): Module-only foreground jobs must not trigger START_STICKY restart after kill. */
+    fun shouldRestartSticky(): Boolean = chatActive || musicActive
+
     fun displayStatus(chatStatus: String, musicStatus: String?): String = when {
         moduleActive && !moduleStatus.isNullOrBlank() -> moduleStatus!!
         musicActive && !musicStatus.isNullOrBlank() -> musicStatus
@@ -240,7 +243,11 @@ class LodnarbService : Service() {
             updateNotification(display)
         }
 
-        return START_STICKY
+        return if (action == ACTION_MODULE_KEEPALIVE && !fgState.shouldRestartSticky()) {
+            START_NOT_STICKY
+        } else {
+            START_STICKY
+        }
     }
 
     private fun startForegroundCompat(status: String) {
@@ -259,8 +266,29 @@ class LodnarbService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        // Brief 089 (5): Clear a module-only notification if the user swipes the app away.
+        if (fgState.moduleActive && !fgState.shouldRestartSticky()) {
+            fgState.setModule(false, null, -1, false)
+            setMusicWakeLockActive(false)
+            if (isForeground) stopForeground(STOP_FOREGROUND_REMOVE)
+            isForeground = false
+            stopSelf()
+        }
+        super.onTaskRemoved(rootIntent)
+    }
+
     override fun onDestroy() {
         setMusicWakeLockActive(false)
+        if (isForeground) {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            isForeground = false
+        }
+        if (!chatActive && !musicActive) {
+            try {
+                getSystemService(NotificationManager::class.java)?.cancel(NOTIFICATION_ID)
+            } catch (_: Throwable) {}
+        }
         super.onDestroy()
     }
 

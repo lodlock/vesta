@@ -206,6 +206,123 @@ internal object ModuleFileInstaller {
     }
 
     /**
+     * Brief 089 (2): Writes [bytes] to a temporary file in the same directory as [target],
+     * syncs it to disk (`fd.sync()`), and atomically moves it into place.
+     * Cleans up the temp file on failure without modifying any existing complete [target].
+     */
+    fun writeFileAtomic(target: File, bytes: ByteArray) {
+        val parent = target.parentFile
+        parent?.mkdirs()
+        val tmp = File(parent, ".${target.name}.tmp")
+        var createdTmp = false
+        try {
+            if (tmp.isDirectory) {
+                throw IOException("Temporary path is a directory: ${tmp.name}")
+            }
+            FileOutputStream(tmp).use { out ->
+                createdTmp = true
+                out.write(bytes)
+                out.flush()
+                out.fd.sync()
+            }
+            try {
+                Files.move(
+                    tmp.toPath(),
+                    target.toPath(),
+                    StandardCopyOption.REPLACE_EXISTING,
+                    StandardCopyOption.ATOMIC_MOVE,
+                )
+            } catch (_: AtomicMoveNotSupportedException) {
+                Files.move(tmp.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            }
+        } catch (e: Throwable) {
+            if (createdTmp) {
+                try { tmp.delete() } catch (_: Throwable) {}
+            }
+            throw e
+        }
+    }
+
+    private val PNG_SIGNATURE = byteArrayOf(
+        0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+    )
+
+    /**
+     * Brief 089 (3): Validates that [file] is a complete PNG (signature, valid IHDR,
+     * well-formed chunk framing ending with zero-length IEND at exact EOF).
+     * Returns `Pair(width, height)` when complete, or `null` otherwise.
+     */
+    fun inspectCompletePng(file: File): Pair<Int, Int>? {
+        if (!file.isFile) return null
+        val len = file.length()
+        if (len < 8L + 25L + 12L) return null
+        return try {
+            java.io.RandomAccessFile(file, "r").use { raf ->
+                val sig = ByteArray(8)
+                raf.readFully(sig)
+                if (!sig.contentEquals(PNG_SIGNATURE)) return null
+                var width = 0
+                var height = 0
+                var sawIhdr = false
+                var pos = 8L
+                while (pos + 12L <= len) {
+                    raf.seek(pos)
+                    val chunkLen = raf.readInt().toLong() and 0xFFFFFFFFL
+                    val typeBytes = ByteArray(4)
+                    raf.readFully(typeBytes)
+                    val type = String(typeBytes, Charsets.US_ASCII)
+                    val nextPos = pos + 12L + chunkLen
+                    if (nextPos > len) return null
+                    if (!sawIhdr) {
+                        if (type != "IHDR" || chunkLen != 13L) return null
+                        width = raf.readInt()
+                        height = raf.readInt()
+                        if (width <= 0 || height <= 0) return null
+                        sawIhdr = true
+                    } else if (type == "IEND") {
+                        return if (chunkLen == 0L && nextPos == len) width to height else null
+                    }
+                    pos = nextPos
+                }
+                null
+            }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    /**
+     * Brief 089 (3): Removes incomplete temp files (`*.tmp` / `*.part`) in [galleryDir]
+     * and returns metadata for every complete `.png` picture found.
+     * NEVER deletes any `.png` file (complete or otherwise).
+     */
+    fun reconcileGalleryDir(galleryDir: File): List<Map<String, Any>> {
+        val out = mutableListOf<Map<String, Any>>()
+        if (!galleryDir.isDirectory) return out
+        galleryDir.listFiles()?.forEach { f ->
+            if (!f.isFile) return@forEach
+            val name = f.name
+            if (name.endsWith(".tmp", ignoreCase = true) || name.endsWith(".part", ignoreCase = true)) {
+                try { f.delete() } catch (_: Throwable) {}
+                return@forEach
+            }
+            if (!name.endsWith(".png", ignoreCase = true) || name.startsWith(".")) return@forEach
+            val dims = inspectCompletePng(f) ?: return@forEach
+            out.add(
+                mapOf(
+                    "fileName" to name,
+                    "path" to f.absolutePath,
+                    "sizeBytes" to f.length(),
+                    "createdAt" to f.lastModified(),
+                    "width" to dims.first,
+                    "height" to dims.second,
+                ),
+            )
+        }
+        return out.sortedByDescending { (it["createdAt"] as? Long) ?: 0L }
+    }
+
+    /**
      * V6: Checks `.verified` mark; if the file exists with the right size but has NO mark,
      * re-hashes it instead of discarding it and writes the mark when valid.
      */

@@ -8,7 +8,14 @@ import { getConfig, setConfig } from "../storage/database";
 import musicEnginePins from "../../plugins/music-engine-hashes.json";
 import { resolveHostDspInterfaceSha256, validateModuleManifest } from "./manifest";
 import { emit as emitDiag } from "../diagnostics/event-log";
-import { RealChatEngineSuspender } from "../music/chat-suspender";
+import { RealChatEngineSuspender, type ChatSuspendToken } from "../music/chat-suspender";
+import {
+  allowMusicRecoveryRetry,
+  clearActiveSongMarker,
+  loadActiveSongMarker,
+  saveActiveJobMarker,
+  type ActiveImageMarkerMeta,
+} from "../music/recovery";
 import { useMusicAddonStore } from "../music/store";
 import {
   lodnarbModuleHostNative,
@@ -67,6 +74,42 @@ async function writeJsonConfig(key: string, value: unknown): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+type StrictGalleryRead =
+  | { ok: true; items: ImageGalleryItem[] }
+  | { ok: false; error: string };
+
+/** Brief 089 (4): Distinguishes an empty gallery from a read/parse error so stored data is never overwritten. */
+async function readGalleryStrict(): Promise<StrictGalleryRead> {
+  let raw: string | null;
+  try {
+    raw = await getConfig(IMAGES_GALLERY_CONFIG_KEY);
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+  if (!raw || !raw.trim()) return { ok: true, items: [] };
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return { ok: false, error: "Gallery list is not an array." };
+    return { ok: true, items: parsed as ImageGalleryItem[] };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+/** Brief 089 (3): Waits for gallery persistence and retries on failure. */
+async function writeGalleryWithRetry(items: ImageGalleryItem[], maxAttempts = 2): Promise<boolean> {
+  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+    const ok = await writeJsonConfig(IMAGES_GALLERY_CONFIG_KEY, items);
+    if (ok) return true;
+  }
+  return false;
+}
+
+function galleryFileNameFromUri(uri: string): string {
+  const idx = uri.lastIndexOf("/");
+  return idx >= 0 ? uri.slice(idx + 1) : uri;
 }
 
 function toFileUri(pathOrUri: string): string {
@@ -180,6 +223,8 @@ export interface ModuleHostStoreState {
 
   imageSettings: ImageSettings;
   gallery: ImageGalleryItem[];
+  galleryReadFailed: boolean;
+  gallerySavePending: boolean;
   lastImage: ImageGalleryItem | null;
   imageRunning: boolean;
   imageCancelRequested: boolean;
@@ -206,6 +251,7 @@ export interface ModuleHostStoreState {
   saveGalleryItem(item: ImageGalleryItem): Promise<boolean>;
   shareGalleryItem(item: ImageGalleryItem): Promise<void>;
   deleteGalleryItem(id: string): Promise<void>;
+  retrySaveGallery(): Promise<boolean>;
   clearFeedback(): void;
 }
 
@@ -244,6 +290,8 @@ export const useModuleHostStore = create<ModuleHostStoreState>((set, get) => ({
 
   imageSettings: { ...DEFAULT_IMAGE_SETTINGS },
   gallery: [],
+  galleryReadFailed: false,
+  gallerySavePending: false,
   lastImage: null,
   imageRunning: false,
   imageCancelRequested: false,
@@ -254,8 +302,11 @@ export const useModuleHostStore = create<ModuleHostStoreState>((set, get) => ({
   async load() {
     let registry = parseModuleRegistry(await readJsonConfig(MODULE_REGISTRY_CONFIG_KEY));
     const imageSettings = parseImageSettings(await readJsonConfig(IMAGES_SETTINGS_CONFIG_KEY));
-    const rawGallery = await readJsonConfig(IMAGES_GALLERY_CONFIG_KEY);
-    const gallery = Array.isArray(rawGallery) ? (rawGallery as ImageGalleryItem[]) : [];
+    const galleryRead = await readGalleryStrict();
+    let gallery: ImageGalleryItem[] = galleryRead.ok ? galleryRead.items : get().gallery;
+    const galleryReadFailed = !galleryRead.ok;
+    let gallerySavePending = false;
+    let loadError: string | null = galleryReadFailed ? t("images.gallery.readFailed") : null;
 
     const native = lodnarbModuleHostNative();
     let workerAvailable = false;
@@ -375,6 +426,51 @@ export const useModuleHostStore = create<ModuleHostStoreState>((set, get) => ({
       });
     }
 
+    const activeMarker = await loadActiveSongMarker().catch(() => null);
+    if (native?.listGalleryFiles && galleryRead.ok) {
+      // Brief 089 (3): Reconcile complete PNGs on disk without an entry (temp files already cleaned natively).
+      const onDisk = await native.listGalleryFiles().catch(() => null);
+      if (onDisk) {
+        const known = new Set(gallery.map((g) => galleryFileNameFromUri(g.uri)));
+        const recovered: ImageGalleryItem[] = [];
+        for (const f of onDisk) {
+          if (known.has(f.fileName)) continue;
+          const meta =
+            activeMarker?.kind === "image" && activeMarker.imageMeta?.fileName === f.fileName
+              ? activeMarker.imageMeta
+              : undefined;
+          recovered.push({
+            id: meta ? activeMarker!.jobId : f.fileName.replace(/\.png$/i, ""),
+            uri: toFileUri(f.path),
+            moduleId: meta?.moduleId ?? "unknown",
+            moduleVersion: meta?.moduleVersion ?? "",
+            width: meta?.width ?? f.width,
+            height: meta?.height ?? f.height,
+            steps: meta?.steps ?? 0,
+            seed: meta?.seed ?? 0,
+            prompt: meta?.prompt ?? "",
+            createdAt: f.createdAt,
+            durationMs: meta?.durationMs ?? 0,
+          });
+        }
+        if (recovered.length > 0) {
+          gallery = [...recovered, ...gallery];
+          const saved = await writeGalleryWithRetry(gallery);
+          if (saved) {
+            gallerySavePending = false;
+            if (activeMarker?.kind === "image" && activeMarker.stage === "finished" && !activeMarker.suspendToken) {
+              await clearActiveSongMarker().catch(() => undefined);
+            }
+          } else {
+            gallerySavePending = true;
+            loadError = t("images.gallery.persistFailed");
+          }
+        } else if (activeMarker?.kind === "image" && activeMarker.stage === "finished" && !activeMarker.suspendToken) {
+          await clearActiveSongMarker().catch(() => undefined);
+        }
+      }
+    }
+
     set({
       loaded: true,
       workerAvailable,
@@ -384,6 +480,9 @@ export const useModuleHostStore = create<ModuleHostStoreState>((set, get) => ({
       registry,
       imageSettings,
       gallery,
+      galleryReadFailed,
+      gallerySavePending,
+      lastError: loadError,
       lastImage: gallery[0] ?? null,
       modelStates,
       activeModuleLayoutJson,
@@ -739,12 +838,26 @@ export const useModuleHostStore = create<ModuleHostStoreState>((set, get) => ({
     await native.resetCancel().catch(() => undefined);
 
     let workerAlive = false;
+    let restoreErrKind: string | null = null;
+    let finishedToken: ChatSuspendToken | null = null;
     try {
       const settings = state.imageSettings;
       const seed = validated.seed;
       const modelsRoot = (state.modelsRoot ?? `${root.replace(/\/+$/, "")}/../module-models`).replace(/\/+$/, "");
       const galleryRoot = (state.galleryRoot ?? `${root.replace(/\/+$/, "")}/../module-gallery`).replace(/\/+$/, "");
-      const outputFile = `${galleryRoot}/${jobId}.png`;
+      const fileName = `${jobId}.png`;
+      const outputFile = `${galleryRoot}/${fileName}`;
+      const imageMeta: ActiveImageMarkerMeta = {
+        fileName,
+        moduleId: active.id,
+        moduleVersion: active.version,
+        prompt: validated.prompt,
+        width: validated.size,
+        height: validated.size,
+        steps: validated.steps,
+        seed,
+      };
+      const jobStartedAt = Date.now();
       const modelsMap: Record<string, string> = {};
       const missingModels: string[] = [];
       for (const m of active.modelsNeeded) {
@@ -767,6 +880,46 @@ export const useModuleHostStore = create<ModuleHostStoreState>((set, get) => ({
         suspendChat: (id) => {
           if (suspender.isBusy()) throw new Error(t("images.status.chatBusy"));
           return suspender.suspend({ jobId: id, device: active.usesHtp ? "npu" : "cpu" });
+        },
+        onChatSuspended: async (req, token) => {
+          await saveActiveJobMarker({
+            kind: "image",
+            jobId: req.jobId,
+            startedAt: jobStartedAt,
+            stage: "running",
+            suspendToken: token,
+            imageMeta,
+          }).catch(() => undefined);
+        },
+        onImageFinished: async (req, token, res) => {
+          finishedToken = token;
+          await saveActiveJobMarker({
+            kind: "image",
+            jobId: req.jobId,
+            startedAt: jobStartedAt,
+            stage: "finished",
+            suspendToken: token,
+            imageMeta: { ...imageMeta, durationMs: res.durationMs },
+          }).catch(() => undefined);
+        },
+        onChatRestored: async (req, info) => {
+          restoreErrKind = info.errorKind;
+          if (info.errorKind === "no_room") {
+            allowMusicRecoveryRetry();
+            return;
+          }
+          if (info.imageFinished) {
+            await saveActiveJobMarker({
+              kind: "image",
+              jobId: req.jobId,
+              startedAt: jobStartedAt,
+              stage: "finished",
+              suspendToken: null,
+              imageMeta,
+            }).catch(() => undefined);
+          } else {
+            await clearActiveSongMarker().catch(() => undefined);
+          }
         },
         restoreChat: (tok) => suspender.restore(tok),
         readMemory: () => ({
@@ -871,17 +1024,58 @@ export const useModuleHostStore = create<ModuleHostStoreState>((set, get) => ({
           durationMs: outcome.durationMs,
         };
         const nextGallery = [item, ...get().gallery];
-        writeJsonConfig(IMAGES_GALLERY_CONFIG_KEY, nextGallery);
-        set({
-          gallery: nextGallery,
-          lastImage: item,
-          imageStatusText: `${(outcome.durationMs / 1000).toFixed(1)} s`,
-          imageWarningText: outcome.warnings[0]?.detail ?? null,
-        });
+        const warnText = restoreErrKind === "no_room"
+          ? t("images.status.chatNoRoom")
+          : outcome.warnings[0]?.detail ?? null;
+        if (get().galleryReadFailed) {
+          // Brief 089 (4): Never overwrite an unreadable stored gallery list.
+          set({
+            gallery: nextGallery,
+            lastImage: item,
+            gallerySavePending: true,
+            lastError: t("images.gallery.readFailed"),
+            imageStatusText: t("images.gallery.readFailed"),
+            imageWarningText: warnText,
+          });
+        } else {
+          const saved = await writeGalleryWithRetry(nextGallery);
+          if (saved) {
+            if (restoreErrKind !== "no_room") {
+              await clearActiveSongMarker().catch(() => undefined);
+            }
+            set({
+              gallery: nextGallery,
+              lastImage: item,
+              gallerySavePending: false,
+              lastError: null,
+              imageStatusText: `${(outcome.durationMs / 1000).toFixed(1)} s`,
+              imageWarningText: warnText,
+            });
+          } else {
+            await saveActiveJobMarker({
+              kind: "image",
+              jobId,
+              startedAt: jobStartedAt,
+              stage: "finished",
+              suspendToken: restoreErrKind === "no_room" ? finishedToken : null,
+              imageMeta: { ...imageMeta, durationMs: outcome.durationMs },
+            }).catch(() => undefined);
+            set({
+              gallery: nextGallery,
+              lastImage: item,
+              gallerySavePending: true,
+              lastError: t("images.gallery.persistFailed"),
+              imageStatusText: t("images.gallery.persistFailed"),
+              imageWarningText: warnText,
+            });
+          }
+        }
       } else {
         set({
           imageStatusText: outcome.message,
-          imageWarningText: outcome.warnings[0]?.detail ?? null,
+          imageWarningText: restoreErrKind === "no_room"
+            ? t("images.status.chatNoRoom")
+            : outcome.warnings[0]?.detail ?? null,
         });
       }
     } catch (err) {
@@ -918,6 +1112,11 @@ export const useModuleHostStore = create<ModuleHostStoreState>((set, get) => ({
   },
 
   async deleteGalleryItem(id) {
+    if (get().galleryReadFailed) {
+      // Brief 089 (4): Never overwrite an unreadable stored gallery list.
+      set({ lastError: t("images.gallery.readFailed") });
+      return;
+    }
     const item = get().gallery.find((g) => g.id === id);
     if (item) {
       const native = lodnarbModuleHostNative();
@@ -929,12 +1128,31 @@ export const useModuleHostStore = create<ModuleHostStoreState>((set, get) => ({
       }
     }
     const next = get().gallery.filter((g) => g.id !== id);
-    const saved = await writeJsonConfig(IMAGES_GALLERY_CONFIG_KEY, next);
+    const saved = await writeGalleryWithRetry(next);
     set({
       gallery: next,
       lastImage: next[0] ?? null,
-      lastError: saved ? null : t("modules.persistFailed"),
+      gallerySavePending: !saved,
+      lastError: saved ? null : t("images.gallery.persistFailed"),
     });
+  },
+
+  async retrySaveGallery() {
+    if (get().galleryReadFailed) {
+      set({ lastError: t("images.gallery.readFailed") });
+      return false;
+    }
+    const saved = await writeGalleryWithRetry(get().gallery);
+    if (saved) {
+      const marker = await loadActiveSongMarker().catch(() => null);
+      if (marker?.kind === "image" && marker.stage === "finished" && !marker.suspendToken) {
+        await clearActiveSongMarker().catch(() => undefined);
+      }
+      set({ gallerySavePending: false, lastError: null });
+      return true;
+    }
+    set({ gallerySavePending: true, lastError: t("images.gallery.persistFailed") });
+    return false;
   },
 
   clearFeedback() {

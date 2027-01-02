@@ -65,6 +65,15 @@ export interface NativeDiskModuleEntry {
   }[];
 }
 
+export interface NativeGalleryFileEntry {
+  fileName: string;
+  path: string;
+  sizeBytes: number;
+  createdAt: number;
+  width: number;
+  height: number;
+}
+
 export interface NativeModuleHostBridge {
   isWorkerAvailable(): Promise<boolean>;
   isWorkerAlive(): Promise<boolean>;
@@ -94,6 +103,7 @@ export interface NativeModuleHostBridge {
   removeStaging(moduleId: string, version: string): Promise<void>;
   removeModel(modelKey: string): Promise<void>;
   removeGalleryImage(fileName: string): Promise<void>;
+  listGalleryFiles?(): Promise<NativeGalleryFileEntry[]>;
   cleanupStaleStaging(): Promise<void>;
   addListener?(eventName: string): void;
   removeListeners?(count: number): void;

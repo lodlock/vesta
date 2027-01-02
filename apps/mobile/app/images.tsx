@@ -51,6 +51,10 @@ export default function ImagesScreen() {
   const progress = useModuleHostStore((s) => s.imageProgress);
   const statusText = useModuleHostStore((s) => s.imageStatusText);
   const warningText = useModuleHostStore((s) => s.imageWarningText);
+  const lastError = useModuleHostStore((s) => s.lastError);
+  const galleryReadFailed = useModuleHostStore((s) => s.galleryReadFailed);
+  const gallerySavePending = useModuleHostStore((s) => s.gallerySavePending);
+  const retrySaveGallery = useModuleHostStore((s) => s.retrySaveGallery);
   const updateImageSettings = useModuleHostStore((s) => s.updateImageSettings);
   const resetImageSettings = useModuleHostStore((s) => s.resetImageSettings);
   const applySettingsFromGallery = useModuleHostStore((s) => s.applySettingsFromGallery);
@@ -197,6 +201,7 @@ export default function ImagesScreen() {
       t("images.status.ready", { id: activeModule.id, version: activeModule.version }),
       resolved.warning ? t("images.status.layoutFallback") : "",
       warningText ?? "",
+      lastError ?? "",
       statusText,
     ]
       .filter(Boolean)
@@ -243,6 +248,13 @@ export default function ImagesScreen() {
           confirm={confirmWithAlert}
           onProblem={() => undefined}
         />
+        {gallerySavePending && !galleryReadFailed ? (
+          <View style={styles.row}>
+            <TouchableOpacity style={styles.secondaryBtn} onPress={() => void retrySaveGallery()}>
+              <Text style={styles.secondaryBtnText}>{t("images.gallery.retrySave")}</Text>
+            </TouchableOpacity>
+          </View>
+        ) : null}
       </ScrollView>
 
       <Modal visible={selected !== null} transparent animationType="fade" onRequestClose={() => setSelected(null)}>

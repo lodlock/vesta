@@ -37,4 +37,21 @@ class ModuleServiceActionTest {
         state.setModule(active = true, status = "Starting", progress = -5, canCancel = true)
         assertEquals(-1, state.progressPercent)
     }
+
+    @Test
+    fun moduleOnlyForegroundDoesNotRequestStickyRestartAfterAppKill() {
+        val state = ModuleForegroundState()
+        state.setModule(active = true, status = "Generating 1/8", progress = 12, canCancel = true)
+        assertFalse("Module-only keep-alive must not sticky-restart after kill", state.shouldRestartSticky())
+
+        state.setChat(true)
+        assertTrue(state.shouldRestartSticky())
+
+        state.setChat(false)
+        state.setMusic(active = true, status = "Making music")
+        assertTrue(state.shouldRestartSticky())
+
+        state.setMusic(active = false, status = null)
+        assertFalse(state.shouldRestartSticky())
+    }
 }

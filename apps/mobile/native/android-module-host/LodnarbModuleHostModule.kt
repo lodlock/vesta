@@ -524,6 +524,31 @@ class LodnarbModuleHostModule(reactContext: ReactApplicationContext) : ReactCont
         }
     }
 
+    /** Brief 089 (3): Removes stale temp files and lists complete PNG files in the gallery folder. */
+    @ReactMethod
+    fun listGalleryFiles(promise: Promise) {
+        transferExecutor.execute {
+            try {
+                val files = ModuleFileInstaller.reconcileGalleryDir(galleryRootDir())
+                val arr = Arguments.createArray()
+                for (entry in files) {
+                    val map = Arguments.createMap().apply {
+                        putString("fileName", entry["fileName"] as String)
+                        putString("path", entry["path"] as String)
+                        putDouble("sizeBytes", ((entry["sizeBytes"] as? Long) ?: 0L).toDouble())
+                        putDouble("createdAt", ((entry["createdAt"] as? Long) ?: 0L).toDouble())
+                        putInt("width", (entry["width"] as? Int) ?: 0)
+                        putInt("height", (entry["height"] as? Int) ?: 0)
+                    }
+                    arr.pushMap(map)
+                }
+                promise.resolve(arr)
+            } catch (e: Throwable) {
+                promise.reject("GALLERY_LIST_FAILED", e.message, e)
+            }
+        }
+    }
+
     @ReactMethod
     fun cleanupStaleStaging(promise: Promise) {
         // X1: Run at most once per app start, never while an install is running.
@@ -629,12 +654,13 @@ class LodnarbModuleHostModule(reactContext: ReactApplicationContext) : ReactCont
                 if (res.status == 0 && res.blob.isNotEmpty()) {
                     val outFile = File(outputPath)
                     outFile.parentFile?.mkdirs()
-                    if (res.mimeType == "application/x-lodnarb-rgb8" && outputPath.endsWith(".png", ignoreCase = true)) {
-                        val pngBytes = RawImagePngEncoder.encodeLrgbToPng(res.blob)
-                        outFile.writeBytes(pngBytes)
+                    val outBytes = if (res.mimeType == "application/x-lodnarb-rgb8" && outputPath.endsWith(".png", ignoreCase = true)) {
+                        RawImagePngEncoder.encodeLrgbToPng(res.blob)
                     } else {
-                        outFile.writeBytes(res.blob)
+                        res.blob
                     }
+                    // Brief 089 (2): Write to a temp file in the same folder, sync, and rename into place.
+                    ModuleFileInstaller.writeFileAtomic(outFile, outBytes)
                 }
 
                 val out = Arguments.createMap().apply {
