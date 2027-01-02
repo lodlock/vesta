@@ -1,0 +1,167 @@
+{
+  "schemaVersion": "0.1.0-draft",
+  "moduleId": "com.postcog.module.audio-tools",
+  "version": "0.1.0",
+  "name": "Audio Tools & Stem Metadata",
+  "shortDescription": "Offline audio trimming, normalization, resampling, stem mixing, waveform analysis, and tag editing.",
+  "description": "Pure TypeScript CPU audio processing core for WAV PCM/float32 decode/encode, WAV LIST/INFO and FLAC VorbisComment tag editing, read-only MP3 ID3v2 inspection, loudness normalization, resampling, multi-stem mixing, and heuristic BPM/key analysis.",
+  "category": "Audio & Music",
+  "tags": [
+    "offline",
+    "audio",
+    "wav",
+    "flac",
+    "metadata",
+    "mixing",
+    "loudness",
+    "analysis"
+  ],
+  "publisher": {
+    "name": null,
+    "id": null,
+    "website": null,
+    "contactUrl": null
+  },
+  "releaseChannel": "experimental",
+  "releaseDate": null,
+  "releaseStatus": "unpublished",
+  "source": {
+    "repositoryUrl": null,
+    "releaseIndexUrl": null,
+    "releasePageUrl": null,
+    "sourceUrl": null,
+    "documentationUrl": null,
+    "issuesUrl": null
+  },
+  "media": {
+    "icon": null,
+    "screenshots": []
+  },
+  "developerNotes": "Host-tested only. Android/Hermes, SAF file I/O, and in-app execution are not verified. The optional `android-mediacodec` engine pack is specification-only (not built, installed, or device-validated). In-process CPU JavaScript is not an enforced sandbox. `audio.reset` is a UI-only host state action; `audio.inspect` (metadata) and `audio.analyze` (DSP/waveform) are separate callable tasks.",
+  "developerNotesUrl": null,
+  "releaseNotes": null,
+  "releaseNotesUrl": null,
+  "knownIssues": [
+    "No Android/Hermes or physical device validation performed yet.",
+    "Sandbox isolation (JavaScriptEngine/QuickJS) is not implemented in this repository.",
+    "MP3/AAC/M4A/Opus audio decoding/encoding and FLAC audio-frame decoding require the unbuilt optional `android-mediacodec` engine pack.",
+    "In-memory cpu-ts processing enforces per-file (128 MiB default) and aggregate multi-stem (256 MiB default) input byte limits, but streaming chunked I/O is not yet implemented.",
+    "approxLufs is an approximate BS.1770 K-weighted estimate; BPM and key estimators are heuristic and not benchmarked on real-world corpora.",
+    "English localization only (`locales/en.json`); Italian and other locales not yet added."
+  ],
+  "license": {
+    "codeLicense": "MIT",
+    "licenseUrl": null,
+    "noticeFile": "NOTICE",
+    "licenseFile": "LICENSE",
+    "modelLicenses": []
+  },
+  "compatibility": {
+    "hostApiRange": null,
+    "declaredHostMinVersion": "0.4.1",
+    "moduleContractVersion": "0.1.0",
+    "pteSchemaVersion": "1.1.0",
+    "minAndroidApi": null,
+    "maxAndroidApi": null,
+    "abis": [],
+    "requiredHardware": [],
+    "testedDevices": [],
+    "supportedDevices": []
+  },
+  "runtime": {
+    "currentType": "in-process-ts",
+    "plannedType": "sandboxed-js",
+    "entryPoint": "dist/index.js",
+    "backends": [
+      {
+        "id": "cpu-ts",
+        "status": "implemented",
+        "usesNpu": false,
+        "deviceValidated": false
+      },
+      {
+        "id": "android-mediacodec",
+        "status": "planned-spec-only",
+        "usesNpu": false,
+        "deviceValidated": false
+      }
+    ],
+    "requiresSeparateApk": false,
+    "isolationVerified": false
+  },
+  "capabilities": [
+    {
+      "id": "audio.inspect",
+      "name": "Inspect Audio Metadata"
+    },
+    {
+      "id": "audio.process",
+      "name": "Process Audio"
+    },
+    {
+      "id": "audio.mix",
+      "name": "Mix Stems"
+    },
+    {
+      "id": "audio.retag",
+      "name": "Update Audio Tags"
+    },
+    {
+      "id": "audio.analyze",
+      "name": "Analyze Audio"
+    }
+  ],
+  "permissions": {
+    "requested": [],
+    "networkClass": "none",
+    "storageAccess": "saf-uri-only",
+    "rationale": null
+  },
+  "dependencies": [],
+  "modelRequirements": [],
+  "resources": {
+    "downloadSizeBytes": null,
+    "installedSizeBytes": null,
+    "requiredFreeSpaceBytes": null,
+    "estimatedPeakRamBytes": null,
+    "cpuRequired": true,
+    "gpuRequired": false,
+    "npuRequired": false
+  },
+  "ui": {
+    "template": "postcog.ui.json",
+    "mode": "hosted",
+    "locales": [
+      "en"
+    ],
+    "inheritsHostTheme": true
+  },
+  "verification": {
+    "hostTests": {
+      "passed": 34,
+      "total": 34,
+      "suites": 11,
+      "runtime": "Node 22.16.0",
+      "scope": "host-only"
+    },
+    "manifestValidated": true,
+    "pteSchemaValidatedIndependently": false,
+    "androidValidated": false,
+    "testedDevices": [],
+    "evidenceNotes": "Post-correction host-only test run covering codecs, DSP, analysis, runner contracts, UI-to-task parameter mapping, masterGainDb, and multi-stem memory limits. Not independently re-validated on Node 24.24.0, Hermes, or Android."
+  },
+  "offline": {
+    "runtimeNetworkRequired": false,
+    "localInstallSupported": null,
+    "localUpdateSupported": null,
+    "exportSupported": null,
+    "remoteActivationRequired": null
+  },
+  "assets": [],
+  "signing": {
+    "algorithm": null,
+    "publisherKeyId": null,
+    "certificateFingerprint": null,
+    "signatureAsset": null
+  }
+}

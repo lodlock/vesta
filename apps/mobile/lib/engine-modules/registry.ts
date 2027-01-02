@@ -18,6 +18,10 @@ export interface InstalledVersionRecord {
   readonly usesHtp?: boolean;
   readonly minRamBytes?: number;
   readonly modelsNeeded: readonly ModuleModelSpec[];
+  /** Brief 095 §5 / Brief 096 C6: Catalog source that provided this version (null/absent = installed from a file). */
+  readonly sourceId?: string | null;
+  readonly sourceName?: string | null;
+  readonly sourceUrl?: string | null;
 }
 
 export interface ModuleEntryState {

@@ -128,6 +128,7 @@ class ModuleFileInstallerTest {
                 expectedSha256 = expectedSha,
                 target = target,
                 freeBytes = 100L * 1024 * 1024,
+                allowLoopbackHttpForTests = true,
             )
             assertTrue("Expected Range header for resume", sawRange)
             assertTrue(target.exists())

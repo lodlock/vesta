@@ -35,6 +35,7 @@ class ModuleS4S7V6V8Test {
                     expectedSha256 = "a".repeat(64),
                     target = target,
                     freeBytes = 10L * 1024 * 1024,
+                    allowLoopbackHttpForTests = true,
                 )
             } catch (_: ModuleFileException) {
                 threw = true

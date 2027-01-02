@@ -48,6 +48,17 @@ internal object ModuleFileInstaller {
     const val ERR_UNSAFE_PATH = "MODULE_UNSAFE_PATH"
     const val ERR_INVALID_PACKAGE = "MODULE_INVALID_PACKAGE"
     const val ERR_DOWNLOAD_FAILED = "MODULE_DOWNLOAD_FAILED"
+    const val ERR_INVALID_OUTPUT = "MODULE_INVALID_OUTPUT"
+    const val ERR_INSECURE_URL = "MODULE_INSECURE_URL"
+    const val ERR_NOT_FOUND = "MODULE_NOT_FOUND"
+    const val ERR_TOO_LARGE = "MODULE_TOO_LARGE"
+    const val ERR_OFFLINE = "MODULE_OFFLINE"
+    const val ERR_TIMEOUT = "MODULE_TIMEOUT"
+    // Brief 095 §8: Fixed User-Agent so phone model/build is never sent.
+    const val USER_AGENT = "LODNARB"
+    private const val MAX_REDIRECTS = 5
+    // M2: Bound manifest.json, layout, and license entries read into memory before user approval.
+    const val MAX_METADATA_BYTES = 1L * 1024L * 1024L
 
     private const val BLOCK_BYTES = 1 shl 20 // 1 MiB
     private const val MAX_SPARE_BYTES = 1_000_000_000L // 1 GB
@@ -206,6 +217,221 @@ internal object ModuleFileInstaller {
     }
 
     /**
+     * Brief 089 (2): Writes [bytes] to a temporary file in the same directory as [target],
+     * syncs it to disk (`fd.sync()`), and atomically moves it into place.
+     * Cleans up the temp file on failure without modifying any existing complete [target].
+     */
+    fun writeFileAtomic(target: File, bytes: ByteArray) {
+        val parent = target.parentFile
+        parent?.mkdirs()
+        val tmp = File(parent, ".${target.name}.tmp")
+        var createdTmp = false
+        try {
+            if (tmp.isDirectory) {
+                throw IOException("Temporary path is a directory: ${tmp.name}")
+            }
+            FileOutputStream(tmp).use { out ->
+                createdTmp = true
+                out.write(bytes)
+                out.flush()
+                out.fd.sync()
+            }
+            try {
+                Files.move(
+                    tmp.toPath(),
+                    target.toPath(),
+                    StandardCopyOption.REPLACE_EXISTING,
+                    StandardCopyOption.ATOMIC_MOVE,
+                )
+            } catch (_: AtomicMoveNotSupportedException) {
+                Files.move(tmp.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            }
+        } catch (e: Throwable) {
+            if (createdTmp) {
+                try { tmp.delete() } catch (_: Throwable) {}
+            }
+            throw e
+        }
+    }
+
+    private val PNG_SIGNATURE = byteArrayOf(
+        0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+    )
+
+    /**
+     * M4: Validates PNG bytes directly in memory before writing to disk.
+     * Checks PNG signature, IHDR dimensions, chunk bounds, and zero-length IEND at exact EOF.
+     */
+    fun inspectCompletePngBytes(bytes: ByteArray): Pair<Int, Int>? {
+        if (bytes.size < 8 + 25 + 12) return null
+        for (i in 0 until 8) {
+            if (bytes[i] != PNG_SIGNATURE[i]) return null
+        }
+        fun readU32Be(off: Int): Long =
+            ((bytes[off].toLong() and 0xFFL) shl 24) or
+                ((bytes[off + 1].toLong() and 0xFFL) shl 16) or
+                ((bytes[off + 2].toLong() and 0xFFL) shl 8) or
+                (bytes[off + 3].toLong() and 0xFFL)
+        var width = 0
+        var height = 0
+        var sawIhdr = false
+        var pos = 8L
+        val len = bytes.size.toLong()
+        while (pos + 12L <= len) {
+            val chunkLen = readU32Be(pos.toInt())
+            val typeOff = pos.toInt() + 4
+            val type = String(bytes, typeOff, 4, Charsets.US_ASCII)
+            val nextPos = pos + 12L + chunkLen
+            if (nextPos > len) return null
+            if (!sawIhdr) {
+                if (type != "IHDR" || chunkLen != 13L) return null
+                width = readU32Be(typeOff + 4).toInt()
+                height = readU32Be(typeOff + 8).toInt()
+                if (width <= 0 || height <= 0) return null
+                sawIhdr = true
+            } else if (type == "IEND") {
+                return if (chunkLen == 0L && nextPos == len) width to height else null
+            }
+            pos = nextPos
+        }
+        return null
+    }
+
+    /**
+     * M4: Ensures status == 0 carries real image data (refusing empty / FD-only / incomplete PNGs),
+     * converts `application/x-lodnarb-rgb8` to PNG, writes atomically, and confirms completeness.
+     */
+    fun writeValidatedImageOutput(
+        status: Int,
+        mimeType: String,
+        blob: ByteArray,
+        outFile: File,
+    ): Pair<Int, Int> {
+        if (status != 0) {
+            throw ModuleFileException(ERR_INVALID_OUTPUT, "Image job did not succeed (status=$status).")
+        }
+        if (blob.isEmpty()) {
+            throw ModuleFileException(ERR_INVALID_OUTPUT, "Module returned no image data.")
+        }
+        val outBytes = when {
+            mimeType == "application/x-lodnarb-rgb8" && outFile.name.endsWith(".png", ignoreCase = true) ->
+                RawImagePngEncoder.encodeLrgbToPng(blob)
+            mimeType == "image/png" || outFile.name.endsWith(".png", ignoreCase = true) ->
+                blob
+            else ->
+                throw ModuleFileException(ERR_INVALID_OUTPUT, "Unsupported image output type: $mimeType")
+        }
+        val dims = inspectCompletePngBytes(outBytes)
+            ?: throw ModuleFileException(ERR_INVALID_OUTPUT, "Module output is not a complete PNG image.")
+        writeFileAtomic(outFile, outBytes)
+        return inspectCompletePng(outFile) ?: dims
+    }
+
+    /**
+     * M2: Reads a text entry from [zip] enforcing [maxBytes] both against the central
+     * directory entry size and while streaming bytes (protects against spoofed sizes).
+     */
+    fun readZipEntryTextBounded(
+        zip: ZipFile,
+        entry: java.util.zip.ZipEntry,
+        maxBytes: Long = MAX_METADATA_BYTES,
+    ): String {
+        if (entry.size > maxBytes) {
+            throw ModuleFileException(ERR_INVALID_PACKAGE, "Archive entry exceeds size limit: ${entry.name}")
+        }
+        val out = java.io.ByteArrayOutputStream()
+        val buf = ByteArray(8192)
+        var total = 0L
+        zip.getInputStream(entry).use { input ->
+            while (true) {
+                val n = input.read(buf)
+                if (n <= 0) break
+                total += n.toLong()
+                if (total > maxBytes) {
+                    throw ModuleFileException(ERR_INVALID_PACKAGE, "Archive entry exceeds size limit: ${entry.name}")
+                }
+                out.write(buf, 0, n)
+            }
+        }
+        return String(out.toByteArray(), Charsets.UTF_8)
+    }
+
+    /**
+     * Brief 089 (3): Validates that [file] is a complete PNG (signature, valid IHDR,
+     * well-formed chunk framing ending with zero-length IEND at exact EOF).
+     * Returns `Pair(width, height)` when complete, or `null` otherwise.
+     */
+    fun inspectCompletePng(file: File): Pair<Int, Int>? {
+        if (!file.isFile) return null
+        val len = file.length()
+        if (len < 8L + 25L + 12L) return null
+        return try {
+            java.io.RandomAccessFile(file, "r").use { raf ->
+                val sig = ByteArray(8)
+                raf.readFully(sig)
+                if (!sig.contentEquals(PNG_SIGNATURE)) return null
+                var width = 0
+                var height = 0
+                var sawIhdr = false
+                var pos = 8L
+                while (pos + 12L <= len) {
+                    raf.seek(pos)
+                    val chunkLen = raf.readInt().toLong() and 0xFFFFFFFFL
+                    val typeBytes = ByteArray(4)
+                    raf.readFully(typeBytes)
+                    val type = String(typeBytes, Charsets.US_ASCII)
+                    val nextPos = pos + 12L + chunkLen
+                    if (nextPos > len) return null
+                    if (!sawIhdr) {
+                        if (type != "IHDR" || chunkLen != 13L) return null
+                        width = raf.readInt()
+                        height = raf.readInt()
+                        if (width <= 0 || height <= 0) return null
+                        sawIhdr = true
+                    } else if (type == "IEND") {
+                        return if (chunkLen == 0L && nextPos == len) width to height else null
+                    }
+                    pos = nextPos
+                }
+                null
+            }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    /**
+     * Brief 089 (3): Removes incomplete temp files (`*.tmp` / `*.part`) in [galleryDir]
+     * and returns metadata for every complete `.png` picture found.
+     * NEVER deletes any `.png` file (complete or otherwise).
+     */
+    fun reconcileGalleryDir(galleryDir: File): List<Map<String, Any>> {
+        val out = mutableListOf<Map<String, Any>>()
+        if (!galleryDir.isDirectory) return out
+        galleryDir.listFiles()?.forEach { f ->
+            if (!f.isFile) return@forEach
+            val name = f.name
+            if (name.endsWith(".tmp", ignoreCase = true) || name.endsWith(".part", ignoreCase = true)) {
+                try { f.delete() } catch (_: Throwable) {}
+                return@forEach
+            }
+            if (!name.endsWith(".png", ignoreCase = true) || name.startsWith(".")) return@forEach
+            val dims = inspectCompletePng(f) ?: return@forEach
+            out.add(
+                mapOf(
+                    "fileName" to name,
+                    "path" to f.absolutePath,
+                    "sizeBytes" to f.length(),
+                    "createdAt" to f.lastModified(),
+                    "width" to dims.first,
+                    "height" to dims.second,
+                ),
+            )
+        }
+        return out.sortedByDescending { (it["createdAt"] as? Long) ?: 0L }
+    }
+
+    /**
      * V6: Checks `.verified` mark; if the file exists with the right size but has NO mark,
      * re-hashes it instead of discarding it and writes the mark when valid.
      */
@@ -330,6 +556,162 @@ internal object ModuleFileInstaller {
      * Resumable HTTP download into `<target>.part`. Keeps `.part` on pause/cancel/error so
      * a later call (even after closing the page or restarting the app) resumes with `Range`.
      */
+    private fun isLoopbackHost(host: String): Boolean {
+        val h = host.lowercase()
+        return h == "127.0.0.1" || h == "localhost" || h == "::1" || h == "[::1]"
+    }
+
+    /**
+     * Brief 095 §8: Opens an HTTP(S) connection strictly enforcing HTTPS on the initial URL
+     * and on every redirect hop (up to [MAX_REDIRECTS]), setting fixed User-Agent "LODNARB",
+     * disabling caches/cookies, and enforcing connect/read timeouts.
+     */
+    private fun openValidatedConnection(
+        rawUrl: String,
+        allowLoopbackHttpForTests: Boolean = false,
+        extraHeaders: Map<String, String> = emptyMap(),
+    ): HttpURLConnection {
+        var current = URL(rawUrl.trim())
+        var initial = true
+        for (hop in 0..MAX_REDIRECTS) {
+            val proto = current.protocol.lowercase()
+            val allowedInitialLoopback =
+                initial && allowLoopbackHttpForTests && proto == "http" && isLoopbackHost(current.host)
+            if (proto != "https" && !allowedInitialLoopback) {
+                throw ModuleFileException(ERR_INSECURE_URL, "Only HTTPS addresses are allowed.")
+            }
+            if (!current.userInfo.isNullOrEmpty()) {
+                throw ModuleFileException(ERR_INSECURE_URL, "Credentials in URLs are not allowed.")
+            }
+            initial = false
+            val conn = (current.openConnection() as HttpURLConnection).apply {
+                connectTimeout = 20_000
+                readTimeout = 30_000
+                instanceFollowRedirects = false
+                useCaches = false
+                setRequestProperty("User-Agent", USER_AGENT)
+                for ((k, v) in extraHeaders) {
+                    setRequestProperty(k, v)
+                }
+            }
+            val code = try {
+                conn.responseCode
+            } catch (_: java.net.SocketTimeoutException) {
+                conn.disconnect()
+                throw ModuleFileException(ERR_TIMEOUT, "Timed out.")
+            } catch (_: java.net.UnknownHostException) {
+                conn.disconnect()
+                throw ModuleFileException(ERR_OFFLINE, "Offline.")
+            } catch (_: java.net.ConnectException) {
+                conn.disconnect()
+                throw ModuleFileException(ERR_OFFLINE, "Offline.")
+            } catch (_: java.net.NoRouteToHostException) {
+                conn.disconnect()
+                throw ModuleFileException(ERR_OFFLINE, "Offline.")
+            }
+            if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
+                val loc = conn.getHeaderField("Location")
+                conn.disconnect()
+                if (loc.isNullOrBlank()) {
+                    throw ModuleFileException(ERR_DOWNLOAD_FAILED, "Server sent an empty redirect.")
+                }
+                if (hop == MAX_REDIRECTS) {
+                    throw ModuleFileException(ERR_DOWNLOAD_FAILED, "Too many redirects.")
+                }
+                val next = URL(current, loc)
+                if (next.protocol.lowercase() != "https") {
+                    throw ModuleFileException(ERR_INSECURE_URL, "Redirect to non-HTTPS URL refused.")
+                }
+                current = next
+                continue
+            }
+            return conn
+        }
+        throw ModuleFileException(ERR_DOWNLOAD_FAILED, "Too many redirects.")
+    }
+
+    /**
+     * Brief 095 §8: Fetches bounded UTF-8 text (catalog index <= 2 MB, explore <= 1 MB)
+     * with HTTPS-only enforcement, fixed User-Agent "LODNARB", no cookies, HTML rejection,
+     * 404 distinction, and optional SHA-256 verification.
+     */
+    fun fetchTextBounded(
+        rawUrl: String,
+        maxBytes: Long,
+        expectedSha256: String? = null,
+        allowLoopbackHttpForTests: Boolean = false,
+    ): String {
+        val conn = openValidatedConnection(
+            rawUrl = rawUrl,
+            allowLoopbackHttpForTests = allowLoopbackHttpForTests,
+            extraHeaders = mapOf("Accept" to "application/json"),
+        )
+        try {
+            val code = try {
+                conn.responseCode
+            } catch (_: java.net.SocketTimeoutException) {
+                conn.disconnect()
+                throw ModuleFileException(ERR_TIMEOUT, "Timed out.")
+            } catch (_: java.net.UnknownHostException) {
+                conn.disconnect()
+                throw ModuleFileException(ERR_OFFLINE, "Offline.")
+            } catch (_: java.net.ConnectException) {
+                conn.disconnect()
+                throw ModuleFileException(ERR_OFFLINE, "Offline.")
+            } catch (_: java.net.NoRouteToHostException) {
+                conn.disconnect()
+                throw ModuleFileException(ERR_OFFLINE, "Offline.")
+            }
+            if (code == HttpURLConnection.HTTP_NOT_FOUND) {
+                throw ModuleFileException(ERR_NOT_FOUND, "No modules have been published there yet.")
+            }
+            if (code != HttpURLConnection.HTTP_OK) {
+                throw ModuleFileException(ERR_DOWNLOAD_FAILED, "Server returned HTTP $code.")
+            }
+            val contentType = (conn.contentType ?: "").lowercase()
+            if (contentType.contains("text/html") || contentType.contains("application/xhtml")) {
+                throw ModuleFileException(ERR_DOWNLOAD_FAILED, "Server returned an HTML page instead of JSON.")
+            }
+            val contentLength = conn.contentLengthLong
+            if (contentLength > maxBytes) {
+                throw ModuleFileException(ERR_TOO_LARGE, "Response exceeds size limit ($maxBytes bytes).")
+            }
+            val out = java.io.ByteArrayOutputStream()
+            val buf = ByteArray(8192)
+            var total = 0L
+            var checkedHead = false
+            conn.inputStream.use { input ->
+                while (true) {
+                    val n = input.read(buf)
+                    if (n <= 0) break
+                    total += n.toLong()
+                    if (total > maxBytes) {
+                        throw ModuleFileException(ERR_TOO_LARGE, "Response exceeds size limit ($maxBytes bytes).")
+                    }
+                    if (!checkedHead) {
+                        checkedHead = true
+                        val head = String(buf, 0, minOf(n, 64), Charsets.UTF_8).trimStart().lowercase()
+                        if (head.startsWith("<!doctype") || head.startsWith("<html")) {
+                            throw ModuleFileException(ERR_DOWNLOAD_FAILED, "Server returned an HTML page instead of JSON.")
+                        }
+                    }
+                    out.write(buf, 0, n)
+                }
+            }
+            val bytes = out.toByteArray()
+            if (!expectedSha256.isNullOrBlank()) {
+                val want = expectedSha256.lowercase()
+                val actual = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+                if (actual != want) {
+                    throw ModuleFileException(ERR_HASH_MISMATCH, "Downloaded catalog file hash mismatch.")
+                }
+            }
+            return String(bytes, Charsets.UTF_8)
+        } finally {
+            conn.disconnect()
+        }
+    }
+
     fun downloadModelResumable(
         url: String,
         expectedSize: Long,
@@ -338,6 +720,7 @@ internal object ModuleFileInstaller {
         freeBytes: Long,
         progress: (done: Long, total: Long) -> Unit = { _, _ -> },
         cancelled: () -> Boolean = { false },
+        allowLoopbackHttpForTests: Boolean = false,
     ): VerifiedFileResult {
         val wantSha = expectedSha256.lowercase()
         if (!SHA256_RE.matches(wantSha)) {
@@ -351,16 +734,32 @@ internal object ModuleFileInstaller {
             throw ModuleFileException(ERR_NO_SPACE, "Not enough free storage for download.")
         }
 
-        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
-            connectTimeout = 20_000
-            readTimeout = 30_000
-            instanceFollowRedirects = true
-            if (existing > 0L && existing < expectedSize) {
-                setRequestProperty("Range", "bytes=$existing-")
-            }
+        val extraHeaders = if (existing > 0L && existing < expectedSize) {
+            mapOf("Range" to "bytes=$existing-")
+        } else {
+            emptyMap()
         }
+        val conn = openValidatedConnection(
+            rawUrl = url,
+            allowLoopbackHttpForTests = allowLoopbackHttpForTests,
+            extraHeaders = extraHeaders,
+        )
         try {
-            val code = conn.responseCode
+            val code = try {
+                conn.responseCode
+            } catch (_: java.net.SocketTimeoutException) {
+                conn.disconnect()
+                throw ModuleFileException(ERR_TIMEOUT, "Timed out.")
+            } catch (_: java.net.UnknownHostException) {
+                conn.disconnect()
+                throw ModuleFileException(ERR_OFFLINE, "Offline.")
+            } catch (_: java.net.ConnectException) {
+                conn.disconnect()
+                throw ModuleFileException(ERR_OFFLINE, "Offline.")
+            } catch (_: java.net.NoRouteToHostException) {
+                conn.disconnect()
+                throw ModuleFileException(ERR_OFFLINE, "Offline.")
+            }
             val contentType = (conn.contentType ?: "").lowercase()
             // S4: Reject HTML error pages immediately and discard bad .part file.
             if (contentType.contains("text/html") || contentType.contains("application/xhtml")) {
@@ -402,6 +801,11 @@ internal object ModuleFileInstaller {
                         }
                         out.write(buf, 0, n)
                         done += n
+                        if (expectedSize > 0L && done > expectedSize) {
+                            out.close()
+                            part.delete()
+                            throw ModuleFileException(ERR_TOO_LARGE, "Downloaded data exceeds declared size ($expectedSize bytes).")
+                        }
                         progress(done, expectedSize)
                     }
                 }
@@ -465,7 +869,8 @@ internal object ModuleFileInstaller {
                 }
                 val manifestEntry = zip.getEntry("manifest.json")
                     ?: throw ModuleFileException(ERR_INVALID_PACKAGE, "Package missing manifest.json.")
-                val manifestJson = zip.getInputStream(manifestEntry).bufferedReader(Charsets.UTF_8).use { it.readText() }
+                // M2: Enforce bounded read on manifest.json before the user has agreed.
+                val manifestJson = readZipEntryTextBounded(zip, manifestEntry, MAX_METADATA_BYTES)
                 val id = WorkerJson.getString(manifestJson, "id")
                     ?: throw ModuleFileException(ERR_INVALID_PACKAGE, "Manifest missing id.")
                 val version = WorkerJson.getString(manifestJson, "version")
@@ -487,6 +892,14 @@ internal object ModuleFileInstaller {
                 }
                 // Parse declared files BEFORE writing anything to disk.
                 val declared = parseManifestFiles(manifestJson)
+                // M2: Enforce bounded reads on layout and license files read into memory.
+                val licenseFile = WorkerJson.getString(manifestJson, "licenseFile")
+                for (metaPath in listOfNotNull(layoutFile, licenseFile)) {
+                    val metaEntry = zip.getEntry(metaPath)
+                    if (metaEntry != null) {
+                        readZipEntryTextBounded(zip, metaEntry, MAX_METADATA_BYTES)
+                    }
+                }
                 stagingDir.mkdirs()
 
                 // Extract manifest.json read-only

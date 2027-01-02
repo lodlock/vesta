@@ -9,7 +9,7 @@
 //   5. In EVERY outcome (ok, cancel, error, worker crash): stop the worker, probe HTP
 //      if used, release the lease, stop keepAlive, and restore the chat model.
 
-import type { ChatSuspendToken } from "../music/chat-suspender";
+import { ChatRestoreError, type ChatSuspendToken } from "../music/chat-suspender";
 import {
   EngineResourceCoordinator,
   type AdmissionWarning,
@@ -72,6 +72,12 @@ export interface ImageJobPorts {
   ): Promise<ImageWorkerRunResult>;
   stopWorker(): Promise<void>;
   isCancelRequested?(): boolean;
+  onChatSuspended?(req: ImageJobRequest, token: ChatSuspendToken): Promise<void>;
+  onImageFinished?(req: ImageJobRequest, token: ChatSuspendToken, result: ImageWorkerRunResult): Promise<void>;
+  onChatRestored?(
+    req: ImageJobRequest,
+    info: { restored: boolean; errorKind: string | null; imageFinished: boolean },
+  ): Promise<void>;
 }
 
 export type ImageJobOutcome =
@@ -159,11 +165,14 @@ export class ImageJobController {
     const warnings = admission.warnings;
     let suspendToken: ChatSuspendToken | null = null;
     let workerStarted = false;
+    let imageFinished = false;
     let startedAt = Date.now();
     let leasePid = 0;
 
     try {
       suspendToken = await this.ports.suspendChat(req.jobId);
+      // Brief 089 (1): Persist the shared marker right after suspend (before any cancel check or job work).
+      await this.ports.onChatSuspended?.(req, suspendToken);
       // S3: If the user cancelled while the chat was being suspended, stop cleanly now.
       if (this.ports.isCancelRequested?.()) {
         return {
@@ -215,6 +224,10 @@ export class ImageJobController {
           peakRamBytes: result.peakRamBytes,
         };
       }
+      imageFinished = true;
+      if (suspendToken) {
+        await this.ports.onImageFinished?.(req, suspendToken, result);
+      }
       return {
         ok: true,
         warnings,
@@ -258,7 +271,15 @@ export class ImageJobController {
       }
       await this.ports.setKeepAlive(false, "", -1, false).catch(() => undefined);
       if (suspendToken) {
-        await this.ports.restoreChat(suspendToken).catch(() => undefined);
+        let restored = false;
+        let errorKind: string | null = null;
+        try {
+          await this.ports.restoreChat(suspendToken);
+          restored = true;
+        } catch (err) {
+          errorKind = err instanceof ChatRestoreError ? err.kind : "failed";
+        }
+        await this.ports.onChatRestored?.(req, { restored, errorKind, imageFinished });
       }
     }
   }

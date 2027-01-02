@@ -6,9 +6,39 @@ import * as FileSystem from "expo-file-system/legacy";
 import { create } from "zustand";
 import { getConfig, setConfig } from "../storage/database";
 import musicEnginePins from "../../plugins/music-engine-hashes.json";
+import builtInCatalogJson from "../../assets/module-catalog.json";
 import { resolveHostDspInterfaceSha256, validateModuleManifest } from "./manifest";
+import {
+  CATALOG_CACHE_CONFIG_KEY,
+  CATALOG_PREFS_CONFIG_KEY,
+  CATALOG_SOURCES_CONFIG_KEY,
+  OFFICIAL_SOURCE_ID,
+  OFFICIAL_SOURCE_NAME,
+  createDefaultCatalogSources,
+  fetchCatalogIndex,
+  fetchExploreDetails,
+  mapNativeCatalogError,
+  normalizeCatalogUrl,
+  parseCatalogIndex,
+  parseCatalogSources,
+  shouldReplaceCachedCatalog,
+  validateSourceUrl,
+  verifyDownloadedPackageMatchesEntry,
+  type CachedCatalogRecord,
+  type CatalogModuleEntry,
+  type CatalogRelease,
+  type CatalogSource,
+  type ExploreDetails,
+} from "./catalog";
 import { emit as emitDiag } from "../diagnostics/event-log";
-import { RealChatEngineSuspender } from "../music/chat-suspender";
+import { RealChatEngineSuspender, type ChatSuspendToken } from "../music/chat-suspender";
+import {
+  allowMusicRecoveryRetry,
+  clearActiveSongMarker,
+  loadActiveSongMarker,
+  saveActiveJobMarker,
+  type ActiveImageMarkerMeta,
+} from "../music/recovery";
 import { useMusicAddonStore } from "../music/store";
 import {
   lodnarbModuleHostNative,
@@ -67,6 +97,62 @@ async function writeJsonConfig(key: string, value: unknown): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+export const IMAGES_GALLERY_DAMAGED_BACKUP_KEY = "images_gallery_damaged_backup";
+
+type StrictGalleryRead =
+  | { ok: true; items: ImageGalleryItem[] }
+  | { ok: false; kind: "read_error"; error: string }
+  | { ok: false; kind: "corrupt"; raw: string; error: string };
+
+/**
+ * Brief 089 (4) / Brief 093 P3: Distinguishes an empty gallery, a read I/O error
+ * (which blocks writing), and damaged JSON (which is backed up and rebuilt from PNGs).
+ */
+async function readGalleryStrict(): Promise<StrictGalleryRead> {
+  let raw: string | null;
+  try {
+    raw = await getConfig(IMAGES_GALLERY_CONFIG_KEY);
+  } catch (err) {
+    return { ok: false, kind: "read_error", error: err instanceof Error ? err.message : String(err) };
+  }
+  if (!raw || !raw.trim()) return { ok: true, items: [] };
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) {
+      return { ok: false, kind: "corrupt", raw, error: "Gallery list is not an array." };
+    }
+    return { ok: true, items: parsed as ImageGalleryItem[] };
+  } catch (err) {
+    return { ok: false, kind: "corrupt", raw, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+/** Brief 093 P1: Always replaces any existing entry with the same id or file name. */
+export function upsertGalleryItem(
+  items: ImageGalleryItem[],
+  item: ImageGalleryItem,
+): ImageGalleryItem[] {
+  const fileName = galleryFileNameFromUri(item.uri);
+  const rest = items.filter(
+    (existing) => existing.id !== item.id && galleryFileNameFromUri(existing.uri) !== fileName,
+  );
+  return [item, ...rest];
+}
+
+/** Brief 089 (3): Waits for gallery persistence and retries on failure. */
+async function writeGalleryWithRetry(items: ImageGalleryItem[], maxAttempts = 2): Promise<boolean> {
+  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+    const ok = await writeJsonConfig(IMAGES_GALLERY_CONFIG_KEY, items);
+    if (ok) return true;
+  }
+  return false;
+}
+
+function galleryFileNameFromUri(uri: string): string {
+  const idx = uri.lastIndexOf("/");
+  return idx >= 0 ? uri.slice(idx + 1) : uri;
 }
 
 function toFileUri(pathOrUri: string): string {
@@ -178,8 +264,32 @@ export interface ModuleHostStoreState {
   modelStates: Record<string, ModelDownloadState>;
   activeModuleLayoutJson: string | null;
 
+  // Brief 095: Offline-first module catalog state (never fetched automatically).
+  catalogSources: CatalogSource[];
+  catalogSourcesReadFailed: boolean;
+  catalogAllowPrerelease: boolean;
+  catalogCache: Record<string, CachedCatalogRecord>;
+  catalogChecking: boolean;
+  catalogErrors: Record<string, string>;
+  exploreDetails: Record<string, ExploreDetails>;
+  exploreLoading: Record<string, boolean>;
+  exploreErrors: Record<string, string>;
+  packageDownloads: Record<string, ModelDownloadState>;
+  pendingCatalogInstall: {
+    sourceId: string;
+    sourceName: string;
+    sourceUrl: string;
+    expectedId: string;
+    expectedVersion: string;
+    expectedSha256: string;
+    expectedSize: number;
+    downloadedFileName: string;
+  } | null;
+
   imageSettings: ImageSettings;
   gallery: ImageGalleryItem[];
+  galleryReadFailed: boolean;
+  gallerySavePending: boolean;
   lastImage: ImageGalleryItem | null;
   imageRunning: boolean;
   imageCancelRequested: boolean;
@@ -198,6 +308,20 @@ export interface ModuleHostStoreState {
   startModelDownload(model: ModuleModelSpec): Promise<void>;
   cancelModelDownload(model: ModuleModelSpec): Promise<void>;
 
+  checkCatalog(): Promise<void>;
+  loadExploreDetails(sourceId: string, entry: CatalogModuleEntry): Promise<void>;
+  addCatalogSource(name: string, url: string): Promise<{ ok: boolean; error?: string }>;
+  toggleCatalogSource(sourceId: string, enabled: boolean): Promise<void>;
+  removeCatalogSource(sourceId: string): Promise<void>;
+  restoreDefaultCatalogSources(): Promise<void>;
+  setCatalogAllowPrerelease(allow: boolean): Promise<void>;
+  downloadCatalogPackage(
+    source: CatalogSource,
+    entry: CatalogModuleEntry,
+    release: CatalogRelease,
+  ): Promise<boolean>;
+  cancelCatalogPackageDownload(sha256: string): Promise<void>;
+
   updateImageSettings(patch: Partial<ImageSettings>): void;
   resetImageSettings(): void;
   applySettingsFromGallery(item: ImageGalleryItem): void;
@@ -206,6 +330,7 @@ export interface ModuleHostStoreState {
   saveGalleryItem(item: ImageGalleryItem): Promise<boolean>;
   shareGalleryItem(item: ImageGalleryItem): Promise<void>;
   deleteGalleryItem(id: string): Promise<void>;
+  retrySaveGallery(): Promise<boolean>;
   clearFeedback(): void;
 }
 
@@ -217,6 +342,12 @@ function readInstalledLayout(root: string | null, rec: InstalledVersionRecord | 
 
 let eventsSubscribed = false;
 let startupCleanupDone = false;
+let galleryRecoveryDone = false;
+
+export function resetImageRecoveryForTests(): void {
+  startupCleanupDone = false;
+  galleryRecoveryDone = false;
+}
 
 /** X1: Startup cleanup runs once per app start, never while an install runs or waits. */
 export function shouldRunStartupCleanup(state: {
@@ -242,8 +373,22 @@ export const useModuleHostStore = create<ModuleHostStoreState>((set, get) => ({
   modelStates: {},
   activeModuleLayoutJson: null,
 
+  catalogSources: createDefaultCatalogSources(),
+  catalogSourcesReadFailed: false,
+  catalogAllowPrerelease: false,
+  catalogCache: {},
+  catalogChecking: false,
+  catalogErrors: {},
+  exploreDetails: {},
+  exploreLoading: {},
+  exploreErrors: {},
+  packageDownloads: {},
+  pendingCatalogInstall: null,
+
   imageSettings: { ...DEFAULT_IMAGE_SETTINGS },
   gallery: [],
+  galleryReadFailed: false,
+  gallerySavePending: false,
   lastImage: null,
   imageRunning: false,
   imageCancelRequested: false,
@@ -254,8 +399,98 @@ export const useModuleHostStore = create<ModuleHostStoreState>((set, get) => ({
   async load() {
     let registry = parseModuleRegistry(await readJsonConfig(MODULE_REGISTRY_CONFIG_KEY));
     const imageSettings = parseImageSettings(await readJsonConfig(IMAGES_SETTINGS_CONFIG_KEY));
-    const rawGallery = await readJsonConfig(IMAGES_GALLERY_CONFIG_KEY);
-    const gallery = Array.isArray(rawGallery) ? (rawGallery as ImageGalleryItem[]) : [];
+    // Brief 095 / Brief 096 C9: Load sources strictly so a failed read never overwrites saved sources.
+    let catalogSources: CatalogSource[] = get().catalogSources;
+    let catalogSourcesReadFailed = false;
+    let sourcesReadError: string | null = null;
+    try {
+      const rawSourcesStr = await getConfig(CATALOG_SOURCES_CONFIG_KEY);
+      if (!rawSourcesStr || !rawSourcesStr.trim()) {
+        catalogSources = createDefaultCatalogSources();
+      } else {
+        const parsedSources = JSON.parse(rawSourcesStr) as unknown;
+        if (!Array.isArray(parsedSources)) {
+          throw new Error("Catalog sources is not an array.");
+        }
+        catalogSources = parseCatalogSources(parsedSources);
+      }
+    } catch {
+      catalogSourcesReadFailed = true;
+      sourcesReadError = t("modules.catalog.sourcesReadFailed");
+      if (catalogSources.length === 0) catalogSources = createDefaultCatalogSources();
+    }
+    const rawCatalogPrefs = await readJsonConfig(CATALOG_PREFS_CONFIG_KEY);
+    const catalogAllowPrerelease = Boolean(
+      rawCatalogPrefs &&
+      typeof rawCatalogPrefs === "object" &&
+      (rawCatalogPrefs as { allowPrerelease?: unknown }).allowPrerelease === true,
+    );
+    const rawCache = await readJsonConfig(CATALOG_CACHE_CONFIG_KEY);
+    const catalogCache: Record<string, CachedCatalogRecord> = {};
+    if (rawCache && typeof rawCache === "object" && !Array.isArray(rawCache)) {
+      for (const [k, v] of Object.entries(rawCache as Record<string, unknown>)) {
+        if (!v || typeof v !== "object" || Array.isArray(v)) continue;
+        const rec = v as Partial<CachedCatalogRecord>;
+        if (typeof rec.sourceId !== "string" || typeof rec.sourceUrl !== "string") continue;
+        try {
+          catalogCache[k] = {
+            sourceId: rec.sourceId,
+            sourceUrl: rec.sourceUrl,
+            fetchedAt: typeof rec.fetchedAt === "number" ? rec.fetchedAt : 0,
+            index: parseCatalogIndex(rec.index),
+          };
+        } catch {
+          // Ignore unreadable cached catalog entry.
+        }
+      }
+    }
+    // Brief 096 C4: Always compare built-in official catalog revision against cached revision.
+    try {
+      const bundled = parseCatalogIndex(builtInCatalogJson);
+      const existingOfficial = catalogCache[OFFICIAL_SOURCE_ID] ?? null;
+      if (shouldReplaceCachedCatalog(existingOfficial, bundled)) {
+        catalogCache[OFFICIAL_SOURCE_ID] = {
+          sourceId: OFFICIAL_SOURCE_ID,
+          sourceUrl: catalogSources.find((s) => s.id === OFFICIAL_SOURCE_ID)?.url ?? "",
+          fetchedAt: existingOfficial?.fetchedAt ?? 0,
+          index: bundled,
+        };
+      }
+    } catch {
+      // Keep existing cache if bundled JSON fails to parse.
+    }
+    const galleryRead = await readGalleryStrict();
+    let gallery: ImageGalleryItem[] = galleryRead.ok ? galleryRead.items : get().gallery;
+    let galleryReadFailed = false;
+    let gallerySavePending = get().gallerySavePending;
+    let loadError: string | null = null;
+    let rebuiltFromCorrupt = false;
+    if (!galleryRead.ok) {
+      if (galleryRead.kind === "corrupt") {
+        // Brief 093 P3: Keep a backup copy of the damaged text, tell the user once,
+        // and rebuild the gallery list from complete PNG files instead of blocking forever.
+        let backedUp = false;
+        try {
+          await setConfig(IMAGES_GALLERY_DAMAGED_BACKUP_KEY, galleryRead.raw);
+          backedUp = true;
+        } catch {
+          backedUp = false;
+        }
+        if (backedUp) {
+          gallery = [];
+          galleryReadFailed = false;
+          gallerySavePending = false;
+          rebuiltFromCorrupt = true;
+          loadError = t("images.gallery.damagedRecovered");
+        } else {
+          galleryReadFailed = true;
+          loadError = t("images.gallery.readFailed");
+        }
+      } else {
+        galleryReadFailed = true;
+        loadError = t("images.gallery.readFailed");
+      }
+    }
 
     const native = lodnarbModuleHostNative();
     let workerAvailable = false;
@@ -306,6 +541,9 @@ export const useModuleHostStore = create<ModuleHostStoreState>((set, get) => ({
                 usesHtp: mf.backends.includes("bestagon_htp") || mf.requiresExclusiveHtp,
                 minRamBytes: mf.minRamBytes,
                 modelsNeeded: [...(mf.modelsNeeded ?? [])],
+                ...(prevRec?.sourceId !== undefined ? { sourceId: prevRec.sourceId } : {}),
+                ...(prevRec?.sourceName !== undefined ? { sourceName: prevRec.sourceName } : {}),
+                ...(prevRec?.sourceUrl !== undefined ? { sourceUrl: prevRec.sourceUrl } : {}),
               };
             } catch {
               // Skip unreadable/invalid manifest on disk.
@@ -358,21 +596,89 @@ export const useModuleHostStore = create<ModuleHostStoreState>((set, get) => ({
         });
       });
       subscribeModelTransferProgress((ev) => {
-        set((s) => ({
-          modelStates: {
-            ...s.modelStates,
-            [ev.modelId]: {
-              ...(s.modelStates[ev.modelId] ?? { status: "downloading", bytesWritten: 0, totalBytes: ev.totalBytes }),
-              status: "downloading",
-              bytesWritten: ev.bytesWritten,
-              totalBytes: ev.totalBytes > 0 ? ev.totalBytes : s.modelStates[ev.modelId]?.totalBytes ?? 0,
+        set((s) => {
+          if (s.packageDownloads[ev.modelId]) {
+            return {
+              packageDownloads: {
+                ...s.packageDownloads,
+                [ev.modelId]: {
+                  ...s.packageDownloads[ev.modelId]!,
+                  status: "downloading",
+                  bytesWritten: ev.bytesWritten,
+                  totalBytes: ev.totalBytes > 0 ? ev.totalBytes : s.packageDownloads[ev.modelId]!.totalBytes,
+                },
+              },
+            };
+          }
+          return {
+            modelStates: {
+              ...s.modelStates,
+              [ev.modelId]: {
+                ...(s.modelStates[ev.modelId] ?? { status: "downloading", bytesWritten: 0, totalBytes: ev.totalBytes }),
+                status: "downloading",
+                bytesWritten: ev.bytesWritten,
+                totalBytes: ev.totalBytes > 0 ? ev.totalBytes : s.modelStates[ev.modelId]?.totalBytes ?? 0,
+              },
             },
-          },
-        }));
+          };
+        });
       });
       subscribeModuleCancelAction(() => {
         void get().cancelImage();
       });
+    }
+
+    const activeMarker = await loadActiveSongMarker().catch(() => null);
+    const shouldRecoverGallery =
+      !galleryReadFailed &&
+      !get().imageRunning &&
+      (!galleryRecoveryDone || rebuiltFromCorrupt);
+    if (shouldRecoverGallery) {
+      let recoveredAny = false;
+      if (native?.listGalleryFiles) {
+        // Brief 089 (3) / Brief 093 P1: Clean up temp files & reconcile complete PNGs ONCE per start
+        // (and after corrupt JSON backup), never while a picture is running.
+        galleryRecoveryDone = true;
+        const onDisk = await native.listGalleryFiles().catch(() => null);
+        if (onDisk) {
+          const known = new Set(gallery.map((g) => galleryFileNameFromUri(g.uri)));
+          for (const f of onDisk) {
+            if (known.has(f.fileName)) continue;
+            const meta =
+              activeMarker?.kind === "image" && activeMarker.imageMeta?.fileName === f.fileName
+                ? activeMarker.imageMeta
+                : undefined;
+            gallery = upsertGalleryItem(gallery, {
+              id: meta ? activeMarker!.jobId : f.fileName.replace(/\.png$/i, ""),
+              uri: toFileUri(f.path),
+              moduleId: meta?.moduleId ?? "unknown",
+              moduleVersion: meta?.moduleVersion ?? "",
+              width: meta?.width ?? f.width,
+              height: meta?.height ?? f.height,
+              steps: meta?.steps ?? 0,
+              seed: meta?.seed ?? 0,
+              prompt: meta?.prompt ?? "",
+              createdAt: f.createdAt,
+              durationMs: meta?.durationMs ?? 0,
+            });
+            recoveredAny = true;
+          }
+        }
+      }
+      if (recoveredAny || rebuiltFromCorrupt) {
+        const saved = await writeGalleryWithRetry(gallery);
+        if (saved) {
+          gallerySavePending = false;
+          if (activeMarker?.kind === "image" && activeMarker.stage === "finished" && !activeMarker.suspendToken) {
+            await clearActiveSongMarker().catch(() => undefined);
+          }
+        } else {
+          gallerySavePending = true;
+          loadError = t("images.gallery.persistFailed");
+        }
+      } else if (activeMarker?.kind === "image" && activeMarker.stage === "finished" && !activeMarker.suspendToken) {
+        await clearActiveSongMarker().catch(() => undefined);
+      }
     }
 
     set({
@@ -382,8 +688,16 @@ export const useModuleHostStore = create<ModuleHostStoreState>((set, get) => ({
       modelsRoot,
       galleryRoot,
       registry,
+      catalogSources,
+      catalogSourcesReadFailed,
+      catalogAllowPrerelease,
+      catalogCache,
       imageSettings,
       gallery,
+      galleryReadFailed,
+      gallerySavePending,
+      // Brief 093 P1: Do not overwrite an existing lastError with null when load() has nothing new to say.
+      lastError: loadError !== null ? loadError : sourcesReadError !== null ? sourcesReadError : get().lastError,
       lastImage: gallery[0] ?? null,
       modelStates,
       activeModuleLayoutJson,
@@ -437,11 +751,16 @@ export const useModuleHostStore = create<ModuleHostStoreState>((set, get) => ({
 
   clearPendingInspection() {
     const pending = get().pendingInspection;
-    set({ pendingInspection: null });
-    if (pending) {
-      const native = lodnarbModuleHostNative();
-      if (native) {
+    const pendingCat = get().pendingCatalogInstall;
+    set({ pendingInspection: null, pendingCatalogInstall: null });
+    const native = lodnarbModuleHostNative();
+    if (native) {
+      if (pending) {
         void native.removeStaging(pending.manifest.id, pending.manifest.version).catch(() => undefined);
+      }
+      // Brief 096 C7: Delete downloaded package archive when user cancels/refuses install.
+      if (pendingCat?.downloadedFileName) {
+        void native.removeDownloadedPackage?.(pendingCat.downloadedFileName)?.catch(() => undefined);
       }
     }
   },
@@ -464,7 +783,11 @@ export const useModuleHostStore = create<ModuleHostStoreState>((set, get) => ({
       });
       if (res.alreadyInstalled) {
         await fs.removeStaging(inspection.manifest.id, inspection.manifest.version).catch(() => undefined);
-        set({ busyMessage: null, pendingInspection: null });
+        const dlName = get().pendingCatalogInstall?.downloadedFileName;
+        if (dlName) {
+          await lodnarbModuleHostNative()?.removeDownloadedPackage?.(dlName)?.catch(() => undefined);
+        }
+        set({ busyMessage: null, pendingInspection: null, pendingCatalogInstall: null });
         return {
           ok: true,
           rolledBack: false,
@@ -472,8 +795,12 @@ export const useModuleHostStore = create<ModuleHostStoreState>((set, get) => ({
         };
       }
       if (res.rolledBack) {
+        const dlName = get().pendingCatalogInstall?.downloadedFileName;
+        if (dlName) {
+          await lodnarbModuleHostNative()?.removeDownloadedPackage?.(dlName)?.catch(() => undefined);
+        }
         const error = res.error ?? "Health check failed.";
-        set({ busyMessage: null, pendingInspection: null, lastError: error });
+        set({ busyMessage: null, pendingInspection: null, pendingCatalogInstall: null, lastError: error });
         emitModuleDiag("modules.install_rolled_back", "failed", {
           moduleId: inspection.manifest.id,
           moduleVersion: inspection.manifest.version,
@@ -482,6 +809,14 @@ export const useModuleHostStore = create<ModuleHostStoreState>((set, get) => ({
         return { ok: false, rolledBack: true, error };
       }
 
+      const pendingCat = get().pendingCatalogInstall;
+      const matchedCat =
+        pendingCat &&
+        pendingCat.expectedId === inspection.manifest.id &&
+        pendingCat.expectedVersion === inspection.manifest.version &&
+        pendingCat.expectedSha256 === inspection.packageSha256.toLowerCase()
+          ? pendingCat
+          : null;
       const rec: InstalledVersionRecord = {
         id: inspection.manifest.id,
         version: inspection.manifest.version,
@@ -497,14 +832,22 @@ export const useModuleHostStore = create<ModuleHostStoreState>((set, get) => ({
         usesHtp: inspection.manifest.backends.includes("bestagon_htp") || inspection.manifest.requiresExclusiveHtp,
         minRamBytes: inspection.manifest.minRamBytes,
         modelsNeeded: [...(inspection.manifest.modelsNeeded ?? [])],
+        sourceId: matchedCat?.sourceId ?? null,
+        sourceName: matchedCat?.sourceName ?? null,
+        sourceUrl: matchedCat ? normalizeCatalogUrl(matchedCat.sourceUrl) : null,
       };
       const nextRegistry = recordInstalledVersion(get().registry, rec);
       writeJsonConfig(MODULE_REGISTRY_CONFIG_KEY, nextRegistry);
+      // Brief 096 C7: Remove downloaded package archive from cache after successful install.
+      if (pendingCat?.downloadedFileName) {
+        await lodnarbModuleHostNative()?.removeDownloadedPackage?.(pendingCat.downloadedFileName)?.catch(() => undefined);
+      }
       const activeImg = selectActiveImageModule(nextRegistry);
       const activeModuleLayoutJson = await readInstalledLayout(root, activeImg);
       set({
         registry: nextRegistry,
         pendingInspection: null,
+        pendingCatalogInstall: null,
         busyMessage: null,
         activeModuleLayoutJson,
       });
@@ -659,6 +1002,247 @@ export const useModuleHostStore = create<ModuleHostStoreState>((set, get) => ({
     }));
   },
 
+  async checkCatalog() {
+    if (get().catalogChecking) return;
+    set({ catalogChecking: true, catalogErrors: {} });
+    const native = lodnarbModuleHostNative();
+    const sources = get().catalogSources.filter((s) => s.enabled);
+    const nextCache: Record<string, CachedCatalogRecord> = { ...get().catalogCache };
+    const nextErrors: Record<string, string> = {};
+    for (const source of sources) {
+      try {
+        const index = await fetchCatalogIndex(source, {
+          ...(native?.fetchCatalogText
+            ? { nativeFetchText: (u, max, sha) => native.fetchCatalogText!(u, max, sha ?? null) }
+            : {}),
+        });
+        const existing = nextCache[source.id] ?? null;
+        const checkedAt = Date.now();
+        if (shouldReplaceCachedCatalog(existing, index)) {
+          nextCache[source.id] = {
+            sourceId: source.id,
+            sourceUrl: source.url,
+            fetchedAt: checkedAt,
+            index,
+          };
+        } else if (existing && index.revision === existing.index.revision) {
+          // Brief 096 C5: Keep the cached index on equal revision, but update last-checked date.
+          nextCache[source.id] = {
+            ...existing,
+            fetchedAt: checkedAt,
+          };
+        }
+      } catch (err) {
+        // Brief 096 C8: Map native error codes to our own strings; never expose raw hostnames.
+        nextErrors[source.id] = mapNativeCatalogError(err).message;
+      }
+    }
+    await writeJsonConfig(CATALOG_CACHE_CONFIG_KEY, nextCache);
+    set({
+      catalogChecking: false,
+      catalogCache: nextCache,
+      catalogErrors: nextErrors,
+    });
+  },
+
+  async loadExploreDetails(sourceId, entry) {
+    const key = `${sourceId}:${entry.id}`;
+    if (get().exploreLoading[key]) return;
+    set((s) => ({
+      exploreLoading: { ...s.exploreLoading, [key]: true },
+      exploreErrors: { ...s.exploreErrors, [key]: "" },
+    }));
+    const native = lodnarbModuleHostNative();
+    try {
+      const details = await fetchExploreDetails(entry, {
+        ...(native?.fetchCatalogText
+          ? { nativeFetchText: (u, max, sha) => native.fetchCatalogText!(u, max, sha ?? null) }
+          : {}),
+      });
+      set((s) => ({
+        exploreDetails: { ...s.exploreDetails, [key]: details },
+        exploreLoading: { ...s.exploreLoading, [key]: false },
+      }));
+    } catch (err) {
+      // Brief 096 C8: Map native error codes to our own strings.
+      const msg = mapNativeCatalogError(err).message;
+      set((s) => ({
+        exploreLoading: { ...s.exploreLoading, [key]: false },
+        exploreErrors: { ...s.exploreErrors, [key]: msg },
+      }));
+    }
+  },
+
+  async addCatalogSource(name, url) {
+    if (get().catalogSourcesReadFailed) {
+      // Brief 096 C9: Never overwrite stored sources after a failed read.
+      return { ok: false, error: t("modules.catalog.sourcesReadFailed") };
+    }
+    const trimmedName = name.trim();
+    const trimmedUrl = url.trim();
+    if (!trimmedName) {
+      return { ok: false, error: t("modules.catalog.invalidUrl") };
+    }
+    try {
+      validateSourceUrl(trimmedUrl);
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : t("modules.catalog.invalidUrl") };
+    }
+    const existing = get().catalogSources;
+    const norm = normalizeCatalogUrl(trimmedUrl);
+    if (existing.some((s) => normalizeCatalogUrl(s.url) === norm)) {
+      return { ok: true };
+    }
+    const id = `community-${Date.now()}`;
+    const next: CatalogSource[] = [
+      ...existing,
+      { id, name: trimmedName, url: trimmedUrl, enabled: true, isOfficial: false },
+    ];
+    await writeJsonConfig(CATALOG_SOURCES_CONFIG_KEY, next);
+    set({ catalogSources: next });
+    return { ok: true };
+  },
+
+  async toggleCatalogSource(sourceId, enabled) {
+    if (get().catalogSourcesReadFailed) {
+      set({ lastError: t("modules.catalog.sourcesReadFailed") });
+      return;
+    }
+    const next = get().catalogSources.map((s) =>
+      s.id === sourceId ? { ...s, enabled } : s,
+    );
+    await writeJsonConfig(CATALOG_SOURCES_CONFIG_KEY, next);
+    set({ catalogSources: next });
+  },
+
+  async removeCatalogSource(sourceId) {
+    if (get().catalogSourcesReadFailed) {
+      set({ lastError: t("modules.catalog.sourcesReadFailed") });
+      return;
+    }
+    if (sourceId === OFFICIAL_SOURCE_ID) return;
+    const next = get().catalogSources.filter((s) => s.id !== sourceId);
+    const nextCache = { ...get().catalogCache };
+    delete nextCache[sourceId];
+    await writeJsonConfig(CATALOG_SOURCES_CONFIG_KEY, next);
+    await writeJsonConfig(CATALOG_CACHE_CONFIG_KEY, nextCache);
+    set({ catalogSources: next, catalogCache: nextCache });
+  },
+
+  async restoreDefaultCatalogSources() {
+    if (get().catalogSourcesReadFailed) {
+      set({ lastError: t("modules.catalog.sourcesReadFailed") });
+      return;
+    }
+    const next = createDefaultCatalogSources();
+    await writeJsonConfig(CATALOG_SOURCES_CONFIG_KEY, next);
+    set({ catalogSources: next, catalogErrors: {} });
+  },
+
+  async setCatalogAllowPrerelease(allow) {
+    await writeJsonConfig(CATALOG_PREFS_CONFIG_KEY, { allowPrerelease: allow });
+    set({ catalogAllowPrerelease: allow });
+  },
+
+  async downloadCatalogPackage(source, entry, release) {
+    const native = lodnarbModuleHostNative();
+    if (!native?.downloadPackage) {
+      set({ lastError: t("modules.hostUnavailable") });
+      return false;
+    }
+    try {
+      validateSourceUrl(release.packageUrl);
+    } catch (err) {
+      set({ lastError: err instanceof Error ? err.message : t("modules.catalog.httpsOnly") });
+      return false;
+    }
+    const key = release.sha256;
+    set((s) => ({
+      lastError: null,
+      packageDownloads: {
+        ...s.packageDownloads,
+        [key]: { status: "downloading", bytesWritten: 0, totalBytes: release.sizeBytes },
+      },
+    }));
+    const fileName = `${release.sha256}.lodmod`;
+    try {
+      const dl = await native.downloadPackage(
+        key,
+        fileName,
+        release.packageUrl,
+        release.sizeBytes,
+        release.sha256,
+      );
+      set((s) => ({
+        pendingCatalogInstall: {
+          sourceId: source.id,
+          sourceName: source.id === OFFICIAL_SOURCE_ID ? OFFICIAL_SOURCE_NAME : source.name,
+          sourceUrl: source.url,
+          expectedId: entry.id,
+          expectedVersion: release.version,
+          expectedSha256: release.sha256,
+          expectedSize: release.sizeBytes,
+          downloadedFileName: fileName,
+        },
+        packageDownloads: {
+          ...s.packageDownloads,
+          [key]: { status: "installed", bytesWritten: dl.bytes, totalBytes: release.sizeBytes },
+        },
+      }));
+      const inspected = await get().inspectPackageUri(toFileUri(dl.path));
+      if (!inspected) {
+        await native.removeDownloadedPackage?.(fileName)?.catch(() => undefined);
+        set({ pendingCatalogInstall: null });
+        return false;
+      }
+      verifyDownloadedPackageMatchesEntry(
+        entry,
+        release,
+        { id: inspected.manifest.id, version: inspected.manifest.version },
+        dl.sha256,
+        dl.bytes,
+      );
+      return true;
+    } catch (err) {
+      // Brief 096 C8: Map native error codes to our own strings.
+      const msg = mapNativeCatalogError(err).message;
+      const pending = get().pendingInspection;
+      if (pending) {
+        get().clearPendingInspection();
+      } else {
+        // Brief 096 C7: Only delete completed archive on verification failure (keep .part for resume).
+        await native.removeDownloadedPackage?.(fileName)?.catch(() => undefined);
+      }
+      set((s) => ({
+        lastError: msg,
+        pendingCatalogInstall: null,
+        packageDownloads: {
+          ...s.packageDownloads,
+          [key]: {
+            ...(s.packageDownloads[key] ?? { bytesWritten: 0, totalBytes: release.sizeBytes }),
+            status: "failed",
+            error: msg,
+          },
+        },
+      }));
+      return false;
+    }
+  },
+
+  async cancelCatalogPackageDownload(sha256) {
+    const native = lodnarbModuleHostNative();
+    if (native) await native.cancelModelTransfer(sha256).catch(() => undefined);
+    set((s) => ({
+      packageDownloads: {
+        ...s.packageDownloads,
+        [sha256]: {
+          ...(s.packageDownloads[sha256] ?? { bytesWritten: 0, totalBytes: 0 }),
+          status: "paused",
+        },
+      },
+    }));
+  },
+
   updateImageSettings(patch) {
     const next = parseImageSettings({ ...get().imageSettings, ...patch });
     writeJsonConfig(IMAGES_SETTINGS_CONFIG_KEY, next);
@@ -746,12 +1330,26 @@ export const useModuleHostStore = create<ModuleHostStoreState>((set, get) => ({
     await native.resetCancel().catch(() => undefined);
 
     let workerAlive = false;
+    let restoreErrKind: string | null = null;
+    let finishedToken: ChatSuspendToken | null = null;
     try {
       const settings = state.imageSettings;
       const seed = validated.seed;
       const modelsRoot = (state.modelsRoot ?? `${root.replace(/\/+$/, "")}/../module-models`).replace(/\/+$/, "");
       const galleryRoot = (state.galleryRoot ?? `${root.replace(/\/+$/, "")}/../module-gallery`).replace(/\/+$/, "");
-      const outputFile = `${galleryRoot}/${jobId}.png`;
+      const fileName = `${jobId}.png`;
+      const outputFile = `${galleryRoot}/${fileName}`;
+      const imageMeta: ActiveImageMarkerMeta = {
+        fileName,
+        moduleId: active.id,
+        moduleVersion: active.version,
+        prompt: validated.prompt,
+        width: validated.size,
+        height: validated.size,
+        steps: validated.steps,
+        seed,
+      };
+      const jobStartedAt = Date.now();
       const modelsMap: Record<string, string> = {};
       const missingModels: string[] = [];
       for (const m of active.modelsNeeded) {
@@ -774,6 +1372,46 @@ export const useModuleHostStore = create<ModuleHostStoreState>((set, get) => ({
         suspendChat: (id) => {
           if (suspender.isBusy()) throw new Error(t("images.status.chatBusy"));
           return suspender.suspend({ jobId: id, device: active.usesHtp ? "npu" : "cpu" });
+        },
+        onChatSuspended: async (req, token) => {
+          await saveActiveJobMarker({
+            kind: "image",
+            jobId: req.jobId,
+            startedAt: jobStartedAt,
+            stage: "running",
+            suspendToken: token,
+            imageMeta,
+          }).catch(() => undefined);
+        },
+        onImageFinished: async (req, token, res) => {
+          finishedToken = token;
+          await saveActiveJobMarker({
+            kind: "image",
+            jobId: req.jobId,
+            startedAt: jobStartedAt,
+            stage: "finished",
+            suspendToken: token,
+            imageMeta: { ...imageMeta, durationMs: res.durationMs },
+          }).catch(() => undefined);
+        },
+        onChatRestored: async (req, info) => {
+          restoreErrKind = info.errorKind;
+          if (info.errorKind === "no_room") {
+            allowMusicRecoveryRetry();
+            return;
+          }
+          if (info.imageFinished) {
+            await saveActiveJobMarker({
+              kind: "image",
+              jobId: req.jobId,
+              startedAt: jobStartedAt,
+              stage: "finished",
+              suspendToken: null,
+              imageMeta,
+            }).catch(() => undefined);
+          } else {
+            await clearActiveSongMarker().catch(() => undefined);
+          }
         },
         restoreChat: (tok) => suspender.restore(tok),
         readMemory: () => ({
@@ -877,18 +1515,59 @@ export const useModuleHostStore = create<ModuleHostStoreState>((set, get) => ({
           createdAt: Date.now(),
           durationMs: outcome.durationMs,
         };
-        const nextGallery = [item, ...get().gallery];
-        writeJsonConfig(IMAGES_GALLERY_CONFIG_KEY, nextGallery);
-        set({
-          gallery: nextGallery,
-          lastImage: item,
-          imageStatusText: `${(outcome.durationMs / 1000).toFixed(1)} s`,
-          imageWarningText: outcome.warnings[0]?.detail ?? null,
-        });
+        const nextGallery = upsertGalleryItem(get().gallery, item);
+        const warnText = restoreErrKind === "no_room"
+          ? t("images.status.chatNoRoom")
+          : outcome.warnings[0]?.detail ?? null;
+        if (get().galleryReadFailed) {
+          // Brief 089 (4): Never overwrite an unreadable stored gallery list.
+          set({
+            gallery: nextGallery,
+            lastImage: item,
+            gallerySavePending: true,
+            lastError: t("images.gallery.readFailed"),
+            imageStatusText: t("images.gallery.readFailed"),
+            imageWarningText: warnText,
+          });
+        } else {
+          const saved = await writeGalleryWithRetry(nextGallery);
+          if (saved) {
+            if (restoreErrKind !== "no_room") {
+              await clearActiveSongMarker().catch(() => undefined);
+            }
+            set({
+              gallery: nextGallery,
+              lastImage: item,
+              gallerySavePending: false,
+              lastError: null,
+              imageStatusText: `${(outcome.durationMs / 1000).toFixed(1)} s`,
+              imageWarningText: warnText,
+            });
+          } else {
+            await saveActiveJobMarker({
+              kind: "image",
+              jobId,
+              startedAt: jobStartedAt,
+              stage: "finished",
+              suspendToken: restoreErrKind === "no_room" ? finishedToken : null,
+              imageMeta: { ...imageMeta, durationMs: outcome.durationMs },
+            }).catch(() => undefined);
+            set({
+              gallery: nextGallery,
+              lastImage: item,
+              gallerySavePending: true,
+              lastError: t("images.gallery.persistFailed"),
+              imageStatusText: t("images.gallery.persistFailed"),
+              imageWarningText: warnText,
+            });
+          }
+        }
       } else {
         set({
           imageStatusText: outcome.message,
-          imageWarningText: outcome.warnings[0]?.detail ?? null,
+          imageWarningText: restoreErrKind === "no_room"
+            ? t("images.status.chatNoRoom")
+            : outcome.warnings[0]?.detail ?? null,
         });
       }
     } catch (err) {
@@ -925,6 +1604,11 @@ export const useModuleHostStore = create<ModuleHostStoreState>((set, get) => ({
   },
 
   async deleteGalleryItem(id) {
+    if (get().galleryReadFailed) {
+      // Brief 089 (4): Never overwrite an unreadable stored gallery list.
+      set({ lastError: t("images.gallery.readFailed") });
+      return;
+    }
     const item = get().gallery.find((g) => g.id === id);
     if (item) {
       const native = lodnarbModuleHostNative();
@@ -936,12 +1620,31 @@ export const useModuleHostStore = create<ModuleHostStoreState>((set, get) => ({
       }
     }
     const next = get().gallery.filter((g) => g.id !== id);
-    const saved = await writeJsonConfig(IMAGES_GALLERY_CONFIG_KEY, next);
+    const saved = await writeGalleryWithRetry(next);
     set({
       gallery: next,
       lastImage: next[0] ?? null,
-      lastError: saved ? null : t("modules.persistFailed"),
+      gallerySavePending: !saved,
+      lastError: saved ? null : t("images.gallery.persistFailed"),
     });
+  },
+
+  async retrySaveGallery() {
+    if (get().galleryReadFailed) {
+      set({ lastError: t("images.gallery.readFailed") });
+      return false;
+    }
+    const saved = await writeGalleryWithRetry(get().gallery);
+    if (saved) {
+      const marker = await loadActiveSongMarker().catch(() => null);
+      if (marker?.kind === "image" && marker.stage === "finished" && !marker.suspendToken) {
+        await clearActiveSongMarker().catch(() => undefined);
+      }
+      set({ gallerySavePending: false, lastError: null });
+      return true;
+    }
+    set({ gallerySavePending: true, lastError: t("images.gallery.persistFailed") });
+    return false;
   },
 
   clearFeedback() {

@@ -65,6 +65,15 @@ export interface NativeDiskModuleEntry {
   }[];
 }
 
+export interface NativeGalleryFileEntry {
+  fileName: string;
+  path: string;
+  sizeBytes: number;
+  createdAt: number;
+  width: number;
+  height: number;
+}
+
 export interface NativeModuleHostBridge {
   isWorkerAvailable(): Promise<boolean>;
   isWorkerAlive(): Promise<boolean>;
@@ -79,6 +88,9 @@ export interface NativeModuleHostBridge {
   isModelVerified(modelId: string, fileName: string, expectedSize: number, expectedSha256: string): Promise<boolean>;
   copyModelFile(modelId: string, fileName: string, sourceUri: string, expectedSize: number, expectedSha256: string): Promise<{ bytes: number; sha256: string; path: string }>;
   downloadModel(modelId: string, fileName: string, url: string, expectedSize: number, expectedSha256: string): Promise<{ bytes: number; sha256: string; path: string }>;
+  downloadPackage?(packageKey: string, fileName: string, url: string, expectedSize: number, expectedSha256: string): Promise<{ bytes: number; sha256: string; path: string }>;
+  removeDownloadedPackage?(fileName: string): Promise<void>;
+  fetchCatalogText?(url: string, maxBytes: number, expectedSha256?: string | null): Promise<string>;
   cancelModelTransfer(modelId: string): Promise<void>;
   installLodmodFromUri(sourceUri: string): Promise<NativeInstalledLodmod>;
   probeHealth(moduleId: string, version: string, entryLibrary: string, loadOrder: string[], dspLibraryDir?: string): Promise<{ ok: boolean; error?: string }>;
@@ -94,6 +106,7 @@ export interface NativeModuleHostBridge {
   removeStaging(moduleId: string, version: string): Promise<void>;
   removeModel(modelKey: string): Promise<void>;
   removeGalleryImage(fileName: string): Promise<void>;
+  listGalleryFiles?(): Promise<NativeGalleryFileEntry[]>;
   cleanupStaleStaging(): Promise<void>;
   addListener?(eventName: string): void;
   removeListeners?(count: number): void;

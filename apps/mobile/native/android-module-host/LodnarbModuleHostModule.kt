@@ -368,6 +368,96 @@ class LodnarbModuleHostModule(reactContext: ReactApplicationContext) : ReactCont
         promise.resolve(null)
     }
 
+    /** Brief 095 §8: Bounded HTTPS-only fetch with fixed User-Agent "LODNARB" and no cookies. */
+    @ReactMethod
+    fun fetchCatalogText(url: String, maxBytes: Double, expectedSha256: String?, promise: Promise) {
+        transferExecutor.execute {
+            try {
+                val limit = maxBytes.toLong().coerceIn(1L, 2L * 1024L * 1024L)
+                val body = ModuleFileInstaller.fetchTextBounded(
+                    rawUrl = url,
+                    maxBytes = limit,
+                    expectedSha256 = expectedSha256,
+                )
+                promise.resolve(body)
+            } catch (e: ModuleFileException) {
+                promise.reject(e.code, e.message, e)
+            } catch (e: Throwable) {
+                promise.reject("CATALOG_FETCH_FAILED", e.message, e)
+            }
+        }
+    }
+
+    /** Brief 095 §7/§8: Streaming, resumable HTTPS-only package download checked by size and SHA-256. */
+    @ReactMethod
+    fun downloadPackage(
+        packageKey: String,
+        fileName: String,
+        url: String,
+        expectedSize: Double,
+        expectedSha256: String,
+        promise: Promise,
+    ) {
+        transferExecutor.execute {
+            val cancelFlag = AtomicBoolean(false)
+            downloadCancels[packageKey] = cancelFlag
+            pushKeepAliveDirect(true, "Downloading module…", 0, false)
+            try {
+                val dlRoot = File(reactApplicationContext.cacheDir, "catalog-downloads").apply { mkdirs() }
+                val target = ModuleFileInstaller.resolveDirectFile(dlRoot, fileName)
+                var lastEmit = 0L
+                val result = ModuleFileInstaller.downloadModelResumable(
+                    url = url,
+                    expectedSize = expectedSize.toLong(),
+                    expectedSha256 = expectedSha256,
+                    target = target,
+                    freeBytes = freeBytesFor(dlRoot),
+                    progress = { done, total ->
+                        val now = System.currentTimeMillis()
+                        if (now - lastEmit >= 250L || done == total) {
+                            lastEmit = now
+                            val pct = if (total > 0L) ((done * 100L) / total).toInt().coerceIn(0, 100) else -1
+                            pushKeepAliveDirect(true, "Downloading module…", pct, false)
+                            emitTransferProgress(packageKey, done, total)
+                        }
+                    },
+                    cancelled = { cancelFlag.get() },
+                )
+                promise.resolve(Arguments.createMap().apply {
+                    putDouble("bytes", result.bytes.toDouble())
+                    putString("sha256", result.sha256)
+                    putString("path", target.absolutePath)
+                })
+            } catch (e: ModuleFileException) {
+                promise.reject(e.code, e.message, e)
+            } catch (e: Throwable) {
+                promise.reject("MODULE_PACKAGE_DOWNLOAD_FAILED", e.message, e)
+            } finally {
+                pushKeepAliveDirect(false, "", -1, false)
+                downloadCancels.remove(packageKey)
+            }
+        }
+    }
+
+    /** Brief 096 C7: Removes a finished/rejected/cancelled package archive from cache/catalog-downloads. */
+    @ReactMethod
+    fun removeDownloadedPackage(fileName: String, promise: Promise) {
+        transferExecutor.execute {
+            try {
+                val dlRoot = File(reactApplicationContext.cacheDir, "catalog-downloads")
+                if (dlRoot.isDirectory) {
+                    val target = ModuleFileInstaller.resolveDirectFile(dlRoot, fileName)
+                    if (target.isFile) target.delete()
+                }
+                promise.resolve(null)
+            } catch (e: ModuleFileException) {
+                promise.reject(e.code, e.message, e)
+            } catch (e: Throwable) {
+                promise.reject("MODULE_REMOVE_FAILED", e.message, e)
+            }
+        }
+    }
+
     @ReactMethod
     fun installLodmodFromUri(sourceUri: String, promise: Promise) {
         // X1: Prevent startup cleanup from racing with an active install.
@@ -524,6 +614,31 @@ class LodnarbModuleHostModule(reactContext: ReactApplicationContext) : ReactCont
         }
     }
 
+    /** Brief 089 (3): Removes stale temp files and lists complete PNG files in the gallery folder. */
+    @ReactMethod
+    fun listGalleryFiles(promise: Promise) {
+        transferExecutor.execute {
+            try {
+                val files = ModuleFileInstaller.reconcileGalleryDir(galleryRootDir())
+                val arr = Arguments.createArray()
+                for (entry in files) {
+                    val map = Arguments.createMap().apply {
+                        putString("fileName", entry["fileName"] as String)
+                        putString("path", entry["path"] as String)
+                        putDouble("sizeBytes", ((entry["sizeBytes"] as? Long) ?: 0L).toDouble())
+                        putDouble("createdAt", ((entry["createdAt"] as? Long) ?: 0L).toDouble())
+                        putInt("width", (entry["width"] as? Int) ?: 0)
+                        putInt("height", (entry["height"] as? Int) ?: 0)
+                    }
+                    arr.pushMap(map)
+                }
+                promise.resolve(arr)
+            } catch (e: Throwable) {
+                promise.reject("GALLERY_LIST_FAILED", e.message, e)
+            }
+        }
+    }
+
     @ReactMethod
     fun cleanupStaleStaging(promise: Promise) {
         // X1: Run at most once per app start, never while an install is running.
@@ -626,15 +741,11 @@ class LodnarbModuleHostModule(reactContext: ReactApplicationContext) : ReactCont
                     emitEvent("LodnarbModuleProgress", ev)
                 }
 
-                if (res.status == 0 && res.blob.isNotEmpty()) {
+                if (res.status == 0) {
+                    // M4: Refuse status=0 with no data or FD-only output; success means a complete PNG is on disk.
                     val outFile = File(outputPath)
                     outFile.parentFile?.mkdirs()
-                    if (res.mimeType == "application/x-lodnarb-rgb8" && outputPath.endsWith(".png", ignoreCase = true)) {
-                        val pngBytes = RawImagePngEncoder.encodeLrgbToPng(res.blob)
-                        outFile.writeBytes(pngBytes)
-                    } else {
-                        outFile.writeBytes(res.blob)
-                    }
+                    ModuleFileInstaller.writeValidatedImageOutput(res.status, res.mimeType, res.blob, outFile)
                 }
 
                 val out = Arguments.createMap().apply {

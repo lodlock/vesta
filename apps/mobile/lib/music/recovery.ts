@@ -9,22 +9,72 @@ export const MUSIC_ACTIVE_SONG_KEY = "music_active_song";
 
 export type ActiveSongStage = "running" | "finished";
 
+export type ActiveJobKind = "song" | "image";
+
+export interface ActiveImageMarkerMeta {
+  fileName: string;
+  moduleId: string;
+  moduleVersion: string;
+  prompt: string;
+  width: number;
+  height: number;
+  steps: number;
+  seed: number;
+  durationMs?: number;
+}
+
 export interface ActiveSongMarker {
   jobId: string;
   startedAt: number;
   suspendToken: ChatSuspendToken | null;
+  /** Which feature owns this marker; absent on older saved markers means `"song"`. */
+  kind?: ActiveJobKind;
   /** `"finished"` once the engine reports success (before DB save); never cleaned up as a killed job. */
   stage?: ActiveSongStage;
   /** Output folder names present BEFORE `engine.start()`, so a new process deletes only the interrupted job. */
   outputDirsBeforeStart?: string[] | null;
+  /** Saved details for an in-flight/finished picture so startup gallery recovery restores them. */
+  imageMeta?: ActiveImageMarkerMeta;
 }
 
 export async function saveActiveSongMarker(marker: ActiveSongMarker): Promise<void> {
   await setConfig(MUSIC_ACTIVE_SONG_KEY, JSON.stringify(marker));
 }
 
+export const saveActiveJobMarker = saveActiveSongMarker;
+
 export async function clearActiveSongMarker(): Promise<void> {
   await setConfig(MUSIC_ACTIVE_SONG_KEY, "");
+}
+
+function parseImageMarkerMeta(raw: unknown): ActiveImageMarkerMeta | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const m = raw as Partial<ActiveImageMarkerMeta>;
+  if (
+    typeof m.fileName !== "string" || !m.fileName ||
+    typeof m.moduleId !== "string" || !m.moduleId ||
+    typeof m.moduleVersion !== "string" ||
+    typeof m.prompt !== "string" ||
+    typeof m.width !== "number" || !Number.isFinite(m.width) ||
+    typeof m.height !== "number" || !Number.isFinite(m.height) ||
+    typeof m.steps !== "number" || !Number.isFinite(m.steps) ||
+    typeof m.seed !== "number" || !Number.isFinite(m.seed)
+  ) {
+    return undefined;
+  }
+  return {
+    fileName: m.fileName,
+    moduleId: m.moduleId,
+    moduleVersion: m.moduleVersion,
+    prompt: m.prompt,
+    width: m.width,
+    height: m.height,
+    steps: m.steps,
+    seed: m.seed,
+    ...(typeof m.durationMs === "number" && Number.isFinite(m.durationMs)
+      ? { durationMs: m.durationMs }
+      : {}),
+  };
 }
 
 export async function loadActiveSongMarker(): Promise<ActiveSongMarker | null> {
@@ -33,14 +83,18 @@ export async function loadActiveSongMarker(): Promise<ActiveSongMarker | null> {
   try {
     const parsed = JSON.parse(raw) as Partial<ActiveSongMarker>;
     if (!parsed || typeof parsed.jobId !== "string" || !parsed.jobId) return null;
+    const kind: ActiveJobKind = parsed.kind === "image" ? "image" : "song";
+    const imageMeta = kind === "image" ? parseImageMarkerMeta(parsed.imageMeta) : undefined;
     return {
       jobId: parsed.jobId,
       startedAt: typeof parsed.startedAt === "number" ? parsed.startedAt : Date.now(),
       suspendToken: parsed.suspendToken ?? null,
+      kind,
       stage: parsed.stage === "finished" ? "finished" : "running",
       outputDirsBeforeStart: Array.isArray(parsed.outputDirsBeforeStart)
         ? parsed.outputDirsBeforeStart.filter((x): x is string => typeof x === "string")
         : null,
+      ...(imageMeta ? { imageMeta } : {}),
     };
   } catch {
     return null;
@@ -131,6 +185,16 @@ export interface RestoreBeforeLoadParams {
  * - Otherwise drops the marker without starting BigMoE or touching any model.
  * - Clears the marker after the attempt so a failed restore falls through to the normal load.
  */
+async function clearChatTokenOrMarker(marker: ActiveSongMarker): Promise<void> {
+  // Brief 093 P4: When a finished picture still has imageMeta awaiting gallery save,
+  // drop only suspendToken so prompt/steps/seed survive until Images saves the entry.
+  if (marker.kind === "image" && marker.stage === "finished" && marker.imageMeta) {
+    await saveActiveSongMarker({ ...marker, suspendToken: null }).catch(() => undefined);
+    return;
+  }
+  await clearActiveSongMarker().catch(() => undefined);
+}
+
 export async function maybeRestoreSavedChatBeforeLoad(
   params: RestoreBeforeLoadParams,
 ): Promise<boolean> {
@@ -160,7 +224,7 @@ export async function maybeRestoreSavedChatBeforeLoad(
 
     // Never touch or unload an already-resident model.
     if (params.isAlreadyLoaded()) {
-      await clearActiveSongMarker().catch(() => undefined);
+      await clearChatTokenOrMarker(marker);
       bootRecoveryChecked = true;
       outcome = "already_loaded";
       return;
@@ -169,7 +233,13 @@ export async function maybeRestoreSavedChatBeforeLoad(
     const token = marker.suspendToken;
     const saved = token?.mode === "bigmoe_suspended" ? token.saved : undefined;
     if (!token || !saved) {
-      await clearActiveSongMarker().catch(() => undefined);
+      // Brief 089 (3): Keep imageMeta when chat is already restored but the finished
+      // picture has not yet been written to the gallery list.
+      const keepImageMeta =
+        marker.kind === "image" && marker.stage === "finished" && Boolean(marker.imageMeta);
+      if (!keepImageMeta) {
+        await clearActiveSongMarker().catch(() => undefined);
+      }
       bootRecoveryChecked = true;
       outcome = "no_chat";
       return;
@@ -177,7 +247,7 @@ export async function maybeRestoreSavedChatBeforeLoad(
 
     // Only restore if the model wanted NOW is the saved model (with the same compute mode when known).
     if (!params.wantedModelId || params.wantedModelId !== saved.model.id) {
-      await clearActiveSongMarker().catch(() => undefined);
+      await clearChatTokenOrMarker(marker);
       bootRecoveryChecked = true;
       outcome = "mismatch";
       return;
@@ -185,7 +255,7 @@ export async function maybeRestoreSavedChatBeforeLoad(
     if (params.resolveWantedCompute) {
       const wantedCompute = await params.resolveWantedCompute(params.wantedModelId).catch(() => null);
       if (wantedCompute !== null && wantedCompute !== saved.compute) {
-        await clearActiveSongMarker().catch(() => undefined);
+        await clearChatTokenOrMarker(marker);
         bootRecoveryChecked = true;
         outcome = "mismatch";
         return;
@@ -211,7 +281,7 @@ export async function maybeRestoreSavedChatBeforeLoad(
       if (keepMarker) {
         allowMusicRecoveryRetry();
       } else {
-        await clearActiveSongMarker().catch(() => undefined);
+        await clearChatTokenOrMarker(marker);
         bootRecoveryChecked = true;
       }
     }
