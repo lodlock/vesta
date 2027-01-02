@@ -12,6 +12,64 @@ import java.util.zip.ZipOutputStream
 
 class ModuleFileInstallerTest {
 
+    @Test
+    fun promotesAStagedVersionIntoFoldersThatDoNotExistYet() {
+        val root = createTempDir("lodnarb_promote_")
+        try {
+            val id = "lodnarb.test.pattern"
+            fun stage(version: String, text: String) {
+                val file = File(root, "$id/.staging/$version/lib/a.so")
+                file.parentFile.mkdirs()
+                file.writeText(text)
+                file.setReadOnly()
+            }
+            assertFalse(ModuleFileInstaller.hasVersion(root, id, "1.0.0"))
+            assertEquals(null to null, ModuleFileInstaller.readPointer(root, id))
+
+            stage("1.0.0", "one")
+            ModuleFileInstaller.promoteStaging(root, id, "1.0.0")
+            ModuleFileInstaller.writePointer(root, id, "1.0.0", null)
+            assertTrue(ModuleFileInstaller.hasVersion(root, id, "1.0.0"))
+            assertFalse(File(root, "$id/.staging/1.0.0").exists())
+            assertEquals("1.0.0" to null, ModuleFileInstaller.readPointer(root, id))
+
+            stage("2.0.0", "two")
+            ModuleFileInstaller.promoteStaging(root, id, "2.0.0")
+            ModuleFileInstaller.writePointer(root, id, "2.0.0", "1.0.0")
+            assertEquals("2.0.0" to "1.0.0", ModuleFileInstaller.readPointer(root, id))
+            val listed = ModuleFileInstaller.listInstalledModulesOnDisk(root)
+            assertTrue("no manifest, so not listed", listed.isEmpty())
+
+            // A leftover of the same version is replaced.
+            stage("2.0.0", "two again")
+            ModuleFileInstaller.promoteStaging(root, id, "2.0.0")
+            assertEquals("two again", File(root, "$id/versions/2.0.0/lib/a.so").readText())
+            assertEquals("one", File(root, "$id/versions/1.0.0/lib/a.so").readText())
+        } finally {
+            root.walkBottomUp().forEach { it.setWritable(true) }
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun promoteAndPointerRefuseUnsafeNames() {
+        val root = createTempDir("lodnarb_promote_bad_")
+        try {
+            fun refused(block: () -> Unit) {
+                try { block() } catch (_: ModuleFileException) { return }
+                throw AssertionError("not refused")
+            }
+            refused { ModuleFileInstaller.promoteStaging(root, "../evil", "1.0.0") }
+            refused { ModuleFileInstaller.promoteStaging(root, "lodnarb.test.pattern", "../1.0.0") }
+            refused { ModuleFileInstaller.promoteStaging(root, "lodnarb.test.pattern", "1.0.0") } // nothing staged
+            refused { ModuleFileInstaller.hasVersion(root, "lodnarb.test.pattern", "..") }
+            refused { ModuleFileInstaller.writePointer(root, "lodnarb.test.pattern", "1.0.0\",\"x\":\"", null) }
+            assertEquals(0, root.listFiles()!!.size)
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
     private fun sha256(bytes: ByteArray): String =
         MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
 

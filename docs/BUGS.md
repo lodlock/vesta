@@ -5244,6 +5244,13 @@ got the new notice. The banner for a chat with its own model was not looked at t
 ### 190. The models for scores from recordings were called "Backbone (choose one)"
 **Status:** Fixed in code; not seen on a phone. Seen on a phone in 0.4.1.24864 (2027-01-01).
 
+### 191. No module could be installed
+**Status:** Fixed in code, Jest and Kotlin tests; not seen on a phone yet. Seen on a phone in 0.4.1.24864 (2027-01-02).
+
+- Every install ended with "Module check failed … makeDirectoryAsync … isn't writable". Modules live in `no_backup`, and
+  Expo's file library creates nothing outside `files` and `cache`. The earlier tests replaced that library, so none saw it.
+- Moving a module to its place and noting which version is in use now happen in native code, like the other module files.
+
 ## Existing parked issues
 
 ### 19. Ambiguous world-time follow-up can fall into old chat

@@ -159,11 +159,6 @@ function toFileUri(pathOrUri: string): string {
   return pathOrUri.startsWith("file://") ? pathOrUri : `file://${pathOrUri}`;
 }
 
-function parentDirUri(uri: string): string {
-  const idx = uri.lastIndexOf("/");
-  return idx > 0 ? uri.slice(0, idx) : uri;
-}
-
 function emitModuleDiag(
   event: string,
   outcome: "ok" | "cancelled" | "failed",
@@ -182,28 +177,26 @@ function emitModuleDiag(
   }
 }
 
-function createAndroidInstallFs(modulesRoot: string): ModuleInstallFs {
-  const native = lodnarbModuleHostNative();
-  const root = modulesRoot.replace(/\/+$/, "");
-  const stagingPath = (id: string, version: string) => `${root}/${id}/.staging/${version}`;
-  const versionPath = (id: string, version: string) => `${root}/${id}/versions/${version}`;
-  const ptrPath = (id: string) => `${root}/${id}/pointer.json`;
+/**
+ * Every file step of an install runs natively: Expo's file library refuses to create anything
+ * outside `files` and `cache`, and modules live in `no_backup`.
+ */
+function createAndroidInstallFs(): ModuleInstallFs {
+  const host = () => {
+    const native = lodnarbModuleHostNative();
+    if (!native) throw new Error("Native module worker unavailable in this build.");
+    return native;
+  };
 
   return {
-    async writeStagingFile(id, version, relPath, bytes, readOnly) {
-      const dest = `${stagingPath(id, version)}/${relPath}`;
-      const uri = toFileUri(dest);
-      await FileSystem.makeDirectoryAsync(parentDirUri(uri), { intermediates: true });
+    async writeStagingFile() {
       throw new Error("writeStagingFile is disabled: use native streaming installLodmodFromUri.");
     },
     async promoteStaging(id, version) {
-      const from = toFileUri(stagingPath(id, version));
-      const to = toFileUri(versionPath(id, version));
-      await FileSystem.makeDirectoryAsync(parentDirUri(to), { intermediates: true });
-      await FileSystem.deleteAsync(to, { idempotent: true });
-      await FileSystem.moveAsync({ from, to });
+      await host().promoteStaging(id, version);
     },
     async probeHealth(id, version) {
+      const native = lodnarbModuleHostNative();
       if (!native) return { ok: false, error: "Native module worker unavailable in this build." };
       const reg = useModuleHostStore.getState().registry;
       const rec = reg.modules[id]?.versions[version];
@@ -214,32 +207,24 @@ function createAndroidInstallFs(modulesRoot: string): ModuleInstallFs {
       return native.probeHealth(id, version, entryLibrary, loadOrder, dspDir);
     },
     async writePointerAtomic(id, current, previous) {
-      const tmp = toFileUri(`${ptrPath(id)}.tmp`);
-      const target = toFileUri(ptrPath(id));
-      await FileSystem.makeDirectoryAsync(parentDirUri(target), { intermediates: true });
-      await FileSystem.writeAsStringAsync(tmp, JSON.stringify({ current, previous }));
-      await FileSystem.moveAsync({ from: tmp, to: target });
+      await host().writeModulePointer(id, current, previous);
     },
     async readPointer(id) {
       try {
-        const raw = await FileSystem.readAsStringAsync(toFileUri(ptrPath(id)));
-        const parsed = JSON.parse(raw) as { current?: string | null; previous?: string | null };
-        return { current: parsed.current ?? null, previous: parsed.previous ?? null };
+        const pointer = await host().readModulePointer(id);
+        return { current: pointer.current ?? null, previous: pointer.previous ?? null };
       } catch {
         return { current: null, previous: null };
       }
     },
     async removeStaging(id, version) {
-      if (native) await native.removeStaging(id, version).catch(() => undefined);
-      else await FileSystem.deleteAsync(toFileUri(stagingPath(id, version)), { idempotent: true });
+      await host().removeStaging(id, version).catch(() => undefined);
     },
     async removeVersion(id, version) {
-      if (native) await native.removeModuleVersion(id, version).catch(() => undefined);
-      else await FileSystem.deleteAsync(toFileUri(versionPath(id, version)), { idempotent: true });
+      await host().removeModuleVersion(id, version).catch(() => undefined);
     },
     async hasVersion(id, version) {
-      const info = await FileSystem.getInfoAsync(toFileUri(versionPath(id, version)));
-      return info.exists;
+      return host().hasModuleVersion(id, version);
     },
   };
 }
@@ -773,7 +758,7 @@ export const useModuleHostStore = create<ModuleHostStoreState>((set, get) => ({
 
     set({ busyMessage: "installing", lastError: null });
     try {
-      const fs = createAndroidInstallFs(root);
+      const fs = createAndroidInstallFs();
       const existingVer = get().registry.modules[inspection.manifest.id]?.versions[inspection.manifest.version];
       const res = await installLodmodPackage(fs, inspection, {
         userAcceptedUntrusted,
@@ -869,7 +854,7 @@ export const useModuleHostStore = create<ModuleHostStoreState>((set, get) => ({
     const root = get().modulesRoot;
     if (!root) return { ok: false, error: "Native module worker unavailable." };
     set({ busyMessage: "rollback", lastError: null });
-    const res = await rollbackModuleVersion(createAndroidInstallFs(root), id);
+    const res = await rollbackModuleVersion(createAndroidInstallFs(), id);
     if (!res.ok) {
       set({ busyMessage: null, lastError: res.error ?? "Rollback failed." });
       return { ok: false, error: res.error };
@@ -900,7 +885,7 @@ export const useModuleHostStore = create<ModuleHostStoreState>((set, get) => ({
         // V8: Removes all version folders of this module id, including ones older than previousVersion.
         await native.removeModuleAll(id);
       } else {
-        await removeModuleVersion(createAndroidInstallFs(root), id, version);
+        await removeModuleVersion(createAndroidInstallFs(), id, version);
       }
     } catch (err) {
       rmError = sanitizeImageMessage(err instanceof Error ? err.message : String(err));

@@ -130,6 +130,50 @@ internal object ModuleFileInstaller {
         }
     }
 
+    private fun versionedDir(modulesRoot: File, moduleId: String?, area: String, version: String?): File {
+        val modDir = resolveDirectChild(modulesRoot, moduleId)
+        if (!isValidVersion(version)) throw ModuleFileException(ERR_UNSAFE_PATH, "Invalid version.")
+        val parent = File(modDir, area)
+        val target = File(parent, version!!)
+        if (target.canonicalFile.parentFile?.path != parent.canonicalPath) {
+            throw ModuleFileException(ERR_UNSAFE_PATH, "Version path escaped root.")
+        }
+        return target
+    }
+
+    /**
+     * Moves a verified staging folder to its version folder. This is native because Expo's file
+     * library refuses to create anything outside `files` and `cache`, and modules live in `no_backup`.
+     */
+    fun promoteStaging(modulesRoot: File, moduleId: String?, version: String?) {
+        val from = versionedDir(modulesRoot, moduleId, ".staging", version)
+        val to = versionedDir(modulesRoot, moduleId, "versions", version)
+        if (!from.isDirectory) throw ModuleFileException(ERR_NOT_FOUND, "Nothing is staged for this version.")
+        to.parentFile?.mkdirs()
+        deleteRecursiveWritable(to)
+        Files.move(from.toPath(), to.toPath())
+    }
+
+    fun hasVersion(modulesRoot: File, moduleId: String?, version: String?): Boolean =
+        versionedDir(modulesRoot, moduleId, "versions", version).isDirectory
+
+    /** Which version is in use, and which one before it. */
+    fun writePointer(modulesRoot: File, moduleId: String?, current: String?, previous: String?) {
+        for (version in listOfNotNull(current, previous)) {
+            if (!isValidVersion(version)) throw ModuleFileException(ERR_UNSAFE_PATH, "Invalid version.")
+        }
+        fun quoted(version: String?) = if (version == null) "null" else "\"$version\""
+        val json = "{\"current\":${quoted(current)},\"previous\":${quoted(previous)}}"
+        writeFileAtomic(File(resolveDirectChild(modulesRoot, moduleId), "pointer.json"), json.toByteArray(Charsets.UTF_8))
+    }
+
+    fun readPointer(modulesRoot: File, moduleId: String?): Pair<String?, String?> {
+        val file = File(resolveDirectChild(modulesRoot, moduleId), "pointer.json")
+        if (!file.isFile) return null to null
+        val json = file.readText(Charsets.UTF_8)
+        return WorkerJson.getString(json, "current") to WorkerJson.getString(json, "previous")
+    }
+
     fun requiredSpace(sizeBytes: Long): Long =
         if (sizeBytes <= 0L) 0L else sizeBytes + minOf(sizeBytes / 10L, MAX_SPARE_BYTES)
 

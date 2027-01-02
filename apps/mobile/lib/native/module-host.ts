@@ -104,6 +104,10 @@ export interface NativeModuleHostBridge {
   removeModuleVersion(moduleId: string, version: string): Promise<void>;
   removeModuleAll(moduleId: string): Promise<void>;
   removeStaging(moduleId: string, version: string): Promise<void>;
+  promoteStaging(moduleId: string, version: string): Promise<void>;
+  hasModuleVersion(moduleId: string, version: string): Promise<boolean>;
+  writeModulePointer(moduleId: string, current: string | null, previous: string | null): Promise<void>;
+  readModulePointer(moduleId: string): Promise<{ current: string | null; previous: string | null }>;
   removeModel(modelKey: string): Promise<void>;
   removeGalleryImage(fileName: string): Promise<void>;
   listGalleryFiles?(): Promise<NativeGalleryFileEntry[]>;

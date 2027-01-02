@@ -588,6 +588,44 @@ class LodnarbModuleHostModule(reactContext: ReactApplicationContext) : ReactCont
         }
     }
 
+    private fun moduleFiles(promise: Promise, block: () -> Any?) {
+        transferExecutor.execute {
+            try {
+                promise.resolve(block())
+            } catch (e: ModuleFileException) {
+                promise.reject(e.code, e.message, e)
+            } catch (e: Throwable) {
+                promise.reject("MODULE_FILES_FAILED", e.message, e)
+            }
+        }
+    }
+
+    @ReactMethod
+    fun promoteStaging(moduleId: String, version: String, promise: Promise) = moduleFiles(promise) {
+        ModuleFileInstaller.promoteStaging(modulesRootDir(), moduleId, version)
+        null
+    }
+
+    @ReactMethod
+    fun hasModuleVersion(moduleId: String, version: String, promise: Promise) = moduleFiles(promise) {
+        ModuleFileInstaller.hasVersion(modulesRootDir(), moduleId, version)
+    }
+
+    @ReactMethod
+    fun writeModulePointer(moduleId: String, current: String?, previous: String?, promise: Promise) = moduleFiles(promise) {
+        ModuleFileInstaller.writePointer(modulesRootDir(), moduleId, current, previous)
+        null
+    }
+
+    @ReactMethod
+    fun readModulePointer(moduleId: String, promise: Promise) = moduleFiles(promise) {
+        val (current, previous) = ModuleFileInstaller.readPointer(modulesRootDir(), moduleId)
+        Arguments.createMap().apply {
+            putString("current", current)
+            putString("previous", previous)
+        }
+    }
+
     @ReactMethod
     fun removeModel(modelKey: String, promise: Promise) {
         try {
