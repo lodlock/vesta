@@ -100,4 +100,29 @@ describe("Brief 090: AddOnThemeCard UI", () => {
     const replaceText = tree!.root.findAllByType(Text).map((n) => String(n.props.children)).join("\n");
     expect(replaceText).toMatch(/replace/i);
   });
+
+  it("shows an unusable stored theme as not usable with a disabled select button and Remove", async () => {
+    mockConfig["addon_pte_themes_v1"] = JSON.stringify({
+      version: 1,
+      activeThemeId: "custom.bad",
+      imported: [{ id: "custom.bad", rawJson: "{broken" }],
+    });
+    resetAddonThemeStoreForTests();
+    await useAddonThemeStore.getState().hydrate();
+
+    await act(async () => {
+      tree = renderer.create(<AddOnThemeCard />);
+    });
+    const text = tree!.root.findAllByType(Text).map((n) => String(n.props.children)).join("\n");
+    expect(text).toContain("custom.bad");
+    expect(text).toMatch(/not usable/i);
+    const selectBtn = tree!.root.findByProps({ testID: "addon-theme-select-custom.bad" });
+    expect(selectBtn.props.disabled).toBe(true);
+    expect(tree!.root.findAllByProps({ testID: "addon-theme-remove-custom.bad" }).length).toBeGreaterThan(0);
+
+    await act(async () => {
+      await tree!.root.findByProps({ testID: "addon-theme-remove-custom.bad" }).props.onPress();
+    });
+    expect(tree!.root.findAllByProps({ testID: "addon-theme-remove-custom.bad" })).toHaveLength(0);
+  });
 });

@@ -1578,6 +1578,7 @@ export const EN = {
   "addonTheme.activeLabel": "Active theme: {name}",
   "addonTheme.origin.builtin": "LODNARB built-in",
   "addonTheme.origin.imported": "Imported",
+  "addonTheme.origin.unusable": "Not usable",
   "addonTheme.action.import": "Import from file",
   "addonTheme.action.export": "Export to file",
   "addonTheme.action.restoreDefault": "Restore LODNARB's own",

@@ -8,7 +8,7 @@ import { useRouter } from "expo-router";
 import { createDefaultComponentRegistry } from "@postcog/components-react-native";
 import type { ActionHandler, AppStateMap, ConfirmationRequest } from "@postcog/core";
 import { HostedPage } from "../components/music/HostedPage";
-import { useAddonThemeStore } from "../lib/pte-theme/store";
+import { resolveThemeAppearance, useAddonThemeStore } from "../lib/pte-theme/store";
 import {
   IMAGES_ACTION_PREFIX,
   IMAGES_SCREEN_MAIN,
@@ -223,7 +223,7 @@ export default function ImagesScreen() {
           definition={resolved.definition}
           hostId="lodnarb"
           profileId="default"
-          appearance="dark"
+          appearance={resolveThemeAppearance(activeTheme, "light")}
           theme={activeTheme}
           actionPrefixes={ACTION_PREFIXES}
           handlers={handlers}

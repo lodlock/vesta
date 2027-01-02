@@ -147,12 +147,14 @@ export function AddOnThemeCard() {
         {themes.map((entry) => {
           const isActive = entry.id === activeThemeId;
           const isBuiltin = entry.id === LODNARB_PTE_THEME.id || entry.origin !== "imported";
+          const isUsable = entry.usable !== false;
           return (
             <View key={entry.id} style={styles.listRow}>
               <Pressable
                 style={[styles.themeChoice, isActive && styles.themeChoiceActive]}
                 accessibilityRole="button"
-                accessibilityState={{ selected: isActive }}
+                accessibilityState={{ selected: isActive, disabled: !isUsable }}
+                disabled={!isUsable}
                 testID={`addon-theme-select-${entry.id}`}
                 onPress={() => {
                   setLocalError("");
@@ -164,7 +166,13 @@ export function AddOnThemeCard() {
                   {entry.name}
                 </Text>
                 <Text style={styles.themeOrigin}>
-                  {isBuiltin ? t("addonTheme.origin.builtin") : t("addonTheme.origin.imported")}
+                  {!isUsable
+                    ? entry.reason
+                      ? `${t("addonTheme.origin.unusable")} · ${entry.reason}`
+                      : t("addonTheme.origin.unusable")
+                    : isBuiltin
+                      ? t("addonTheme.origin.builtin")
+                      : t("addonTheme.origin.imported")}
                 </Text>
               </Pressable>
               {!isBuiltin ? (

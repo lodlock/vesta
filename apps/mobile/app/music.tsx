@@ -41,7 +41,7 @@ import {
   translateMusicKey,
 } from "../lib/music/template";
 import type { MusicAbcConvertResult, MusicSongTags } from "../lib/music/engine";
-import { useAddonThemeStore } from "../lib/pte-theme/store";
+import { resolveThemeAppearance, useAddonThemeStore } from "../lib/pte-theme/store";
 import { semanticSamplingPresetForMode, type MusicModelId, type MusicNumericSettingKey, type MusicSongRecord } from "../lib/music/types";
 import { t } from "../lib/strings";
 import { colors, radii, spacing, typography } from "../lib/theme";
@@ -934,7 +934,7 @@ export default function MusicScreen() {
         definition={MUSIC_UI_TEMPLATE}
         hostId="lodnarb"
         profileId="default"
-        appearance="light"
+        appearance={resolveThemeAppearance(activeTheme, "light")}
         theme={activeTheme}
         actionPrefixes={ACTION_PREFIXES}
         handlers={handlers}

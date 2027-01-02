@@ -29,9 +29,24 @@ export async function pickThemeJsonFile(): Promise<PickThemeFileResult> {
     if (!asset?.uri) {
       return { ok: false, cancelled: false, errorMessage: t("addonTheme.error.readFailed") };
     }
+    const deleteCachedCopy = async (): Promise<void> => {
+      if (asset.uri.startsWith("file://") && FileSystem.cacheDirectory) {
+        const prefix = `${FileSystem.cacheDirectory.replace(/\/+$/, "")}/DocumentPicker/`;
+        if (asset.uri.startsWith(prefix)) {
+          await FileSystem.deleteAsync(asset.uri, { idempotent: true }).catch(() => {});
+        }
+      }
+    };
     if (typeof asset.size === "number" && asset.size > MAX_THEME_FILE_BYTES) {
-      await FileSystem.deleteAsync(asset.uri, { idempotent: true }).catch(() => {});
+      await deleteCachedCopy();
       return { ok: false, cancelled: false, errorMessage: t("addonTheme.error.tooLarge") };
+    }
+    if (typeof asset.size !== "number") {
+      const info = await FileSystem.getInfoAsync(asset.uri);
+      if (info.exists && typeof info.size === "number" && info.size > MAX_THEME_FILE_BYTES) {
+        await deleteCachedCopy();
+        return { ok: false, cancelled: false, errorMessage: t("addonTheme.error.tooLarge") };
+      }
     }
     let rawJson: string;
     try {
@@ -39,12 +54,7 @@ export async function pickThemeJsonFile(): Promise<PickThemeFileResult> {
         encoding: FileSystem.EncodingType.UTF8,
       });
     } finally {
-      if (asset.uri.startsWith("file://") && FileSystem.cacheDirectory) {
-        const prefix = `${FileSystem.cacheDirectory.replace(/\/+$/, "")}/DocumentPicker/`;
-        if (asset.uri.startsWith(prefix)) {
-          await FileSystem.deleteAsync(asset.uri, { idempotent: true }).catch(() => {});
-        }
-      }
+      await deleteCachedCopy();
     }
     return { ok: true, rawJson, fileName: asset.name ?? "theme.json" };
   } catch {
