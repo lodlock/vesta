@@ -360,6 +360,16 @@ def main():
         rc_exit = p_exit.wait(timeout=5)
         assert rc_exit == 0, f"X2: expected clean exit 0 despite module atexit handler, got {rc_exit}"
 
+        # 12. M3: out-of-bounds blob offset/length from module returns an error, never a result
+        p_oob = run_worker_session(worker_bin, dir_v1, m1["entryLibrary"])
+        load_module(p_oob, dir_v1, m1["entryLibrary"])
+        hdr_oob, _, _ = generate_image(
+            p_oob, 11, {"width": 64, "height": 64, "steps": 1, "seed": 42, "step_delay_ms": 0, "trigger_oob_blob": True}
+        )
+        assert hdr_oob["status"] != 0 and hdr_oob["blobBytes"] == 0, f"M3: expected error and 0 bytes, got {hdr_oob}"
+        send_json(p_oob.stdin, MSG_SHUTDOWN, {})
+        p_oob.wait(timeout=5)
+
         print("WORKER_E2E_PASS", json.dumps({"v1_sha256": sha_v1[:16], "v2_sha256": sha_v2[:16]}))
     finally:
         cleanup_ro_dir(tmp)

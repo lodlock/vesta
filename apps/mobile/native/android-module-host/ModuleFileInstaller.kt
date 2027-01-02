@@ -48,6 +48,9 @@ internal object ModuleFileInstaller {
     const val ERR_UNSAFE_PATH = "MODULE_UNSAFE_PATH"
     const val ERR_INVALID_PACKAGE = "MODULE_INVALID_PACKAGE"
     const val ERR_DOWNLOAD_FAILED = "MODULE_DOWNLOAD_FAILED"
+    const val ERR_INVALID_OUTPUT = "MODULE_INVALID_OUTPUT"
+    // M2: Bound manifest.json, layout, and license entries read into memory before user approval.
+    const val MAX_METADATA_BYTES = 1L * 1024L * 1024L
 
     private const val BLOCK_BYTES = 1 shl 20 // 1 MiB
     private const val MAX_SPARE_BYTES = 1_000_000_000L // 1 GB
@@ -246,6 +249,104 @@ internal object ModuleFileInstaller {
     private val PNG_SIGNATURE = byteArrayOf(
         0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
     )
+
+    /**
+     * M4: Validates PNG bytes directly in memory before writing to disk.
+     * Checks PNG signature, IHDR dimensions, chunk bounds, and zero-length IEND at exact EOF.
+     */
+    fun inspectCompletePngBytes(bytes: ByteArray): Pair<Int, Int>? {
+        if (bytes.size < 8 + 25 + 12) return null
+        for (i in 0 until 8) {
+            if (bytes[i] != PNG_SIGNATURE[i]) return null
+        }
+        fun readU32Be(off: Int): Long =
+            ((bytes[off].toLong() and 0xFFL) shl 24) or
+                ((bytes[off + 1].toLong() and 0xFFL) shl 16) or
+                ((bytes[off + 2].toLong() and 0xFFL) shl 8) or
+                (bytes[off + 3].toLong() and 0xFFL)
+        var width = 0
+        var height = 0
+        var sawIhdr = false
+        var pos = 8L
+        val len = bytes.size.toLong()
+        while (pos + 12L <= len) {
+            val chunkLen = readU32Be(pos.toInt())
+            val typeOff = pos.toInt() + 4
+            val type = String(bytes, typeOff, 4, Charsets.US_ASCII)
+            val nextPos = pos + 12L + chunkLen
+            if (nextPos > len) return null
+            if (!sawIhdr) {
+                if (type != "IHDR" || chunkLen != 13L) return null
+                width = readU32Be(typeOff + 4).toInt()
+                height = readU32Be(typeOff + 8).toInt()
+                if (width <= 0 || height <= 0) return null
+                sawIhdr = true
+            } else if (type == "IEND") {
+                return if (chunkLen == 0L && nextPos == len) width to height else null
+            }
+            pos = nextPos
+        }
+        return null
+    }
+
+    /**
+     * M4: Ensures status == 0 carries real image data (refusing empty / FD-only / incomplete PNGs),
+     * converts `application/x-lodnarb-rgb8` to PNG, writes atomically, and confirms completeness.
+     */
+    fun writeValidatedImageOutput(
+        status: Int,
+        mimeType: String,
+        blob: ByteArray,
+        outFile: File,
+    ): Pair<Int, Int> {
+        if (status != 0) {
+            throw ModuleFileException(ERR_INVALID_OUTPUT, "Image job did not succeed (status=$status).")
+        }
+        if (blob.isEmpty()) {
+            throw ModuleFileException(ERR_INVALID_OUTPUT, "Module returned no image data.")
+        }
+        val outBytes = when {
+            mimeType == "application/x-lodnarb-rgb8" && outFile.name.endsWith(".png", ignoreCase = true) ->
+                RawImagePngEncoder.encodeLrgbToPng(blob)
+            mimeType == "image/png" || outFile.name.endsWith(".png", ignoreCase = true) ->
+                blob
+            else ->
+                throw ModuleFileException(ERR_INVALID_OUTPUT, "Unsupported image output type: $mimeType")
+        }
+        val dims = inspectCompletePngBytes(outBytes)
+            ?: throw ModuleFileException(ERR_INVALID_OUTPUT, "Module output is not a complete PNG image.")
+        writeFileAtomic(outFile, outBytes)
+        return inspectCompletePng(outFile) ?: dims
+    }
+
+    /**
+     * M2: Reads a text entry from [zip] enforcing [maxBytes] both against the central
+     * directory entry size and while streaming bytes (protects against spoofed sizes).
+     */
+    fun readZipEntryTextBounded(
+        zip: ZipFile,
+        entry: java.util.zip.ZipEntry,
+        maxBytes: Long = MAX_METADATA_BYTES,
+    ): String {
+        if (entry.size > maxBytes) {
+            throw ModuleFileException(ERR_INVALID_PACKAGE, "Archive entry exceeds size limit: ${entry.name}")
+        }
+        val out = java.io.ByteArrayOutputStream()
+        val buf = ByteArray(8192)
+        var total = 0L
+        zip.getInputStream(entry).use { input ->
+            while (true) {
+                val n = input.read(buf)
+                if (n <= 0) break
+                total += n.toLong()
+                if (total > maxBytes) {
+                    throw ModuleFileException(ERR_INVALID_PACKAGE, "Archive entry exceeds size limit: ${entry.name}")
+                }
+                out.write(buf, 0, n)
+            }
+        }
+        return String(out.toByteArray(), Charsets.UTF_8)
+    }
 
     /**
      * Brief 089 (3): Validates that [file] is a complete PNG (signature, valid IHDR,
@@ -582,7 +683,8 @@ internal object ModuleFileInstaller {
                 }
                 val manifestEntry = zip.getEntry("manifest.json")
                     ?: throw ModuleFileException(ERR_INVALID_PACKAGE, "Package missing manifest.json.")
-                val manifestJson = zip.getInputStream(manifestEntry).bufferedReader(Charsets.UTF_8).use { it.readText() }
+                // M2: Enforce bounded read on manifest.json before the user has agreed.
+                val manifestJson = readZipEntryTextBounded(zip, manifestEntry, MAX_METADATA_BYTES)
                 val id = WorkerJson.getString(manifestJson, "id")
                     ?: throw ModuleFileException(ERR_INVALID_PACKAGE, "Manifest missing id.")
                 val version = WorkerJson.getString(manifestJson, "version")
@@ -604,6 +706,14 @@ internal object ModuleFileInstaller {
                 }
                 // Parse declared files BEFORE writing anything to disk.
                 val declared = parseManifestFiles(manifestJson)
+                // M2: Enforce bounded reads on layout and license files read into memory.
+                val licenseFile = WorkerJson.getString(manifestJson, "licenseFile")
+                for (metaPath in listOfNotNull(layoutFile, licenseFile)) {
+                    val metaEntry = zip.getEntry(metaPath)
+                    if (metaEntry != null) {
+                        readZipEntryTextBounded(zip, metaEntry, MAX_METADATA_BYTES)
+                    }
+                }
                 stagingDir.mkdirs()
 
                 // Extract manifest.json read-only

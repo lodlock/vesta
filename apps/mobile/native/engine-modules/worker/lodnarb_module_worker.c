@@ -386,24 +386,112 @@ static uint64_t host_mem_budget_bytes(void *ctx) {
     return total > 0 ? total : 0;
 }
 
+static pthread_mutex_t g_alloc_mu = PTHREAD_MUTEX_INITIALIZER;
+struct alloc_rec {
+    uintptr_t addr;
+    size_t size;
+    struct alloc_rec *next;
+};
+static struct alloc_rec *g_alloc_head = NULL;
+
+static void alloc_track_add(void *ptr, size_t size) {
+    if (!ptr) return;
+    struct alloc_rec *r = (struct alloc_rec *)malloc(sizeof(struct alloc_rec));
+    if (!r) return;
+    r->addr = (uintptr_t)ptr;
+    r->size = size;
+    pthread_mutex_lock(&g_alloc_mu);
+    r->next = g_alloc_head;
+    g_alloc_head = r;
+    pthread_mutex_unlock(&g_alloc_mu);
+}
+
+static void alloc_track_update(uintptr_t old_addr, void *new_ptr, size_t new_size) {
+    pthread_mutex_lock(&g_alloc_mu);
+    struct alloc_rec **pp = &g_alloc_head;
+    while (*pp) {
+        if ((*pp)->addr == old_addr) {
+            if (!new_ptr || new_size == 0) {
+                struct alloc_rec *dead = *pp;
+                *pp = dead->next;
+                free(dead);
+            } else {
+                (*pp)->addr = (uintptr_t)new_ptr;
+                (*pp)->size = new_size;
+            }
+            pthread_mutex_unlock(&g_alloc_mu);
+            return;
+        }
+        pp = &((*pp)->next);
+    }
+    pthread_mutex_unlock(&g_alloc_mu);
+    if (new_ptr && new_size > 0) alloc_track_add(new_ptr, new_size);
+}
+
+static void alloc_track_remove(void *ptr) {
+    if (!ptr) return;
+    uintptr_t addr = (uintptr_t)ptr;
+    pthread_mutex_lock(&g_alloc_mu);
+    struct alloc_rec **pp = &g_alloc_head;
+    while (*pp) {
+        if ((*pp)->addr == addr) {
+            struct alloc_rec *dead = *pp;
+            *pp = dead->next;
+            free(dead);
+            break;
+        }
+        pp = &((*pp)->next);
+    }
+    pthread_mutex_unlock(&g_alloc_mu);
+}
+
+/* M3: Returns true and sets *out_size if ptr is an active allocation from g_allocator. */
+static bool alloc_lookup_size(const void *ptr, size_t *out_size) {
+    if (!ptr) return false;
+    uintptr_t addr = (uintptr_t)ptr;
+    bool found = false;
+    pthread_mutex_lock(&g_alloc_mu);
+    for (struct alloc_rec *r = g_alloc_head; r; r = r->next) {
+        if (r->addr == addr) {
+            if (out_size) *out_size = r->size;
+            found = true;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&g_alloc_mu);
+    return found;
+}
+
 static void *mod_alloc(void *ctx, size_t size, size_t alignment) {
     (void)ctx;
     if (size == 0) return NULL;
-    if (alignment <= sizeof(void *)) return malloc(size);
     void *ptr = NULL;
-    if (posix_memalign(&ptr, alignment < sizeof(void *) ? sizeof(void *) : alignment, size) != 0) {
+    if (alignment <= sizeof(void *)) {
+        ptr = malloc(size);
+    } else if (posix_memalign(&ptr, alignment < sizeof(void *) ? sizeof(void *) : alignment, size) != 0) {
         return NULL;
     }
+    if (ptr) alloc_track_add(ptr, size);
     return ptr;
 }
 
 static void *mod_realloc(void *ctx, void *ptr, size_t new_size, size_t alignment) {
     (void)ctx; (void)alignment;
-    return realloc(ptr, new_size);
+    if (!ptr) return mod_alloc(ctx, new_size, alignment);
+    if (new_size == 0) {
+        alloc_track_remove(ptr);
+        free(ptr);
+        return NULL;
+    }
+    uintptr_t old_addr = (uintptr_t)ptr;
+    void *np = realloc(ptr, new_size);
+    if (np) alloc_track_update(old_addr, np, new_size);
+    return np;
 }
 
 static void mod_free(void *ctx, void *ptr) {
     (void)ctx;
+    alloc_track_remove(ptr);
     free(ptr);
 }
 
@@ -702,8 +790,19 @@ static void *run_job_thread(void *arg) {
     const uint8_t *blob_ptr = NULL;
     if (rc == LODNARB_V2_OK && res.output.kind == LODNARB_BLOB_MEMORY &&
         res.output.data != NULL && res.output.length > 0 && res.output.length <= LMIP_MAX_FRAME_BYTES) {
-        blob_ptr = (const uint8_t *)res.output.data + res.output.offset;
-        blob_bytes = res.output.length;
+        /* M3: Verify offset + length stay strictly within the allocator's recorded size. */
+        size_t alloc_size = 0;
+        if (!alloc_lookup_size(res.output.data, &alloc_size) ||
+            res.output.offset > (uint64_t)alloc_size ||
+            res.output.length > (uint64_t)alloc_size - res.output.offset) {
+            res.status = LODNARB_V2_ERR_INVALID_ARG;
+            snprintf(res.error_utf8, sizeof(res.error_utf8), "Output blob range exceeds allocation");
+            blob_ptr = NULL;
+            blob_bytes = 0;
+        } else {
+            blob_ptr = (const uint8_t *)res.output.data + res.output.offset;
+            blob_bytes = res.output.length;
+        }
     }
 
     char mime_esc[128], meta_esc[1024], err_esc[1024];

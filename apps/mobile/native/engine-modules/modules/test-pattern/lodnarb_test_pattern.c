@@ -204,6 +204,9 @@ static int32_t tp_execute(const lodnarb_job_v2 *job, lodnarb_job_result_v2 *out)
         atexit(tp_atexit_boom);
     }
 
+    int trigger_oob_blob = (strstr(job->request_json, "\"trigger_oob_blob\": true") != NULL ||
+                            strstr(job->request_json, "\"trigger_oob_blob\":true") != NULL);
+
     int64_t width = 256, height = 256, steps = 8, seed = 42, delay_ms = 20;
     get_i64(job->request_json, "width", &width);
     get_i64(job->request_json, "height", &height);
@@ -308,7 +311,7 @@ static int32_t tp_execute(const lodnarb_job_v2 *job, lodnarb_job_result_v2 *out)
     out->output.kind = LODNARB_BLOB_MEMORY;
     out->output.fd = -1;
     out->output.data = buf;
-    out->output.offset = 0;
+    out->output.offset = trigger_oob_blob ? 16u : 0u;
     out->output.length = (uint64_t)total_bytes;
     snprintf(out->output.mime_type, sizeof(out->output.mime_type), "application/x-lodnarb-rgb8");
     snprintf(out->output.meta_json, sizeof(out->output.meta_json),

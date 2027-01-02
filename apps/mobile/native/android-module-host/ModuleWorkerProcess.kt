@@ -371,7 +371,10 @@ internal class ModuleWorkerProcess(
             ModuleWorkerProtocol.writeJson(proc.outputStream, ModuleWorkerProtocol.TYPE_GENERATE, payload)
             var pendingHeader: String? = null
             var expectedBlobBytes = 0L
-            val blobOut = ByteArrayOutputStream()
+            // M1: Allocate a single exact-sized ByteArray once RESULT_HEADER declares blobBytes
+            // (never grow a ByteArrayOutputStream + copy it via toByteArray()).
+            var blobBuf: ByteArray? = null
+            var blobReceived = 0
 
             while (true) {
                 val frame = ModuleWorkerProtocol.readFrame(proc.inputStream)
@@ -394,11 +397,22 @@ internal class ModuleWorkerProcess(
                         )
                     }
                     ModuleWorkerProtocol.TYPE_RESULT_HEADER -> {
+                        if (pendingHeader != null) {
+                            throw ModuleWorkerException(ERR_PROTOCOL, "Received duplicate RESULT_HEADER.")
+                        }
                         val text = String(frame.payload, StandardCharsets.UTF_8)
                         expectedBlobBytes = WorkerJson.getLong(text, "blobBytes")
-                        if (expectedBlobBytes <= 0L) {
+                        if (expectedBlobBytes < 0L || expectedBlobBytes > MAX_BLOB_BYTES) {
+                            throw ModuleWorkerException(
+                                ERR_PROTOCOL,
+                                "Declared blob size ($expectedBlobBytes bytes) exceeds limit ($MAX_BLOB_BYTES bytes).",
+                            )
+                        }
+                        if (expectedBlobBytes == 0L) {
                             return parseResult(text, ByteArray(0), jobId)
                         }
+                        blobBuf = ByteArray(expectedBlobBytes.toInt())
+                        blobReceived = 0
                         pendingHeader = text
                     }
                     ModuleWorkerProtocol.TYPE_RESULT_BLOB -> {
@@ -406,9 +420,18 @@ internal class ModuleWorkerProcess(
                             ERR_PROTOCOL,
                             "Received RESULT_BLOB without RESULT_HEADER.",
                         )
-                        blobOut.write(frame.payload)
-                        if (blobOut.size().toLong() >= expectedBlobBytes) {
-                            return parseResult(hdr, blobOut.toByteArray(), jobId)
+                        val buf = blobBuf ?: throw ModuleWorkerException(ERR_PROTOCOL, "Missing blob buffer.")
+                        val remaining = expectedBlobBytes - blobReceived.toLong()
+                        if (frame.payload.size.toLong() > remaining) {
+                            throw ModuleWorkerException(
+                                ERR_PROTOCOL,
+                                "Received more blob bytes than declared ($expectedBlobBytes).",
+                            )
+                        }
+                        System.arraycopy(frame.payload, 0, buf, blobReceived, frame.payload.size)
+                        blobReceived += frame.payload.size
+                        if (blobReceived.toLong() == expectedBlobBytes) {
+                            return parseResult(hdr, buf, jobId)
                         }
                     }
                     ModuleWorkerProtocol.TYPE_ERROR -> {
@@ -642,6 +665,8 @@ internal class ModuleWorkerProcess(
         const val ERR_CANCELLED = "MODULE_CANCELLED"
         const val ERR_TIMEOUT = "MODULE_TIMEOUT"
         const val ERR_PROTOCOL = "MODULE_PROTOCOL_ERROR"
+        // M1: Bound declared image result size to generously fit max allowed 1024x1024 image output.
+        const val MAX_BLOB_BYTES = 16L * 1024L * 1024L
         const val DEFAULT_CANCEL_GRACE_MS = 10_000L
         const val DEFAULT_LOAD_TIMEOUT_MS = 30_000L
         const val DEFAULT_UNLOAD_TIMEOUT_MS = 5_000L

@@ -651,16 +651,11 @@ class LodnarbModuleHostModule(reactContext: ReactApplicationContext) : ReactCont
                     emitEvent("LodnarbModuleProgress", ev)
                 }
 
-                if (res.status == 0 && res.blob.isNotEmpty()) {
+                if (res.status == 0) {
+                    // M4: Refuse status=0 with no data or FD-only output; success means a complete PNG is on disk.
                     val outFile = File(outputPath)
                     outFile.parentFile?.mkdirs()
-                    val outBytes = if (res.mimeType == "application/x-lodnarb-rgb8" && outputPath.endsWith(".png", ignoreCase = true)) {
-                        RawImagePngEncoder.encodeLrgbToPng(res.blob)
-                    } else {
-                        res.blob
-                    }
-                    // Brief 089 (2): Write to a temp file in the same folder, sync, and rename into place.
-                    ModuleFileInstaller.writeFileAtomic(outFile, outBytes)
+                    ModuleFileInstaller.writeValidatedImageOutput(res.status, res.mimeType, res.blob, outFile)
                 }
 
                 val out = Arguments.createMap().apply {
