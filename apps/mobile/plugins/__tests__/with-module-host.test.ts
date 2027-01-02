@@ -44,6 +44,11 @@ describe("with-module-host plugin (R1)", () => {
     }
   });
 
+  it("copies every Kotlin test there is, so none is left out unnoticed", () => {
+    const onDisk = fs.readdirSync(path.join(__dirname, "../../native/android-module-host/test")).filter((f) => f.endsWith(".kt"));
+    expect([...plugin.KOTLIN_TESTS].sort()).toEqual(onDisk.sort());
+  });
+
   it("gradle block checks liblodnarb_module_worker.so is packaged", () => {
     const block = plugin.gradleBlock();
     expect(block).toContain("useLegacyPackaging = true");
