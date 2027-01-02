@@ -1678,7 +1678,7 @@ export const EN = {
   "modules.rollback": "Go back to {version}",
   "modules.remove": "Remove",
   "modules.removeTitle": "Remove module",
-  "modules.removeBody": "Remove {id} version {version} from this phone?",
+  "modules.removeBody": "Remove {id} ({versions}) from this phone?",
   "modules.cancel": "Cancel",
   "modules.warning.title": "Install unverified module?",
   "modules.warning.body":
@@ -1692,7 +1692,7 @@ export const EN = {
   "modules.removeFailed": "Could not remove module: {reason}",
   "modules.removeKeepModels": "Remove module only (keep models)",
   "modules.removeDeleteModels": "Remove module and models",
-  "modules.removeModelsPrompt": "Remove {id} version {version} from this phone? Models stay unless you choose to remove them too.",
+  "modules.removeModelsPrompt": "Remove {id} ({versions}) from this phone? Models stay unless you choose to remove them too.",
   "modules.alreadyInstalled": "{id} {version} is already installed.",
   "modules.versionExists": "Version {version} is already installed with different contents. Use a new version number.",
   "images.status.stepsInvalid": "Steps must be a whole number from 1 to 100.",

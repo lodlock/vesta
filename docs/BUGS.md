@@ -5245,11 +5245,21 @@ got the new notice. The banner for a chat with its own model was not looked at t
 **Status:** Fixed in code; not seen on a phone. Seen on a phone in 0.4.1.24864 (2027-01-01).
 
 ### 191. No module could be installed
-**Status:** Fixed in code, Jest and Kotlin tests; not seen on a phone yet. Seen on a phone in 0.4.1.24864 (2027-01-02).
+**Status:** Fixed; seen on a phone in 0.4.1.25698 (2027-01-02): install, second version, back to the first, remove.
 
 - Every install ended with "Module check failed … makeDirectoryAsync … isn't writable". Modules live in `no_backup`, and
   Expo's file library creates nothing outside `files` and `cache`. The earlier tests replaced that library, so none saw it.
 - Moving a module to its place and noting which version is in use now happen in native code, like the other module files.
+
+### 192. Removing a module named one version and removed them all
+**Status:** Fixed in code; not seen on a phone. Seen on a phone in 0.4.1.25698 (2027-01-02).
+
+- Remove is meant to take every version. The question now names them all.
+
+### 193. While a picture is made, the page says "denoise (298/298)"
+**Status:** Open; belongs to the image module, not the app. Seen on a phone in 0.4.1.25698 (2027-01-02).
+
+- While its models load, the module reports the loaded parts as picture steps, so the progress looks finished at the start.
 
 ## Existing parked issues
 

@@ -97,6 +97,11 @@ export function recordRollback(state: ModuleRegistryState, id: string): ModuleRe
   };
 }
 
+/** Remove takes every installed version, so the question names them all. */
+export function removedVersionsText(entry: ModuleEntryState): string {
+  return Object.keys(entry.versions).sort().join(", ");
+}
+
 export function recordRemovedVersion(
   state: ModuleRegistryState,
   id: string,

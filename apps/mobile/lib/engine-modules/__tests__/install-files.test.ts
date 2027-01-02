@@ -59,7 +59,8 @@ jest.mock("../../native/module-host", () => ({
 }));
 
 /* eslint-disable import/first */
-import { createEmptyModuleRegistry } from "../registry";
+import { createEmptyModuleRegistry, removedVersionsText } from "../registry";
+import { t } from "../../strings";
 import { useModuleHostStore } from "../store";
 /* eslint-enable import/first */
 
@@ -95,6 +96,8 @@ describe("module files outside Expo's folders", () => {
     expect(await stage("1.0.0")).toMatchObject({ ok: true });
     expect(await stage("2.0.0")).toMatchObject({ ok: true });
     expect(mockDisk.pointer).toEqual({ current: "2.0.0", previous: "1.0.0" });
+    const versions = removedVersionsText(useModuleHostStore.getState().registry.modules[ID]!);
+    expect(t("modules.removeBody", { id: ID, versions })).toBe(`Remove ${ID} (1.0.0, 2.0.0) from this phone?`);
     expect(await useModuleHostStore.getState().rollback(ID)).toMatchObject({ ok: true });
     expect(mockDisk.pointer).toEqual({ current: "1.0.0", previous: "2.0.0" });
     expect(useModuleHostStore.getState().registry.modules[ID]?.currentVersion).toBe("1.0.0");

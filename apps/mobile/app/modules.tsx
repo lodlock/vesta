@@ -11,7 +11,7 @@ import {
   checkCatalogModuleStatus,
   resolveCatalogTrust,
 } from "../lib/engine-modules/catalog";
-import { listInstalledModules } from "../lib/engine-modules/registry";
+import { listInstalledModules, removedVersionsText } from "../lib/engine-modules/registry";
 import { useModuleHostStore } from "../lib/engine-modules/store";
 import { formatBytes } from "../lib/models/format";
 import { t } from "../lib/strings";
@@ -190,7 +190,7 @@ export default function ModulesScreen() {
                     if (active.modelsNeeded.length > 0) {
                       Alert.alert(
                         t("modules.removeTitle"),
-                        t("modules.removeModelsPrompt", { id: entry.id, version: active.version }),
+                        t("modules.removeModelsPrompt", { id: entry.id, versions: removedVersionsText(entry) }),
                         [
                           { text: t("modules.cancel"), style: "cancel" },
                           {
@@ -207,7 +207,7 @@ export default function ModulesScreen() {
                     } else {
                       Alert.alert(
                         t("modules.removeTitle"),
-                        t("modules.removeBody", { id: entry.id, version: active.version }),
+                        t("modules.removeBody", { id: entry.id, versions: removedVersionsText(entry) }),
                         [
                           { text: t("modules.cancel"), style: "cancel" },
                           {
