@@ -34,6 +34,7 @@ const KOTLIN_TESTS = Object.freeze([
   "RawImagePngEncoderTest.kt",
   "ImageAtomicWriteTest.kt",
   "Round2M1M2M4Test.kt",
+  "CatalogHttpsTest.kt",
 ]);
 const JAVA_DIR = "app/src/main/java/com/postcog/lodnarb";
 const TEST_DIR = "app/src/test/java/com/postcog/lodnarb";

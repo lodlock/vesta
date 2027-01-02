@@ -6,7 +6,28 @@ import * as FileSystem from "expo-file-system/legacy";
 import { create } from "zustand";
 import { getConfig, setConfig } from "../storage/database";
 import musicEnginePins from "../../plugins/music-engine-hashes.json";
+import builtInCatalogJson from "../../assets/module-catalog.json";
 import { resolveHostDspInterfaceSha256, validateModuleManifest } from "./manifest";
+import {
+  CATALOG_CACHE_CONFIG_KEY,
+  CATALOG_SOURCES_CONFIG_KEY,
+  CatalogError,
+  OFFICIAL_SOURCE_ID,
+  OFFICIAL_SOURCE_NAME,
+  createDefaultCatalogSources,
+  fetchCatalogIndex,
+  fetchExploreDetails,
+  parseCatalogIndex,
+  parseCatalogSources,
+  shouldReplaceCachedCatalog,
+  validateSourceUrl,
+  verifyDownloadedPackageMatchesEntry,
+  type CachedCatalogRecord,
+  type CatalogModuleEntry,
+  type CatalogRelease,
+  type CatalogSource,
+  type ExploreDetails,
+} from "./catalog";
 import { emit as emitDiag } from "../diagnostics/event-log";
 import { RealChatEngineSuspender, type ChatSuspendToken } from "../music/chat-suspender";
 import {
@@ -241,6 +262,24 @@ export interface ModuleHostStoreState {
   modelStates: Record<string, ModelDownloadState>;
   activeModuleLayoutJson: string | null;
 
+  // Brief 095: Offline-first module catalog state (never fetched automatically).
+  catalogSources: CatalogSource[];
+  catalogCache: Record<string, CachedCatalogRecord>;
+  catalogChecking: boolean;
+  catalogErrors: Record<string, string>;
+  exploreDetails: Record<string, ExploreDetails>;
+  exploreLoading: Record<string, boolean>;
+  exploreErrors: Record<string, string>;
+  packageDownloads: Record<string, ModelDownloadState>;
+  pendingCatalogInstall: {
+    sourceId: string;
+    sourceName: string;
+    expectedId: string;
+    expectedVersion: string;
+    expectedSha256: string;
+    expectedSize: number;
+  } | null;
+
   imageSettings: ImageSettings;
   gallery: ImageGalleryItem[];
   galleryReadFailed: boolean;
@@ -262,6 +301,19 @@ export interface ModuleHostStoreState {
   importModelFile(model: ModuleModelSpec, uri: string): Promise<boolean>;
   startModelDownload(model: ModuleModelSpec): Promise<void>;
   cancelModelDownload(model: ModuleModelSpec): Promise<void>;
+
+  checkCatalog(): Promise<void>;
+  loadExploreDetails(sourceId: string, entry: CatalogModuleEntry): Promise<void>;
+  addCatalogSource(name: string, url: string): Promise<{ ok: boolean; error?: string }>;
+  toggleCatalogSource(sourceId: string, enabled: boolean): Promise<void>;
+  removeCatalogSource(sourceId: string): Promise<void>;
+  restoreDefaultCatalogSources(): Promise<void>;
+  downloadCatalogPackage(
+    source: CatalogSource,
+    entry: CatalogModuleEntry,
+    release: CatalogRelease,
+  ): Promise<boolean>;
+  cancelCatalogPackageDownload(sha256: string): Promise<void>;
 
   updateImageSettings(patch: Partial<ImageSettings>): void;
   resetImageSettings(): void;
@@ -314,6 +366,16 @@ export const useModuleHostStore = create<ModuleHostStoreState>((set, get) => ({
   modelStates: {},
   activeModuleLayoutJson: null,
 
+  catalogSources: createDefaultCatalogSources(),
+  catalogCache: {},
+  catalogChecking: false,
+  catalogErrors: {},
+  exploreDetails: {},
+  exploreLoading: {},
+  exploreErrors: {},
+  packageDownloads: {},
+  pendingCatalogInstall: null,
+
   imageSettings: { ...DEFAULT_IMAGE_SETTINGS },
   gallery: [],
   galleryReadFailed: false,
@@ -328,6 +390,40 @@ export const useModuleHostStore = create<ModuleHostStoreState>((set, get) => ({
   async load() {
     let registry = parseModuleRegistry(await readJsonConfig(MODULE_REGISTRY_CONFIG_KEY));
     const imageSettings = parseImageSettings(await readJsonConfig(IMAGES_SETTINGS_CONFIG_KEY));
+    // Brief 095: Load sources and cached catalogs offline-first — never hits the network.
+    const catalogSources = parseCatalogSources(await readJsonConfig(CATALOG_SOURCES_CONFIG_KEY));
+    const rawCache = await readJsonConfig(CATALOG_CACHE_CONFIG_KEY);
+    const catalogCache: Record<string, CachedCatalogRecord> = {};
+    if (rawCache && typeof rawCache === "object" && !Array.isArray(rawCache)) {
+      for (const [k, v] of Object.entries(rawCache as Record<string, unknown>)) {
+        if (!v || typeof v !== "object" || Array.isArray(v)) continue;
+        const rec = v as Partial<CachedCatalogRecord>;
+        if (typeof rec.sourceId !== "string" || typeof rec.sourceUrl !== "string") continue;
+        try {
+          catalogCache[k] = {
+            sourceId: rec.sourceId,
+            sourceUrl: rec.sourceUrl,
+            fetchedAt: typeof rec.fetchedAt === "number" ? rec.fetchedAt : 0,
+            index: parseCatalogIndex(rec.index),
+          };
+        } catch {
+          // Ignore unreadable cached catalog entry.
+        }
+      }
+    }
+    if (!catalogCache[OFFICIAL_SOURCE_ID]) {
+      try {
+        const bundled = parseCatalogIndex(builtInCatalogJson);
+        catalogCache[OFFICIAL_SOURCE_ID] = {
+          sourceId: OFFICIAL_SOURCE_ID,
+          sourceUrl: catalogSources.find((s) => s.id === OFFICIAL_SOURCE_ID)?.url ?? "",
+          fetchedAt: 0,
+          index: bundled,
+        };
+      } catch {
+        // Keep empty if bundled JSON fails to parse.
+      }
+    }
     const galleryRead = await readGalleryStrict();
     let gallery: ImageGalleryItem[] = galleryRead.ok ? galleryRead.items : get().gallery;
     let galleryReadFailed = false;
@@ -410,6 +506,8 @@ export const useModuleHostStore = create<ModuleHostStoreState>((set, get) => ({
                 usesHtp: mf.backends.includes("bestagon_htp") || mf.requiresExclusiveHtp,
                 minRamBytes: mf.minRamBytes,
                 modelsNeeded: [...(mf.modelsNeeded ?? [])],
+                ...(prevRec?.sourceId !== undefined ? { sourceId: prevRec.sourceId } : {}),
+                ...(prevRec?.sourceName !== undefined ? { sourceName: prevRec.sourceName } : {}),
               };
             } catch {
               // Skip unreadable/invalid manifest on disk.
@@ -462,17 +560,32 @@ export const useModuleHostStore = create<ModuleHostStoreState>((set, get) => ({
         });
       });
       subscribeModelTransferProgress((ev) => {
-        set((s) => ({
-          modelStates: {
-            ...s.modelStates,
-            [ev.modelId]: {
-              ...(s.modelStates[ev.modelId] ?? { status: "downloading", bytesWritten: 0, totalBytes: ev.totalBytes }),
-              status: "downloading",
-              bytesWritten: ev.bytesWritten,
-              totalBytes: ev.totalBytes > 0 ? ev.totalBytes : s.modelStates[ev.modelId]?.totalBytes ?? 0,
+        set((s) => {
+          if (s.packageDownloads[ev.modelId]) {
+            return {
+              packageDownloads: {
+                ...s.packageDownloads,
+                [ev.modelId]: {
+                  ...s.packageDownloads[ev.modelId]!,
+                  status: "downloading",
+                  bytesWritten: ev.bytesWritten,
+                  totalBytes: ev.totalBytes > 0 ? ev.totalBytes : s.packageDownloads[ev.modelId]!.totalBytes,
+                },
+              },
+            };
+          }
+          return {
+            modelStates: {
+              ...s.modelStates,
+              [ev.modelId]: {
+                ...(s.modelStates[ev.modelId] ?? { status: "downloading", bytesWritten: 0, totalBytes: ev.totalBytes }),
+                status: "downloading",
+                bytesWritten: ev.bytesWritten,
+                totalBytes: ev.totalBytes > 0 ? ev.totalBytes : s.modelStates[ev.modelId]?.totalBytes ?? 0,
+              },
             },
-          },
-        }));
+          };
+        });
       });
       subscribeModuleCancelAction(() => {
         void get().cancelImage();
@@ -539,6 +652,8 @@ export const useModuleHostStore = create<ModuleHostStoreState>((set, get) => ({
       modelsRoot,
       galleryRoot,
       registry,
+      catalogSources,
+      catalogCache,
       imageSettings,
       gallery,
       galleryReadFailed,
@@ -643,6 +758,14 @@ export const useModuleHostStore = create<ModuleHostStoreState>((set, get) => ({
         return { ok: false, rolledBack: true, error };
       }
 
+      const pendingCat = get().pendingCatalogInstall;
+      const matchedCat =
+        pendingCat &&
+        pendingCat.expectedId === inspection.manifest.id &&
+        pendingCat.expectedVersion === inspection.manifest.version &&
+        pendingCat.expectedSha256 === inspection.packageSha256.toLowerCase()
+          ? pendingCat
+          : null;
       const rec: InstalledVersionRecord = {
         id: inspection.manifest.id,
         version: inspection.manifest.version,
@@ -658,6 +781,8 @@ export const useModuleHostStore = create<ModuleHostStoreState>((set, get) => ({
         usesHtp: inspection.manifest.backends.includes("bestagon_htp") || inspection.manifest.requiresExclusiveHtp,
         minRamBytes: inspection.manifest.minRamBytes,
         modelsNeeded: [...(inspection.manifest.modelsNeeded ?? [])],
+        sourceId: matchedCat?.sourceId ?? null,
+        sourceName: matchedCat?.sourceName ?? null,
       };
       const nextRegistry = recordInstalledVersion(get().registry, rec);
       writeJsonConfig(MODULE_REGISTRY_CONFIG_KEY, nextRegistry);
@@ -666,6 +791,7 @@ export const useModuleHostStore = create<ModuleHostStoreState>((set, get) => ({
       set({
         registry: nextRegistry,
         pendingInspection: null,
+        pendingCatalogInstall: null,
         busyMessage: null,
         activeModuleLayoutJson,
       });
@@ -815,6 +941,219 @@ export const useModuleHostStore = create<ModuleHostStoreState>((set, get) => ({
           ...(s.modelStates[model.id] ?? { bytesWritten: 0, totalBytes: model.sizeBytes }),
           status: "paused",
           totalBytes: model.sizeBytes,
+        },
+      },
+    }));
+  },
+
+  async checkCatalog() {
+    if (get().catalogChecking) return;
+    set({ catalogChecking: true, catalogErrors: {} });
+    const native = lodnarbModuleHostNative();
+    const sources = get().catalogSources.filter((s) => s.enabled);
+    const nextCache: Record<string, CachedCatalogRecord> = { ...get().catalogCache };
+    const nextErrors: Record<string, string> = {};
+    for (const source of sources) {
+      try {
+        const index = await fetchCatalogIndex(source, {
+          ...(native?.fetchCatalogText
+            ? { nativeFetchText: (u, max, sha) => native.fetchCatalogText!(u, max, sha ?? null) }
+            : {}),
+        });
+        const existing = nextCache[source.id] ?? null;
+        if (shouldReplaceCachedCatalog(existing, index)) {
+          nextCache[source.id] = {
+            sourceId: source.id,
+            sourceUrl: source.url,
+            fetchedAt: Date.now(),
+            index,
+          };
+        }
+      } catch (err) {
+        const msg =
+          err instanceof CatalogError
+            ? err.message
+            : sanitizeImageMessage(err instanceof Error ? err.message : String(err));
+        nextErrors[source.id] = msg;
+      }
+    }
+    await writeJsonConfig(CATALOG_CACHE_CONFIG_KEY, nextCache);
+    set({
+      catalogChecking: false,
+      catalogCache: nextCache,
+      catalogErrors: nextErrors,
+    });
+  },
+
+  async loadExploreDetails(sourceId, entry) {
+    const key = `${sourceId}:${entry.id}`;
+    if (get().exploreLoading[key]) return;
+    set((s) => ({
+      exploreLoading: { ...s.exploreLoading, [key]: true },
+      exploreErrors: { ...s.exploreErrors, [key]: "" },
+    }));
+    const native = lodnarbModuleHostNative();
+    try {
+      const details = await fetchExploreDetails(entry, {
+        ...(native?.fetchCatalogText
+          ? { nativeFetchText: (u, max, sha) => native.fetchCatalogText!(u, max, sha ?? null) }
+          : {}),
+      });
+      set((s) => ({
+        exploreDetails: { ...s.exploreDetails, [key]: details },
+        exploreLoading: { ...s.exploreLoading, [key]: false },
+      }));
+    } catch (err) {
+      const msg =
+        err instanceof CatalogError
+          ? err.message
+          : sanitizeImageMessage(err instanceof Error ? err.message : String(err));
+      set((s) => ({
+        exploreLoading: { ...s.exploreLoading, [key]: false },
+        exploreErrors: { ...s.exploreErrors, [key]: msg },
+      }));
+    }
+  },
+
+  async addCatalogSource(name, url) {
+    const trimmedName = name.trim();
+    const trimmedUrl = url.trim();
+    if (!trimmedName) {
+      return { ok: false, error: t("modules.catalog.invalidUrl") };
+    }
+    try {
+      validateSourceUrl(trimmedUrl);
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : t("modules.catalog.invalidUrl") };
+    }
+    const existing = get().catalogSources;
+    if (existing.some((s) => s.url === trimmedUrl)) {
+      return { ok: true };
+    }
+    const id = `community-${Date.now()}`;
+    const next: CatalogSource[] = [
+      ...existing,
+      { id, name: trimmedName, url: trimmedUrl, enabled: true, isOfficial: false },
+    ];
+    await writeJsonConfig(CATALOG_SOURCES_CONFIG_KEY, next);
+    set({ catalogSources: next });
+    return { ok: true };
+  },
+
+  async toggleCatalogSource(sourceId, enabled) {
+    const next = get().catalogSources.map((s) =>
+      s.id === sourceId ? { ...s, enabled } : s,
+    );
+    await writeJsonConfig(CATALOG_SOURCES_CONFIG_KEY, next);
+    set({ catalogSources: next });
+  },
+
+  async removeCatalogSource(sourceId) {
+    if (sourceId === OFFICIAL_SOURCE_ID) return;
+    const next = get().catalogSources.filter((s) => s.id !== sourceId);
+    const nextCache = { ...get().catalogCache };
+    delete nextCache[sourceId];
+    await writeJsonConfig(CATALOG_SOURCES_CONFIG_KEY, next);
+    await writeJsonConfig(CATALOG_CACHE_CONFIG_KEY, nextCache);
+    set({ catalogSources: next, catalogCache: nextCache });
+  },
+
+  async restoreDefaultCatalogSources() {
+    const next = createDefaultCatalogSources();
+    await writeJsonConfig(CATALOG_SOURCES_CONFIG_KEY, next);
+    set({ catalogSources: next, catalogErrors: {} });
+  },
+
+  async downloadCatalogPackage(source, entry, release) {
+    const native = lodnarbModuleHostNative();
+    if (!native?.downloadPackage) {
+      set({ lastError: t("modules.hostUnavailable") });
+      return false;
+    }
+    try {
+      validateSourceUrl(release.packageUrl);
+    } catch (err) {
+      set({ lastError: err instanceof Error ? err.message : t("modules.catalog.httpsOnly") });
+      return false;
+    }
+    const key = release.sha256;
+    set((s) => ({
+      lastError: null,
+      packageDownloads: {
+        ...s.packageDownloads,
+        [key]: { status: "downloading", bytesWritten: 0, totalBytes: release.sizeBytes },
+      },
+    }));
+    try {
+      const fileName = `${release.sha256}.lodmod`;
+      const dl = await native.downloadPackage(
+        key,
+        fileName,
+        release.packageUrl,
+        release.sizeBytes,
+        release.sha256,
+      );
+      set((s) => ({
+        pendingCatalogInstall: {
+          sourceId: source.id,
+          sourceName: source.id === OFFICIAL_SOURCE_ID ? OFFICIAL_SOURCE_NAME : source.name,
+          expectedId: entry.id,
+          expectedVersion: release.version,
+          expectedSha256: release.sha256,
+          expectedSize: release.sizeBytes,
+        },
+        packageDownloads: {
+          ...s.packageDownloads,
+          [key]: { status: "installed", bytesWritten: dl.bytes, totalBytes: release.sizeBytes },
+        },
+      }));
+      const inspected = await get().inspectPackageUri(toFileUri(dl.path));
+      if (!inspected) {
+        set({ pendingCatalogInstall: null });
+        return false;
+      }
+      verifyDownloadedPackageMatchesEntry(
+        entry,
+        release,
+        { id: inspected.manifest.id, version: inspected.manifest.version },
+        dl.sha256,
+        dl.bytes,
+      );
+      return true;
+    } catch (err) {
+      const msg =
+        err instanceof CatalogError
+          ? err.message
+          : sanitizeImageMessage(err instanceof Error ? err.message : String(err));
+      const pending = get().pendingInspection;
+      if (pending) {
+        get().clearPendingInspection();
+      }
+      set((s) => ({
+        lastError: msg,
+        pendingCatalogInstall: null,
+        packageDownloads: {
+          ...s.packageDownloads,
+          [key]: {
+            ...(s.packageDownloads[key] ?? { bytesWritten: 0, totalBytes: release.sizeBytes }),
+            status: "failed",
+            error: msg,
+          },
+        },
+      }));
+      return false;
+    }
+  },
+
+  async cancelCatalogPackageDownload(sha256) {
+    const native = lodnarbModuleHostNative();
+    if (native) await native.cancelModelTransfer(sha256).catch(() => undefined);
+    set((s) => ({
+      packageDownloads: {
+        ...s.packageDownloads,
+        [sha256]: {
+          ...(s.packageDownloads[sha256] ?? { bytesWritten: 0, totalBytes: 0 }),
+          status: "paused",
         },
       },
     }));

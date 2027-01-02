@@ -2,10 +2,15 @@
 // Install .lodmod from a file (with H4 warning + SHA-256 for unsigned/unknown key),
 // list installed modules with version/size/state/licence, go back, remove, and manage models needed.
 
-import React, { useEffect } from "react";
-import { Alert, ScrollView, StyleSheet, Text, TouchableOpacity, View } from "react-native";
+import React, { useEffect, useState } from "react";
+import { Alert, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from "react-native";
 import * as DocumentPicker from "expo-document-picker";
 import { useRouter } from "expo-router";
+import {
+  OFFICIAL_SOURCE_ID,
+  checkCatalogModuleStatus,
+  resolveCatalogTrust,
+} from "../lib/engine-modules/catalog";
 import { listInstalledModules } from "../lib/engine-modules/registry";
 import { useModuleHostStore } from "../lib/engine-modules/store";
 import { formatBytes } from "../lib/models/format";
@@ -29,6 +34,26 @@ export default function ModulesScreen() {
   const importModelFile = useModuleHostStore((s) => s.importModelFile);
   const startModelDownload = useModuleHostStore((s) => s.startModelDownload);
   const cancelModelDownload = useModuleHostStore((s) => s.cancelModelDownload);
+  const catalogSources = useModuleHostStore((s) => s.catalogSources);
+  const catalogCache = useModuleHostStore((s) => s.catalogCache);
+  const catalogChecking = useModuleHostStore((s) => s.catalogChecking);
+  const catalogErrors = useModuleHostStore((s) => s.catalogErrors);
+  const exploreDetails = useModuleHostStore((s) => s.exploreDetails);
+  const exploreLoading = useModuleHostStore((s) => s.exploreLoading);
+  const exploreErrors = useModuleHostStore((s) => s.exploreErrors);
+  const packageDownloads = useModuleHostStore((s) => s.packageDownloads);
+  const checkCatalog = useModuleHostStore((s) => s.checkCatalog);
+  const loadExploreDetails = useModuleHostStore((s) => s.loadExploreDetails);
+  const addCatalogSource = useModuleHostStore((s) => s.addCatalogSource);
+  const toggleCatalogSource = useModuleHostStore((s) => s.toggleCatalogSource);
+  const removeCatalogSource = useModuleHostStore((s) => s.removeCatalogSource);
+  const restoreDefaultCatalogSources = useModuleHostStore((s) => s.restoreDefaultCatalogSources);
+  const downloadCatalogPackage = useModuleHostStore((s) => s.downloadCatalogPackage);
+  const cancelCatalogPackageDownload = useModuleHostStore((s) => s.cancelCatalogPackageDownload);
+
+  const [newSourceName, setNewSourceName] = useState("");
+  const [newSourceUrl, setNewSourceUrl] = useState("");
+  const [sourceError, setSourceError] = useState<string | null>(null);
 
   useEffect(() => {
     void load();
@@ -260,6 +285,281 @@ export default function ModulesScreen() {
           );
         })
       )}
+
+      <View style={styles.card}>
+        <Text style={styles.title}>{t("modules.catalog.title")}</Text>
+        <View style={styles.row}>
+          <TouchableOpacity
+            style={styles.primaryBtn}
+            onPress={() => void checkCatalog()}
+            disabled={catalogChecking}
+            testID="modules-catalog-check-btn"
+          >
+            <Text style={styles.primaryBtnText}>
+              {catalogChecking ? t("modules.catalog.checking") : t("modules.catalog.check")}
+            </Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={styles.secondaryBtn}
+            onPress={() => void restoreDefaultCatalogSources()}
+          >
+            <Text style={styles.secondaryBtnText}>{t("modules.catalog.sourceRestoreDefault")}</Text>
+          </TouchableOpacity>
+        </View>
+
+        <Text style={styles.sectionTitle}>{t("modules.catalog.sourcesTitle")}</Text>
+        {catalogSources.map((source) => {
+          const cached = catalogCache[source.id];
+          const err = catalogErrors[source.id];
+          return (
+            <View key={source.id} style={styles.modelRow}>
+              <Text style={styles.body}>
+                {source.name} · {source.id === OFFICIAL_SOURCE_ID ? t("modules.catalog.official") : t("modules.catalog.community")}
+              </Text>
+              <Text style={styles.muted}>
+                {cached && cached.fetchedAt > 0
+                  ? t("modules.catalog.lastChecked", { date: new Date(cached.fetchedAt).toLocaleString() })
+                  : t("modules.catalog.neverChecked")}
+              </Text>
+              <View style={styles.row}>
+                <TouchableOpacity
+                  style={styles.secondaryBtn}
+                  onPress={() => void toggleCatalogSource(source.id, !source.enabled)}
+                >
+                  <Text style={styles.secondaryBtnText}>
+                    {source.enabled ? t("modules.catalog.sourceEnabled") : t("modules.catalog.sourceDisabled")}
+                  </Text>
+                </TouchableOpacity>
+                {source.id !== OFFICIAL_SOURCE_ID ? (
+                  <TouchableOpacity
+                    style={styles.dangerBtn}
+                    onPress={() => void removeCatalogSource(source.id)}
+                  >
+                    <Text style={styles.dangerBtnText}>{t("modules.catalog.sourceRemove")}</Text>
+                  </TouchableOpacity>
+                ) : null}
+              </View>
+              {err ? <Text style={styles.errorText}>{err}</Text> : null}
+            </View>
+          );
+        })}
+
+        <View style={styles.modelRow}>
+          <TextInput
+            style={styles.input}
+            value={newSourceName}
+            onChangeText={setNewSourceName}
+            placeholder={t("modules.catalog.sourceNamePlaceholder")}
+            placeholderTextColor={colors.textSecondary}
+          />
+          <TextInput
+            style={styles.input}
+            value={newSourceUrl}
+            onChangeText={setNewSourceUrl}
+            placeholder={t("modules.catalog.sourceUrlPlaceholder")}
+            placeholderTextColor={colors.textSecondary}
+            autoCapitalize="none"
+            autoCorrect={false}
+          />
+          {sourceError ? <Text style={styles.errorText}>{sourceError}</Text> : null}
+          <TouchableOpacity
+            style={styles.secondaryBtn}
+            onPress={async () => {
+              const res = await addCatalogSource(newSourceName, newSourceUrl);
+              if (res.ok) {
+                setNewSourceName("");
+                setNewSourceUrl("");
+                setSourceError(null);
+              } else {
+                setSourceError(res.error ?? t("modules.catalog.invalidUrl"));
+              }
+            }}
+          >
+            <Text style={styles.secondaryBtnText}>{t("modules.catalog.sourceAdd")}</Text>
+          </TouchableOpacity>
+        </View>
+      </View>
+
+      {catalogSources.map((source) => {
+        const cached = catalogCache[source.id];
+        const entries = cached?.index.modules ?? [];
+        if (entries.length === 0) {
+          return (
+            <View key={`cat-empty-${source.id}`} style={styles.card}>
+              <Text style={styles.muted}>{source.name}: {t("modules.catalog.empty")}</Text>
+            </View>
+          );
+        }
+        return entries.map((entry) => {
+          const status = checkCatalogModuleStatus(entry, source, registry);
+          const rel = status.latestRelease;
+          const trust = rel ? resolveCatalogTrust(rel, source, []) : null;
+          const expKey = `${source.id}:${entry.id}`;
+          const details = exploreDetails[expKey];
+          const dlState = rel ? packageDownloads[rel.sha256] : undefined;
+          const host = (() => {
+            try {
+              return rel ? new URL(rel.packageUrl).host : "";
+            } catch {
+              return "";
+            }
+          })();
+          const confirmDownload = () => {
+            if (!rel) return;
+            const title =
+              status.state === "other_source"
+                ? t("modules.catalog.otherSourceConfirmTitle")
+                : t("modules.catalog.downloadConfirmTitle");
+            const body =
+              status.state === "other_source"
+                ? t("modules.catalog.otherSourceConfirmBody", { id: entry.id, source: source.name })
+                : t("modules.catalog.downloadConfirmBody", {
+                    name: entry.name,
+                    version: rel.version,
+                    size: formatBytes(rel.sizeBytes),
+                    host,
+                    source: trust?.isOfficial
+                      ? t("modules.catalog.official")
+                      : `${source.name} · ${t("modules.catalog.community")}`,
+                  });
+            Alert.alert(title, body, [
+              { text: t("modules.cancel"), style: "cancel" },
+              {
+                text: t("modules.catalog.downloadConfirmBtn"),
+                onPress: () => void downloadCatalogPackage(source, entry, rel),
+              },
+            ]);
+          };
+          return (
+            <View key={`${source.id}:${entry.id}`} style={styles.card}>
+              <Text style={styles.title}>{entry.name}</Text>
+              <Text style={styles.muted}>
+                {trust?.isOfficial
+                  ? t("modules.catalog.official")
+                  : `${source.name} · ${t("modules.catalog.community")}`}
+                {" · "}
+                {trust?.trustState === "signed_trusted"
+                  ? t("modules.state.trusted")
+                  : t("modules.catalog.notSigned")}
+              </Text>
+              {entry.shortDescription ? <Text style={styles.body}>{entry.shortDescription}</Text> : null}
+              <Text style={styles.muted}>{t("modules.license", { license: entry.license })}</Text>
+              {status.state === "installed" && status.installedVersion ? (
+                <Text style={styles.okText}>{t("modules.catalog.status.installed", { version: status.installedVersion })}</Text>
+              ) : status.state === "update_available" && rel ? (
+                <Text style={styles.okText}>{t("modules.catalog.status.updateAvailable", { version: rel.version })}</Text>
+              ) : status.state === "other_source" && status.installedVersion ? (
+                <Text style={styles.errorText}>{t("modules.catalog.status.otherSource", { version: status.installedVersion })}</Text>
+              ) : status.state === "incompatible" ? (
+                <Text style={styles.errorText}>
+                  {t("modules.catalog.status.incompatible")}: {status.compatibility?.blockers.join(" ")}
+                </Text>
+              ) : null}
+              {status.compatibility?.warnings.map((w, idx) => (
+                <Text key={idx} style={styles.muted}>{w}</Text>
+              ))}
+              <View style={styles.row}>
+                {entry.exploreUrl ? (
+                  <TouchableOpacity
+                    style={styles.secondaryBtn}
+                    onPress={() => void loadExploreDetails(source.id, entry)}
+                    disabled={exploreLoading[expKey]}
+                  >
+                    <Text style={styles.secondaryBtnText}>
+                      {exploreLoading[expKey]
+                        ? t("modules.catalog.loadingDetails")
+                        : t("modules.catalog.loadDetails")}
+                    </Text>
+                  </TouchableOpacity>
+                ) : null}
+                {rel && status.compatibility?.runnable && dlState?.status === "downloading" ? (
+                  <TouchableOpacity
+                    style={styles.secondaryBtn}
+                    onPress={() => void cancelCatalogPackageDownload(rel.sha256)}
+                  >
+                    <Text style={styles.secondaryBtnText}>{t("modules.models.cancel")}</Text>
+                  </TouchableOpacity>
+                ) : rel && status.compatibility?.runnable ? (
+                  <TouchableOpacity style={styles.primaryBtn} onPress={confirmDownload}>
+                    <Text style={styles.primaryBtnText}>
+                      {t("modules.catalog.download", { size: formatBytes(rel.sizeBytes) })}
+                    </Text>
+                  </TouchableOpacity>
+                ) : null}
+              </View>
+              {exploreErrors[expKey] ? <Text style={styles.errorText}>{exploreErrors[expKey]}</Text> : null}
+              {details ? (
+                <View style={styles.modelsBox}>
+                  {details.description ? <Text style={styles.body}>{details.description}</Text> : null}
+                  {details.dependencies.length > 0 ? (
+                    <>
+                      <Text style={styles.sectionTitle}>{t("modules.catalog.dependencies")}</Text>
+                      {details.dependencies.map((d) => {
+                        const depInstalled = Boolean(registry.modules[d.moduleId]?.currentVersion);
+                        const depEntry = catalogCache[source.id]?.index.modules.find((m) => m.id === d.moduleId);
+                        return (
+                          <View key={d.moduleId} style={styles.modelRow}>
+                            <Text style={styles.muted}>
+                              {d.moduleId} ({d.versionRange}) ·{" "}
+                              {depInstalled ? t("modules.models.installed") : t("modules.models.missing")}
+                              {d.reason ? ` — ${d.reason}` : ""}
+                            </Text>
+                            {!depInstalled && depEntry?.exploreUrl ? (
+                              <TouchableOpacity
+                                style={styles.secondaryBtn}
+                                onPress={() => void loadExploreDetails(source.id, depEntry)}
+                              >
+                                <Text style={styles.secondaryBtnText}>{t("modules.catalog.loadDetails")}</Text>
+                              </TouchableOpacity>
+                            ) : null}
+                          </View>
+                        );
+                      })}
+                    </>
+                  ) : null}
+                  {details.models.length > 0 ? (
+                    <>
+                      <Text style={styles.sectionTitle}>{t("modules.models.title")}</Text>
+                      {details.models.map((m) => {
+                        const st = modelStates[m.id] ?? { status: "missing", bytesWritten: 0, totalBytes: m.sizeBytes };
+                        return (
+                          <View key={m.id} style={styles.modelRow}>
+                            <Text style={styles.muted}>
+                              {m.label ?? m.fileName} · {formatBytes(m.sizeBytes)} ·{" "}
+                              {st.status === "installed"
+                                ? t("modules.models.installed")
+                                : t("modules.models.missing")}
+                            </Text>
+                            {st.status === "downloading" ? (
+                              <TouchableOpacity
+                                style={styles.secondaryBtn}
+                                onPress={() => void cancelModelDownload(m)}
+                              >
+                                <Text style={styles.secondaryBtnText}>{t("modules.models.cancel")}</Text>
+                              </TouchableOpacity>
+                            ) : st.status !== "installed" ? (
+                              <TouchableOpacity
+                                style={styles.primaryBtn}
+                                onPress={() => void startModelDownload(m)}
+                              >
+                                <Text style={styles.primaryBtnText}>
+                                  {st.status === "paused"
+                                    ? t("modules.models.resume")
+                                    : t("modules.models.download")}
+                                </Text>
+                              </TouchableOpacity>
+                            ) : null}
+                          </View>
+                        );
+                      })}
+                    </>
+                  ) : null}
+                </View>
+              ) : null}
+            </View>
+          );
+        });
+      })}
     </ScrollView>
   );
 }
@@ -317,4 +617,13 @@ const styles = StyleSheet.create({
   dangerBtnText: { ...typography.bodySmall, color: colors.error },
   modelsBox: { marginTop: spacing.sm, gap: spacing.xs },
   modelRow: { paddingTop: spacing.xs, gap: 4 },
+  input: {
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: radii.sm,
+    paddingHorizontal: spacing.sm,
+    paddingVertical: spacing.xs,
+    color: colors.textPrimary,
+    backgroundColor: colors.bg,
+  },
 });

@@ -88,6 +88,8 @@ export interface NativeModuleHostBridge {
   isModelVerified(modelId: string, fileName: string, expectedSize: number, expectedSha256: string): Promise<boolean>;
   copyModelFile(modelId: string, fileName: string, sourceUri: string, expectedSize: number, expectedSha256: string): Promise<{ bytes: number; sha256: string; path: string }>;
   downloadModel(modelId: string, fileName: string, url: string, expectedSize: number, expectedSha256: string): Promise<{ bytes: number; sha256: string; path: string }>;
+  downloadPackage?(packageKey: string, fileName: string, url: string, expectedSize: number, expectedSha256: string): Promise<{ bytes: number; sha256: string; path: string }>;
+  fetchCatalogText?(url: string, maxBytes: number, expectedSha256?: string | null): Promise<string>;
   cancelModelTransfer(modelId: string): Promise<void>;
   installLodmodFromUri(sourceUri: string): Promise<NativeInstalledLodmod>;
   probeHealth(moduleId: string, version: string, entryLibrary: string, loadOrder: string[], dspLibraryDir?: string): Promise<{ ok: boolean; error?: string }>;

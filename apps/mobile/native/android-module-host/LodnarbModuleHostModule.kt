@@ -368,6 +368,77 @@ class LodnarbModuleHostModule(reactContext: ReactApplicationContext) : ReactCont
         promise.resolve(null)
     }
 
+    /** Brief 095 §8: Bounded HTTPS-only fetch with fixed User-Agent "LODNARB" and no cookies. */
+    @ReactMethod
+    fun fetchCatalogText(url: String, maxBytes: Double, expectedSha256: String?, promise: Promise) {
+        transferExecutor.execute {
+            try {
+                val limit = maxBytes.toLong().coerceIn(1L, 2L * 1024L * 1024L)
+                val body = ModuleFileInstaller.fetchTextBounded(
+                    rawUrl = url,
+                    maxBytes = limit,
+                    expectedSha256 = expectedSha256,
+                )
+                promise.resolve(body)
+            } catch (e: ModuleFileException) {
+                promise.reject(e.code, e.message, e)
+            } catch (e: Throwable) {
+                promise.reject("CATALOG_FETCH_FAILED", e.message, e)
+            }
+        }
+    }
+
+    /** Brief 095 §7/§8: Streaming, resumable HTTPS-only package download checked by size and SHA-256. */
+    @ReactMethod
+    fun downloadPackage(
+        packageKey: String,
+        fileName: String,
+        url: String,
+        expectedSize: Double,
+        expectedSha256: String,
+        promise: Promise,
+    ) {
+        transferExecutor.execute {
+            val cancelFlag = AtomicBoolean(false)
+            downloadCancels[packageKey] = cancelFlag
+            pushKeepAliveDirect(true, "Downloading module…", 0, false)
+            try {
+                val dlRoot = File(reactApplicationContext.cacheDir, "catalog-downloads").apply { mkdirs() }
+                val target = ModuleFileInstaller.resolveDirectFile(dlRoot, fileName)
+                var lastEmit = 0L
+                val result = ModuleFileInstaller.downloadModelResumable(
+                    url = url,
+                    expectedSize = expectedSize.toLong(),
+                    expectedSha256 = expectedSha256,
+                    target = target,
+                    freeBytes = freeBytesFor(dlRoot),
+                    progress = { done, total ->
+                        val now = System.currentTimeMillis()
+                        if (now - lastEmit >= 250L || done == total) {
+                            lastEmit = now
+                            val pct = if (total > 0L) ((done * 100L) / total).toInt().coerceIn(0, 100) else -1
+                            pushKeepAliveDirect(true, "Downloading module…", pct, false)
+                            emitTransferProgress(packageKey, done, total)
+                        }
+                    },
+                    cancelled = { cancelFlag.get() },
+                )
+                promise.resolve(Arguments.createMap().apply {
+                    putDouble("bytes", result.bytes.toDouble())
+                    putString("sha256", result.sha256)
+                    putString("path", target.absolutePath)
+                })
+            } catch (e: ModuleFileException) {
+                promise.reject(e.code, e.message, e)
+            } catch (e: Throwable) {
+                promise.reject("MODULE_PACKAGE_DOWNLOAD_FAILED", e.message, e)
+            } finally {
+                pushKeepAliveDirect(false, "", -1, false)
+                downloadCancels.remove(packageKey)
+            }
+        }
+    }
+
     @ReactMethod
     fun installLodmodFromUri(sourceUri: String, promise: Promise) {
         // X1: Prevent startup cleanup from racing with an active install.

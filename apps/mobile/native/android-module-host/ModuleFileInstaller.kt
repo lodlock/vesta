@@ -49,6 +49,12 @@ internal object ModuleFileInstaller {
     const val ERR_INVALID_PACKAGE = "MODULE_INVALID_PACKAGE"
     const val ERR_DOWNLOAD_FAILED = "MODULE_DOWNLOAD_FAILED"
     const val ERR_INVALID_OUTPUT = "MODULE_INVALID_OUTPUT"
+    const val ERR_INSECURE_URL = "MODULE_INSECURE_URL"
+    const val ERR_NOT_FOUND = "MODULE_NOT_FOUND"
+    const val ERR_TOO_LARGE = "MODULE_TOO_LARGE"
+    // Brief 095 §8: Fixed User-Agent so phone model/build is never sent.
+    const val USER_AGENT = "LODNARB"
+    private const val MAX_REDIRECTS = 5
     // M2: Bound manifest.json, layout, and license entries read into memory before user approval.
     const val MAX_METADATA_BYTES = 1L * 1024L * 1024L
 
@@ -548,6 +554,134 @@ internal object ModuleFileInstaller {
      * Resumable HTTP download into `<target>.part`. Keeps `.part` on pause/cancel/error so
      * a later call (even after closing the page or restarting the app) resumes with `Range`.
      */
+    private fun isLoopbackHost(host: String): Boolean {
+        val h = host.lowercase()
+        return h == "127.0.0.1" || h == "localhost" || h == "::1" || h == "[::1]"
+    }
+
+    /**
+     * Brief 095 §8: Opens an HTTP(S) connection strictly enforcing HTTPS on the initial URL
+     * and on every redirect hop (up to [MAX_REDIRECTS]), setting fixed User-Agent "LODNARB",
+     * disabling caches/cookies, and enforcing connect/read timeouts.
+     */
+    private fun openValidatedConnection(
+        rawUrl: String,
+        allowLoopbackHttpForTests: Boolean = false,
+        extraHeaders: Map<String, String> = emptyMap(),
+    ): HttpURLConnection {
+        var current = URL(rawUrl.trim())
+        var initial = true
+        for (hop in 0..MAX_REDIRECTS) {
+            val proto = current.protocol.lowercase()
+            val allowedInitialLoopback =
+                initial && allowLoopbackHttpForTests && proto == "http" && isLoopbackHost(current.host)
+            if (proto != "https" && !allowedInitialLoopback) {
+                throw ModuleFileException(ERR_INSECURE_URL, "Only HTTPS addresses are allowed.")
+            }
+            if (!current.userInfo.isNullOrEmpty()) {
+                throw ModuleFileException(ERR_INSECURE_URL, "Credentials in URLs are not allowed.")
+            }
+            initial = false
+            val conn = (current.openConnection() as HttpURLConnection).apply {
+                connectTimeout = 20_000
+                readTimeout = 30_000
+                instanceFollowRedirects = false
+                useCaches = false
+                setRequestProperty("User-Agent", USER_AGENT)
+                for ((k, v) in extraHeaders) {
+                    setRequestProperty(k, v)
+                }
+            }
+            val code = conn.responseCode
+            if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
+                val loc = conn.getHeaderField("Location")
+                conn.disconnect()
+                if (loc.isNullOrBlank()) {
+                    throw ModuleFileException(ERR_DOWNLOAD_FAILED, "Server sent an empty redirect.")
+                }
+                if (hop == MAX_REDIRECTS) {
+                    throw ModuleFileException(ERR_DOWNLOAD_FAILED, "Too many redirects.")
+                }
+                val next = URL(current, loc)
+                if (next.protocol.lowercase() != "https") {
+                    throw ModuleFileException(ERR_INSECURE_URL, "Redirect to non-HTTPS URL refused.")
+                }
+                current = next
+                continue
+            }
+            return conn
+        }
+        throw ModuleFileException(ERR_DOWNLOAD_FAILED, "Too many redirects.")
+    }
+
+    /**
+     * Brief 095 §8: Fetches bounded UTF-8 text (catalog index <= 2 MB, explore <= 1 MB)
+     * with HTTPS-only enforcement, fixed User-Agent "LODNARB", no cookies, HTML rejection,
+     * 404 distinction, and optional SHA-256 verification.
+     */
+    fun fetchTextBounded(
+        rawUrl: String,
+        maxBytes: Long,
+        expectedSha256: String? = null,
+        allowLoopbackHttpForTests: Boolean = false,
+    ): String {
+        val conn = openValidatedConnection(
+            rawUrl = rawUrl,
+            allowLoopbackHttpForTests = allowLoopbackHttpForTests,
+            extraHeaders = mapOf("Accept" to "application/json"),
+        )
+        try {
+            val code = conn.responseCode
+            if (code == HttpURLConnection.HTTP_NOT_FOUND) {
+                throw ModuleFileException(ERR_NOT_FOUND, "No modules have been published there yet.")
+            }
+            if (code != HttpURLConnection.HTTP_OK) {
+                throw ModuleFileException(ERR_DOWNLOAD_FAILED, "Server returned HTTP $code.")
+            }
+            val contentType = (conn.contentType ?: "").lowercase()
+            if (contentType.contains("text/html") || contentType.contains("application/xhtml")) {
+                throw ModuleFileException(ERR_DOWNLOAD_FAILED, "Server returned an HTML page instead of JSON.")
+            }
+            val contentLength = conn.contentLengthLong
+            if (contentLength > maxBytes) {
+                throw ModuleFileException(ERR_TOO_LARGE, "Response exceeds size limit ($maxBytes bytes).")
+            }
+            val out = java.io.ByteArrayOutputStream()
+            val buf = ByteArray(8192)
+            var total = 0L
+            var checkedHead = false
+            conn.inputStream.use { input ->
+                while (true) {
+                    val n = input.read(buf)
+                    if (n <= 0) break
+                    total += n.toLong()
+                    if (total > maxBytes) {
+                        throw ModuleFileException(ERR_TOO_LARGE, "Response exceeds size limit ($maxBytes bytes).")
+                    }
+                    if (!checkedHead) {
+                        checkedHead = true
+                        val head = String(buf, 0, minOf(n, 64), Charsets.UTF_8).trimStart().lowercase()
+                        if (head.startsWith("<!doctype") || head.startsWith("<html")) {
+                            throw ModuleFileException(ERR_DOWNLOAD_FAILED, "Server returned an HTML page instead of JSON.")
+                        }
+                    }
+                    out.write(buf, 0, n)
+                }
+            }
+            val bytes = out.toByteArray()
+            if (!expectedSha256.isNullOrBlank()) {
+                val want = expectedSha256.lowercase()
+                val actual = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+                if (actual != want) {
+                    throw ModuleFileException(ERR_HASH_MISMATCH, "Downloaded catalog file hash mismatch.")
+                }
+            }
+            return String(bytes, Charsets.UTF_8)
+        } finally {
+            conn.disconnect()
+        }
+    }
+
     fun downloadModelResumable(
         url: String,
         expectedSize: Long,
@@ -556,6 +690,7 @@ internal object ModuleFileInstaller {
         freeBytes: Long,
         progress: (done: Long, total: Long) -> Unit = { _, _ -> },
         cancelled: () -> Boolean = { false },
+        allowLoopbackHttpForTests: Boolean = false,
     ): VerifiedFileResult {
         val wantSha = expectedSha256.lowercase()
         if (!SHA256_RE.matches(wantSha)) {
@@ -569,14 +704,16 @@ internal object ModuleFileInstaller {
             throw ModuleFileException(ERR_NO_SPACE, "Not enough free storage for download.")
         }
 
-        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
-            connectTimeout = 20_000
-            readTimeout = 30_000
-            instanceFollowRedirects = true
-            if (existing > 0L && existing < expectedSize) {
-                setRequestProperty("Range", "bytes=$existing-")
-            }
+        val extraHeaders = if (existing > 0L && existing < expectedSize) {
+            mapOf("Range" to "bytes=$existing-")
+        } else {
+            emptyMap()
         }
+        val conn = openValidatedConnection(
+            rawUrl = url,
+            allowLoopbackHttpForTests = allowLoopbackHttpForTests,
+            extraHeaders = extraHeaders,
+        )
         try {
             val code = conn.responseCode
             val contentType = (conn.contentType ?: "").lowercase()
@@ -620,6 +757,11 @@ internal object ModuleFileInstaller {
                         }
                         out.write(buf, 0, n)
                         done += n
+                        if (expectedSize > 0L && done > expectedSize) {
+                            out.close()
+                            part.delete()
+                            throw ModuleFileException(ERR_TOO_LARGE, "Downloaded data exceeds declared size ($expectedSize bytes).")
+                        }
                         progress(done, expectedSize)
                     }
                 }
