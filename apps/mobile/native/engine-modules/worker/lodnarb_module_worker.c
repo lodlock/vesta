@@ -394,20 +394,17 @@ struct alloc_rec {
 };
 static struct alloc_rec *g_alloc_head = NULL;
 
-static void alloc_track_add(void *ptr, size_t size) {
+static void alloc_track_add_locked(void *ptr, size_t size) {
     if (!ptr) return;
     struct alloc_rec *r = (struct alloc_rec *)malloc(sizeof(struct alloc_rec));
     if (!r) return;
     r->addr = (uintptr_t)ptr;
     r->size = size;
-    pthread_mutex_lock(&g_alloc_mu);
     r->next = g_alloc_head;
     g_alloc_head = r;
-    pthread_mutex_unlock(&g_alloc_mu);
 }
 
-static void alloc_track_update(uintptr_t old_addr, void *new_ptr, size_t new_size) {
-    pthread_mutex_lock(&g_alloc_mu);
+static void alloc_track_update_locked(uintptr_t old_addr, void *new_ptr, size_t new_size) {
     struct alloc_rec **pp = &g_alloc_head;
     while (*pp) {
         if ((*pp)->addr == old_addr) {
@@ -419,19 +416,16 @@ static void alloc_track_update(uintptr_t old_addr, void *new_ptr, size_t new_siz
                 (*pp)->addr = (uintptr_t)new_ptr;
                 (*pp)->size = new_size;
             }
-            pthread_mutex_unlock(&g_alloc_mu);
             return;
         }
         pp = &((*pp)->next);
     }
-    pthread_mutex_unlock(&g_alloc_mu);
-    if (new_ptr && new_size > 0) alloc_track_add(new_ptr, new_size);
+    if (new_ptr && new_size > 0) alloc_track_add_locked(new_ptr, new_size);
 }
 
-static void alloc_track_remove(void *ptr) {
+static void alloc_track_remove_locked(void *ptr) {
     if (!ptr) return;
     uintptr_t addr = (uintptr_t)ptr;
-    pthread_mutex_lock(&g_alloc_mu);
     struct alloc_rec **pp = &g_alloc_head;
     while (*pp) {
         if ((*pp)->addr == addr) {
@@ -442,7 +436,6 @@ static void alloc_track_remove(void *ptr) {
         }
         pp = &((*pp)->next);
     }
-    pthread_mutex_unlock(&g_alloc_mu);
 }
 
 /* M3: Returns true and sets *out_size if ptr is an active allocation from g_allocator. */
@@ -466,33 +459,43 @@ static void *mod_alloc(void *ctx, size_t size, size_t alignment) {
     (void)ctx;
     if (size == 0) return NULL;
     void *ptr = NULL;
+    pthread_mutex_lock(&g_alloc_mu);
     if (alignment <= sizeof(void *)) {
         ptr = malloc(size);
     } else if (posix_memalign(&ptr, alignment < sizeof(void *) ? sizeof(void *) : alignment, size) != 0) {
+        pthread_mutex_unlock(&g_alloc_mu);
         return NULL;
     }
-    if (ptr) alloc_track_add(ptr, size);
+    if (ptr) alloc_track_add_locked(ptr, size);
+    pthread_mutex_unlock(&g_alloc_mu);
     return ptr;
 }
 
 static void *mod_realloc(void *ctx, void *ptr, size_t new_size, size_t alignment) {
     (void)ctx; (void)alignment;
     if (!ptr) return mod_alloc(ctx, new_size, alignment);
+    /* Hold g_alloc_mu over realloc and list update together so no other thread
+     * can allocate the freed old address before the tracking record is updated. */
+    pthread_mutex_lock(&g_alloc_mu);
     if (new_size == 0) {
-        alloc_track_remove(ptr);
+        alloc_track_remove_locked(ptr);
         free(ptr);
+        pthread_mutex_unlock(&g_alloc_mu);
         return NULL;
     }
     uintptr_t old_addr = (uintptr_t)ptr;
     void *np = realloc(ptr, new_size);
-    if (np) alloc_track_update(old_addr, np, new_size);
+    if (np) alloc_track_update_locked(old_addr, np, new_size);
+    pthread_mutex_unlock(&g_alloc_mu);
     return np;
 }
 
 static void mod_free(void *ctx, void *ptr) {
     (void)ctx;
-    alloc_track_remove(ptr);
+    pthread_mutex_lock(&g_alloc_mu);
+    alloc_track_remove_locked(ptr);
     free(ptr);
+    pthread_mutex_unlock(&g_alloc_mu);
 }
 
 static const lodnarb_allocator_v2 g_allocator = {
