@@ -1154,6 +1154,7 @@ export const EN = {
   "music.field.stylePlaceholder": "Describe the genre, mood, tempo, and instruments",
   "music.field.lyrics": "Lyrics",
   "music.field.lyricsPlaceholder": "Write your lyrics here (never logged or reported)",
+  "music.field.lyricsEmptyNote": "Without lyrics the song is mostly instrumental. The model may still sing.",
   "music.field.score": "Score planning",
   "music.field.score.full": "Full score (melody and chords)",
   "music.field.score.melody": "Melody only",

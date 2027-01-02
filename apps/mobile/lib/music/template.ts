@@ -140,8 +140,7 @@ export const MUSIC_UI_TEMPLATE: PostCogUiDefinition = {
     },
     lyrics: {
       type: "string",
-      required: true,
-      minLength: 1,
+      required: false,
       labelKey: "music.field.lyrics",
       label: t("music.field.lyrics"),
     },
@@ -569,6 +568,16 @@ export const MUSIC_UI_TEMPLATE: PostCogUiDefinition = {
                 placeholder: t("music.field.lyricsPlaceholder"),
                 placeholderKey: "music.field.lyricsPlaceholder",
                 rows: 5,
+              },
+            },
+            {
+              id: "music.field.lyricsEmptyNote",
+              type: "text",
+              visibility: { kind: "truthy", stateKey: "lyricsEmpty" },
+              styleRefs: { tone: "muted" },
+              props: {
+                text: t("music.field.lyricsEmptyNote"),
+                textKey: "music.field.lyricsEmptyNote",
               },
             },
             {
