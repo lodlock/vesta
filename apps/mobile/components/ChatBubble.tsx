@@ -1,8 +1,10 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { View, Text, StyleSheet, TouchableOpacity } from "react-native";
 import type { Language, Message, ToolCallResult } from "../lib/orchestrator/types";
 import { Markdown } from "./Markdown";
-import { PlayAnswerButton } from "./SpeechControls";
+import { IconAction, PlayAnswerButton } from "./SpeechControls";
+import { playableText } from "../lib/assist/answer-playback";
+import { canSpeak } from "../lib/native/speech";
 import { splitReasoning } from "../lib/orchestrator/output-channels";
 import { GenerationMetadataLine } from "./GenerationMetadataLine";
 import { TurnFailureNotice } from "./TurnFailureNotice";
@@ -108,6 +110,25 @@ export const ChatBubble = React.memo(function ChatBubble({
 }: Props) {
   const isUser = message.role === "user";
   const [thinkExpanded, setThinkExpanded] = useState(false);
+  const [actionHint, setActionHint] = useState<string | null>(null);
+  const hintTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (hintTimerRef.current !== null) clearTimeout(hintTimerRef.current);
+    };
+  }, []);
+
+  const showActionHint = (label: string) => {
+    if (hintTimerRef.current !== null) clearTimeout(hintTimerRef.current);
+    setActionHint(label);
+    const timer = setTimeout(() => {
+      hintTimerRef.current = null;
+      setActionHint(null);
+    }, 2200);
+    timer.unref?.();
+    hintTimerRef.current = timer;
+  };
 
   const toolCall = useMemo(() => {
     if (!message.toolCall) return null;
@@ -227,10 +248,6 @@ export const ChatBubble = React.memo(function ChatBubble({
           )
         ) : null}
 
-        {!isUser && !actionText && !awaitingConfirmation && content ? (
-          <PlayAnswerButton content={content} language={language} />
-        ) : null}
-
         {/* A remote answer that did not complete says so whatever the metadata setting is:
             partial text must never read as a finished answer, before or after a restart. */}
         {!isUser && message.generation && remoteTerminalNotice(message.generation, language) && (
@@ -266,13 +283,6 @@ export const ChatBubble = React.memo(function ChatBubble({
           <Text style={styles.incomplete} testID="remote-stopped-notice">
             {language === "it" ? "Interrotta prima che arrivasse una risposta." : "Stopped before any answer arrived."}
           </Text>
-        )}
-
-        {onReport && !isUser && !awaitingConfirmation && !dispatching && (message.failure || message.generation ||
-          (message.planFailure && message.planFailure.kind !== "stopped")) && (
-          <TouchableOpacity onPress={() => onReport(message)} style={styles.continueBtn} activeOpacity={0.7} accessibilityRole="button" testID="report-answer">
-            <Text style={styles.alwaysText}>{t("bug.report")}</Text>
-          </TouchableOpacity>
         )}
 
         {/* Tool badge */}
@@ -340,6 +350,59 @@ export const ChatBubble = React.memo(function ChatBubble({
             </Text>
           </TouchableOpacity>
         )}
+
+        {/* Compact icon row at the bottom of the bubble (extensible for future actions like copy/menu). */}
+        {(() => {
+          const showPlay = !isUser && !actionText && !awaitingConfirmation && Boolean(content) && canSpeak() && Boolean(playableText(content ?? ""));
+          const showReport = Boolean(
+            onReport &&
+            !isUser &&
+            !awaitingConfirmation &&
+            !dispatching &&
+            (message.failure || message.generation || (message.planFailure && message.planFailure.kind !== "stopped")),
+          );
+          const iconItems: React.ReactNode[] = [];
+          if (showPlay) {
+            iconItems.push(
+              <PlayAnswerButton
+                key="play"
+                content={content}
+                language={language}
+                onLongPressLabel={showActionHint}
+              />,
+            );
+          }
+          if (showReport && onReport) {
+            const reportLabel = t("bug.report");
+            iconItems.push(
+              <IconAction
+                key="report"
+                glyph={"⚑\uFE0E"}
+                label={reportLabel}
+                onPress={() => onReport(message)}
+                onLongPress={() => showActionHint(reportLabel)}
+                testID="report-answer"
+              />,
+            );
+          }
+          if (iconItems.length === 0) return null;
+          return (
+            <View style={styles.actionIconWrap}>
+              <View
+                style={styles.actionIconRow}
+                accessibilityLabel={t("chat.actionsLabel")}
+                testID="bubble-action-row"
+              >
+                {iconItems}
+              </View>
+              {actionHint ? (
+                <Text style={styles.actionHint} testID="bubble-action-hint">
+                  {actionHint}
+                </Text>
+              ) : null}
+            </View>
+          );
+        })()}
       </View>
     </View>
   );
@@ -548,5 +611,18 @@ const styles = StyleSheet.create({
     color: colors.accent,
     fontSize: 13,
     marginTop: 8,
+  },
+  actionIconWrap: {
+    marginTop: 6,
+    gap: 2,
+  },
+  actionIconRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 20,
+  },
+  actionHint: {
+    ...typography.caption,
+    color: colors.textSecondary,
   },
 });

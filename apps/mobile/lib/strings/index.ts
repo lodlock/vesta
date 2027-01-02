@@ -375,6 +375,7 @@ export const EN = {
     "When an answer reaches the length limit, the assistant counts down, opens the chat and writes the rest there. You can cancel while it counts. On the lock screen, unlock the phone and tap Open chat first.",
   "settings.assist.moveToChat.off": "Never",
   "chat.continue": "Continue",
+  "chat.actionsLabel": "Answer actions",
   "chat.again": "Answer again",
   "chat.withoutThinking": "Without thinking",
   "chat.thinksAloud": "This answer seems to contain thinking.",

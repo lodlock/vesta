@@ -7,7 +7,44 @@ import { playableText, toggleAnswer } from "../lib/assist/answer-playback";
 import { canSpeak, stopSpeaking } from "../lib/native/speech";
 import { useSpeechState } from "../lib/native/speech-state";
 import { t } from "../lib/strings";
-import { colors, spacing, typography } from "../lib/theme";
+import { colors, radii, spacing, typography } from "../lib/theme";
+
+/** Hit-slop around a 24 dp icon button so its touch target is 44×44 dp without extra row height. */
+export const ICON_ACTION_HIT_SLOP = { top: 10, bottom: 10, left: 10, right: 10 } as const;
+
+export function IconAction({
+  glyph,
+  label,
+  onPress,
+  onLongPress,
+  active = false,
+  testID,
+}: {
+  glyph: string;
+  label: string;
+  onPress: () => void;
+  onLongPress?: () => void;
+  active?: boolean;
+  testID: string;
+}) {
+  return (
+    <TouchableOpacity
+      onPress={onPress}
+      onLongPress={onLongPress}
+      hitSlop={ICON_ACTION_HIT_SLOP}
+      style={[styles.iconAction, active && styles.iconActionActive]}
+      activeOpacity={0.7}
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      accessibilityState={{ selected: active }}
+      testID={testID}
+    >
+      <Text style={styles.iconGlyph} allowFontScaling={false}>
+        {glyph}
+      </Text>
+    </TouchableOpacity>
+  );
+}
 
 function Action({ label, onPress, testID }: { label: string; onPress: () => void; testID: string }) {
   return (
@@ -17,12 +54,31 @@ function Action({ label, onPress, testID }: { label: string; onPress: () => void
   );
 }
 
-export function PlayAnswerButton({ content, language }: { content: string; language: string }) {
+export function PlayAnswerButton({
+  content,
+  language,
+  onLongPressLabel,
+}: {
+  content: string;
+  language: string;
+  onLongPressLabel?: (label: string) => void;
+}) {
   const text = useMemo(() => playableText(content), [content]);
   const status = useSpeechState((s) => (s.text === text ? s.status : "idle"));
   if (!text || !canSpeak()) return null;
-  const label = status === "playing" ? "speech.pause" : status === "paused" ? "speech.continue" : "speech.play";
-  return <Action label={t(label)} onPress={() => void toggleAnswer(text, language)} testID="play-answer" />;
+  const playing = status === "playing";
+  const labelKey = playing ? "speech.pause" : status === "paused" ? "speech.continue" : "speech.play";
+  const label = t(labelKey);
+  return (
+    <IconAction
+      glyph={playing ? "⏸\uFE0E" : "▶\uFE0E"}
+      label={label}
+      active={playing}
+      onPress={() => void toggleAnswer(text, language)}
+      onLongPress={onLongPressLabel ? () => onLongPressLabel(label) : undefined}
+      testID="play-answer"
+    />
+  );
 }
 
 export function SpeechBar() {
@@ -54,4 +110,19 @@ const styles = StyleSheet.create({
   barText: { ...typography.caption, color: colors.textSecondary, flex: 1 },
   action: { minHeight: 48, minWidth: 48, justifyContent: "center", alignSelf: "flex-start", paddingRight: spacing.lg },
   actionText: { ...typography.caption, color: colors.accent, fontWeight: "600" },
+  iconAction: {
+    width: 24,
+    height: 24,
+    borderRadius: radii.sm,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  iconActionActive: {
+    backgroundColor: colors.accentMuted,
+  },
+  iconGlyph: {
+    fontSize: 18,
+    lineHeight: 20,
+    color: colors.accent,
+  },
 });

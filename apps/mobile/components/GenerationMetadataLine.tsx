@@ -247,6 +247,7 @@ export function GenerationMetadataLine({ metadata, producer, actionState, visibi
 
 const styles = StyleSheet.create({
   wrap: {
+    alignSelf: "stretch",
     marginTop: 8,
     paddingTop: 6,
     borderTopWidth: StyleSheet.hairlineWidth,
@@ -257,6 +258,7 @@ const styles = StyleSheet.create({
     // Top, not centre: the caret belongs beside the first line, not floating
     // in the middle of a two-line block.
     alignItems: "flex-start",
+    flexShrink: 1,
   },
   caret: {
     ...typography.caption,
@@ -266,9 +268,11 @@ const styles = StyleSheet.create({
     flexShrink: 0,
   },
   summaryLines: {
-    flex: 1,
-    // See the note at the call site — without this the column is sized by its
-    // widest child rather than by the space available to it.
+    // Use flexShrink (flexBasis: "auto"), NOT flex: 1 (flexBasis: 0).
+    // Inside a shrink-wrapped auto-width bubble (e.g. under a short answer like
+    // "Lantern"), flexBasis: 0 causes Yoga to measure wrapped italic text at a
+    // different width than it is drawn, overflowing out the bottom of the bubble.
+    flexShrink: 1,
     minWidth: 0,
   },
   modelName: {
@@ -315,6 +319,7 @@ const styles = StyleSheet.create({
     ...typography.caption,
     color: colors.textSecondary,
     flexShrink: 1,
+    minWidth: 0,
     textAlign: "right",
   },
   modelRow: {
