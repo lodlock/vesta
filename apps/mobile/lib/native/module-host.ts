@@ -89,6 +89,7 @@ export interface NativeModuleHostBridge {
   copyModelFile(modelId: string, fileName: string, sourceUri: string, expectedSize: number, expectedSha256: string): Promise<{ bytes: number; sha256: string; path: string }>;
   downloadModel(modelId: string, fileName: string, url: string, expectedSize: number, expectedSha256: string): Promise<{ bytes: number; sha256: string; path: string }>;
   downloadPackage?(packageKey: string, fileName: string, url: string, expectedSize: number, expectedSha256: string): Promise<{ bytes: number; sha256: string; path: string }>;
+  removeDownloadedPackage?(fileName: string): Promise<void>;
   fetchCatalogText?(url: string, maxBytes: number, expectedSha256?: string | null): Promise<string>;
   cancelModelTransfer(modelId: string): Promise<void>;
   installLodmodFromUri(sourceUri: string): Promise<NativeInstalledLodmod>;

@@ -10,13 +10,15 @@ import builtInCatalogJson from "../../assets/module-catalog.json";
 import { resolveHostDspInterfaceSha256, validateModuleManifest } from "./manifest";
 import {
   CATALOG_CACHE_CONFIG_KEY,
+  CATALOG_PREFS_CONFIG_KEY,
   CATALOG_SOURCES_CONFIG_KEY,
-  CatalogError,
   OFFICIAL_SOURCE_ID,
   OFFICIAL_SOURCE_NAME,
   createDefaultCatalogSources,
   fetchCatalogIndex,
   fetchExploreDetails,
+  mapNativeCatalogError,
+  normalizeCatalogUrl,
   parseCatalogIndex,
   parseCatalogSources,
   shouldReplaceCachedCatalog,
@@ -264,6 +266,8 @@ export interface ModuleHostStoreState {
 
   // Brief 095: Offline-first module catalog state (never fetched automatically).
   catalogSources: CatalogSource[];
+  catalogSourcesReadFailed: boolean;
+  catalogAllowPrerelease: boolean;
   catalogCache: Record<string, CachedCatalogRecord>;
   catalogChecking: boolean;
   catalogErrors: Record<string, string>;
@@ -274,10 +278,12 @@ export interface ModuleHostStoreState {
   pendingCatalogInstall: {
     sourceId: string;
     sourceName: string;
+    sourceUrl: string;
     expectedId: string;
     expectedVersion: string;
     expectedSha256: string;
     expectedSize: number;
+    downloadedFileName: string;
   } | null;
 
   imageSettings: ImageSettings;
@@ -308,6 +314,7 @@ export interface ModuleHostStoreState {
   toggleCatalogSource(sourceId: string, enabled: boolean): Promise<void>;
   removeCatalogSource(sourceId: string): Promise<void>;
   restoreDefaultCatalogSources(): Promise<void>;
+  setCatalogAllowPrerelease(allow: boolean): Promise<void>;
   downloadCatalogPackage(
     source: CatalogSource,
     entry: CatalogModuleEntry,
@@ -367,6 +374,8 @@ export const useModuleHostStore = create<ModuleHostStoreState>((set, get) => ({
   activeModuleLayoutJson: null,
 
   catalogSources: createDefaultCatalogSources(),
+  catalogSourcesReadFailed: false,
+  catalogAllowPrerelease: false,
   catalogCache: {},
   catalogChecking: false,
   catalogErrors: {},
@@ -390,8 +399,32 @@ export const useModuleHostStore = create<ModuleHostStoreState>((set, get) => ({
   async load() {
     let registry = parseModuleRegistry(await readJsonConfig(MODULE_REGISTRY_CONFIG_KEY));
     const imageSettings = parseImageSettings(await readJsonConfig(IMAGES_SETTINGS_CONFIG_KEY));
-    // Brief 095: Load sources and cached catalogs offline-first — never hits the network.
-    const catalogSources = parseCatalogSources(await readJsonConfig(CATALOG_SOURCES_CONFIG_KEY));
+    // Brief 095 / Brief 096 C9: Load sources strictly so a failed read never overwrites saved sources.
+    let catalogSources: CatalogSource[] = get().catalogSources;
+    let catalogSourcesReadFailed = false;
+    let sourcesReadError: string | null = null;
+    try {
+      const rawSourcesStr = await getConfig(CATALOG_SOURCES_CONFIG_KEY);
+      if (!rawSourcesStr || !rawSourcesStr.trim()) {
+        catalogSources = createDefaultCatalogSources();
+      } else {
+        const parsedSources = JSON.parse(rawSourcesStr) as unknown;
+        if (!Array.isArray(parsedSources)) {
+          throw new Error("Catalog sources is not an array.");
+        }
+        catalogSources = parseCatalogSources(parsedSources);
+      }
+    } catch {
+      catalogSourcesReadFailed = true;
+      sourcesReadError = t("modules.catalog.sourcesReadFailed");
+      if (catalogSources.length === 0) catalogSources = createDefaultCatalogSources();
+    }
+    const rawCatalogPrefs = await readJsonConfig(CATALOG_PREFS_CONFIG_KEY);
+    const catalogAllowPrerelease = Boolean(
+      rawCatalogPrefs &&
+      typeof rawCatalogPrefs === "object" &&
+      (rawCatalogPrefs as { allowPrerelease?: unknown }).allowPrerelease === true,
+    );
     const rawCache = await readJsonConfig(CATALOG_CACHE_CONFIG_KEY);
     const catalogCache: Record<string, CachedCatalogRecord> = {};
     if (rawCache && typeof rawCache === "object" && !Array.isArray(rawCache)) {
@@ -411,18 +444,20 @@ export const useModuleHostStore = create<ModuleHostStoreState>((set, get) => ({
         }
       }
     }
-    if (!catalogCache[OFFICIAL_SOURCE_ID]) {
-      try {
-        const bundled = parseCatalogIndex(builtInCatalogJson);
+    // Brief 096 C4: Always compare built-in official catalog revision against cached revision.
+    try {
+      const bundled = parseCatalogIndex(builtInCatalogJson);
+      const existingOfficial = catalogCache[OFFICIAL_SOURCE_ID] ?? null;
+      if (shouldReplaceCachedCatalog(existingOfficial, bundled)) {
         catalogCache[OFFICIAL_SOURCE_ID] = {
           sourceId: OFFICIAL_SOURCE_ID,
           sourceUrl: catalogSources.find((s) => s.id === OFFICIAL_SOURCE_ID)?.url ?? "",
-          fetchedAt: 0,
+          fetchedAt: existingOfficial?.fetchedAt ?? 0,
           index: bundled,
         };
-      } catch {
-        // Keep empty if bundled JSON fails to parse.
       }
+    } catch {
+      // Keep existing cache if bundled JSON fails to parse.
     }
     const galleryRead = await readGalleryStrict();
     let gallery: ImageGalleryItem[] = galleryRead.ok ? galleryRead.items : get().gallery;
@@ -508,6 +543,7 @@ export const useModuleHostStore = create<ModuleHostStoreState>((set, get) => ({
                 modelsNeeded: [...(mf.modelsNeeded ?? [])],
                 ...(prevRec?.sourceId !== undefined ? { sourceId: prevRec.sourceId } : {}),
                 ...(prevRec?.sourceName !== undefined ? { sourceName: prevRec.sourceName } : {}),
+                ...(prevRec?.sourceUrl !== undefined ? { sourceUrl: prevRec.sourceUrl } : {}),
               };
             } catch {
               // Skip unreadable/invalid manifest on disk.
@@ -653,13 +689,15 @@ export const useModuleHostStore = create<ModuleHostStoreState>((set, get) => ({
       galleryRoot,
       registry,
       catalogSources,
+      catalogSourcesReadFailed,
+      catalogAllowPrerelease,
       catalogCache,
       imageSettings,
       gallery,
       galleryReadFailed,
       gallerySavePending,
       // Brief 093 P1: Do not overwrite an existing lastError with null when load() has nothing new to say.
-      lastError: loadError !== null ? loadError : get().lastError,
+      lastError: loadError !== null ? loadError : sourcesReadError !== null ? sourcesReadError : get().lastError,
       lastImage: gallery[0] ?? null,
       modelStates,
       activeModuleLayoutJson,
@@ -713,11 +751,16 @@ export const useModuleHostStore = create<ModuleHostStoreState>((set, get) => ({
 
   clearPendingInspection() {
     const pending = get().pendingInspection;
-    set({ pendingInspection: null });
-    if (pending) {
-      const native = lodnarbModuleHostNative();
-      if (native) {
+    const pendingCat = get().pendingCatalogInstall;
+    set({ pendingInspection: null, pendingCatalogInstall: null });
+    const native = lodnarbModuleHostNative();
+    if (native) {
+      if (pending) {
         void native.removeStaging(pending.manifest.id, pending.manifest.version).catch(() => undefined);
+      }
+      // Brief 096 C7: Delete downloaded package archive when user cancels/refuses install.
+      if (pendingCat?.downloadedFileName) {
+        void native.removeDownloadedPackage?.(pendingCat.downloadedFileName)?.catch(() => undefined);
       }
     }
   },
@@ -740,7 +783,11 @@ export const useModuleHostStore = create<ModuleHostStoreState>((set, get) => ({
       });
       if (res.alreadyInstalled) {
         await fs.removeStaging(inspection.manifest.id, inspection.manifest.version).catch(() => undefined);
-        set({ busyMessage: null, pendingInspection: null });
+        const dlName = get().pendingCatalogInstall?.downloadedFileName;
+        if (dlName) {
+          await lodnarbModuleHostNative()?.removeDownloadedPackage?.(dlName)?.catch(() => undefined);
+        }
+        set({ busyMessage: null, pendingInspection: null, pendingCatalogInstall: null });
         return {
           ok: true,
           rolledBack: false,
@@ -748,8 +795,12 @@ export const useModuleHostStore = create<ModuleHostStoreState>((set, get) => ({
         };
       }
       if (res.rolledBack) {
+        const dlName = get().pendingCatalogInstall?.downloadedFileName;
+        if (dlName) {
+          await lodnarbModuleHostNative()?.removeDownloadedPackage?.(dlName)?.catch(() => undefined);
+        }
         const error = res.error ?? "Health check failed.";
-        set({ busyMessage: null, pendingInspection: null, lastError: error });
+        set({ busyMessage: null, pendingInspection: null, pendingCatalogInstall: null, lastError: error });
         emitModuleDiag("modules.install_rolled_back", "failed", {
           moduleId: inspection.manifest.id,
           moduleVersion: inspection.manifest.version,
@@ -783,9 +834,14 @@ export const useModuleHostStore = create<ModuleHostStoreState>((set, get) => ({
         modelsNeeded: [...(inspection.manifest.modelsNeeded ?? [])],
         sourceId: matchedCat?.sourceId ?? null,
         sourceName: matchedCat?.sourceName ?? null,
+        sourceUrl: matchedCat ? normalizeCatalogUrl(matchedCat.sourceUrl) : null,
       };
       const nextRegistry = recordInstalledVersion(get().registry, rec);
       writeJsonConfig(MODULE_REGISTRY_CONFIG_KEY, nextRegistry);
+      // Brief 096 C7: Remove downloaded package archive from cache after successful install.
+      if (pendingCat?.downloadedFileName) {
+        await lodnarbModuleHostNative()?.removeDownloadedPackage?.(pendingCat.downloadedFileName)?.catch(() => undefined);
+      }
       const activeImg = selectActiveImageModule(nextRegistry);
       const activeModuleLayoutJson = await readInstalledLayout(root, activeImg);
       set({
@@ -961,20 +1017,24 @@ export const useModuleHostStore = create<ModuleHostStoreState>((set, get) => ({
             : {}),
         });
         const existing = nextCache[source.id] ?? null;
+        const checkedAt = Date.now();
         if (shouldReplaceCachedCatalog(existing, index)) {
           nextCache[source.id] = {
             sourceId: source.id,
             sourceUrl: source.url,
-            fetchedAt: Date.now(),
+            fetchedAt: checkedAt,
             index,
+          };
+        } else if (existing && index.revision === existing.index.revision) {
+          // Brief 096 C5: Keep the cached index on equal revision, but update last-checked date.
+          nextCache[source.id] = {
+            ...existing,
+            fetchedAt: checkedAt,
           };
         }
       } catch (err) {
-        const msg =
-          err instanceof CatalogError
-            ? err.message
-            : sanitizeImageMessage(err instanceof Error ? err.message : String(err));
-        nextErrors[source.id] = msg;
+        // Brief 096 C8: Map native error codes to our own strings; never expose raw hostnames.
+        nextErrors[source.id] = mapNativeCatalogError(err).message;
       }
     }
     await writeJsonConfig(CATALOG_CACHE_CONFIG_KEY, nextCache);
@@ -1004,10 +1064,8 @@ export const useModuleHostStore = create<ModuleHostStoreState>((set, get) => ({
         exploreLoading: { ...s.exploreLoading, [key]: false },
       }));
     } catch (err) {
-      const msg =
-        err instanceof CatalogError
-          ? err.message
-          : sanitizeImageMessage(err instanceof Error ? err.message : String(err));
+      // Brief 096 C8: Map native error codes to our own strings.
+      const msg = mapNativeCatalogError(err).message;
       set((s) => ({
         exploreLoading: { ...s.exploreLoading, [key]: false },
         exploreErrors: { ...s.exploreErrors, [key]: msg },
@@ -1016,6 +1074,10 @@ export const useModuleHostStore = create<ModuleHostStoreState>((set, get) => ({
   },
 
   async addCatalogSource(name, url) {
+    if (get().catalogSourcesReadFailed) {
+      // Brief 096 C9: Never overwrite stored sources after a failed read.
+      return { ok: false, error: t("modules.catalog.sourcesReadFailed") };
+    }
     const trimmedName = name.trim();
     const trimmedUrl = url.trim();
     if (!trimmedName) {
@@ -1027,7 +1089,8 @@ export const useModuleHostStore = create<ModuleHostStoreState>((set, get) => ({
       return { ok: false, error: err instanceof Error ? err.message : t("modules.catalog.invalidUrl") };
     }
     const existing = get().catalogSources;
-    if (existing.some((s) => s.url === trimmedUrl)) {
+    const norm = normalizeCatalogUrl(trimmedUrl);
+    if (existing.some((s) => normalizeCatalogUrl(s.url) === norm)) {
       return { ok: true };
     }
     const id = `community-${Date.now()}`;
@@ -1041,6 +1104,10 @@ export const useModuleHostStore = create<ModuleHostStoreState>((set, get) => ({
   },
 
   async toggleCatalogSource(sourceId, enabled) {
+    if (get().catalogSourcesReadFailed) {
+      set({ lastError: t("modules.catalog.sourcesReadFailed") });
+      return;
+    }
     const next = get().catalogSources.map((s) =>
       s.id === sourceId ? { ...s, enabled } : s,
     );
@@ -1049,6 +1116,10 @@ export const useModuleHostStore = create<ModuleHostStoreState>((set, get) => ({
   },
 
   async removeCatalogSource(sourceId) {
+    if (get().catalogSourcesReadFailed) {
+      set({ lastError: t("modules.catalog.sourcesReadFailed") });
+      return;
+    }
     if (sourceId === OFFICIAL_SOURCE_ID) return;
     const next = get().catalogSources.filter((s) => s.id !== sourceId);
     const nextCache = { ...get().catalogCache };
@@ -1059,9 +1130,18 @@ export const useModuleHostStore = create<ModuleHostStoreState>((set, get) => ({
   },
 
   async restoreDefaultCatalogSources() {
+    if (get().catalogSourcesReadFailed) {
+      set({ lastError: t("modules.catalog.sourcesReadFailed") });
+      return;
+    }
     const next = createDefaultCatalogSources();
     await writeJsonConfig(CATALOG_SOURCES_CONFIG_KEY, next);
     set({ catalogSources: next, catalogErrors: {} });
+  },
+
+  async setCatalogAllowPrerelease(allow) {
+    await writeJsonConfig(CATALOG_PREFS_CONFIG_KEY, { allowPrerelease: allow });
+    set({ catalogAllowPrerelease: allow });
   },
 
   async downloadCatalogPackage(source, entry, release) {
@@ -1084,8 +1164,8 @@ export const useModuleHostStore = create<ModuleHostStoreState>((set, get) => ({
         [key]: { status: "downloading", bytesWritten: 0, totalBytes: release.sizeBytes },
       },
     }));
+    const fileName = `${release.sha256}.lodmod`;
     try {
-      const fileName = `${release.sha256}.lodmod`;
       const dl = await native.downloadPackage(
         key,
         fileName,
@@ -1097,10 +1177,12 @@ export const useModuleHostStore = create<ModuleHostStoreState>((set, get) => ({
         pendingCatalogInstall: {
           sourceId: source.id,
           sourceName: source.id === OFFICIAL_SOURCE_ID ? OFFICIAL_SOURCE_NAME : source.name,
+          sourceUrl: source.url,
           expectedId: entry.id,
           expectedVersion: release.version,
           expectedSha256: release.sha256,
           expectedSize: release.sizeBytes,
+          downloadedFileName: fileName,
         },
         packageDownloads: {
           ...s.packageDownloads,
@@ -1109,6 +1191,7 @@ export const useModuleHostStore = create<ModuleHostStoreState>((set, get) => ({
       }));
       const inspected = await get().inspectPackageUri(toFileUri(dl.path));
       if (!inspected) {
+        await native.removeDownloadedPackage?.(fileName)?.catch(() => undefined);
         set({ pendingCatalogInstall: null });
         return false;
       }
@@ -1121,13 +1204,14 @@ export const useModuleHostStore = create<ModuleHostStoreState>((set, get) => ({
       );
       return true;
     } catch (err) {
-      const msg =
-        err instanceof CatalogError
-          ? err.message
-          : sanitizeImageMessage(err instanceof Error ? err.message : String(err));
+      // Brief 096 C8: Map native error codes to our own strings.
+      const msg = mapNativeCatalogError(err).message;
       const pending = get().pendingInspection;
       if (pending) {
         get().clearPendingInspection();
+      } else {
+        // Brief 096 C7: Only delete completed archive on verification failure (keep .part for resume).
+        await native.removeDownloadedPackage?.(fileName)?.catch(() => undefined);
       }
       set((s) => ({
         lastError: msg,

@@ -52,6 +52,8 @@ internal object ModuleFileInstaller {
     const val ERR_INSECURE_URL = "MODULE_INSECURE_URL"
     const val ERR_NOT_FOUND = "MODULE_NOT_FOUND"
     const val ERR_TOO_LARGE = "MODULE_TOO_LARGE"
+    const val ERR_OFFLINE = "MODULE_OFFLINE"
+    const val ERR_TIMEOUT = "MODULE_TIMEOUT"
     // Brief 095 §8: Fixed User-Agent so phone model/build is never sent.
     const val USER_AGENT = "LODNARB"
     private const val MAX_REDIRECTS = 5
@@ -592,7 +594,21 @@ internal object ModuleFileInstaller {
                     setRequestProperty(k, v)
                 }
             }
-            val code = conn.responseCode
+            val code = try {
+                conn.responseCode
+            } catch (_: java.net.SocketTimeoutException) {
+                conn.disconnect()
+                throw ModuleFileException(ERR_TIMEOUT, "Timed out.")
+            } catch (_: java.net.UnknownHostException) {
+                conn.disconnect()
+                throw ModuleFileException(ERR_OFFLINE, "Offline.")
+            } catch (_: java.net.ConnectException) {
+                conn.disconnect()
+                throw ModuleFileException(ERR_OFFLINE, "Offline.")
+            } catch (_: java.net.NoRouteToHostException) {
+                conn.disconnect()
+                throw ModuleFileException(ERR_OFFLINE, "Offline.")
+            }
             if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
                 val loc = conn.getHeaderField("Location")
                 conn.disconnect()
@@ -631,7 +647,21 @@ internal object ModuleFileInstaller {
             extraHeaders = mapOf("Accept" to "application/json"),
         )
         try {
-            val code = conn.responseCode
+            val code = try {
+                conn.responseCode
+            } catch (_: java.net.SocketTimeoutException) {
+                conn.disconnect()
+                throw ModuleFileException(ERR_TIMEOUT, "Timed out.")
+            } catch (_: java.net.UnknownHostException) {
+                conn.disconnect()
+                throw ModuleFileException(ERR_OFFLINE, "Offline.")
+            } catch (_: java.net.ConnectException) {
+                conn.disconnect()
+                throw ModuleFileException(ERR_OFFLINE, "Offline.")
+            } catch (_: java.net.NoRouteToHostException) {
+                conn.disconnect()
+                throw ModuleFileException(ERR_OFFLINE, "Offline.")
+            }
             if (code == HttpURLConnection.HTTP_NOT_FOUND) {
                 throw ModuleFileException(ERR_NOT_FOUND, "No modules have been published there yet.")
             }
@@ -715,7 +745,21 @@ internal object ModuleFileInstaller {
             extraHeaders = extraHeaders,
         )
         try {
-            val code = conn.responseCode
+            val code = try {
+                conn.responseCode
+            } catch (_: java.net.SocketTimeoutException) {
+                conn.disconnect()
+                throw ModuleFileException(ERR_TIMEOUT, "Timed out.")
+            } catch (_: java.net.UnknownHostException) {
+                conn.disconnect()
+                throw ModuleFileException(ERR_OFFLINE, "Offline.")
+            } catch (_: java.net.ConnectException) {
+                conn.disconnect()
+                throw ModuleFileException(ERR_OFFLINE, "Offline.")
+            } catch (_: java.net.NoRouteToHostException) {
+                conn.disconnect()
+                throw ModuleFileException(ERR_OFFLINE, "Offline.")
+            }
             val contentType = (conn.contentType ?: "").lowercase()
             // S4: Reject HTML error pages immediately and discard bad .part file.
             if (contentType.contains("text/html") || contentType.contains("application/xhtml")) {

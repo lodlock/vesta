@@ -439,6 +439,25 @@ class LodnarbModuleHostModule(reactContext: ReactApplicationContext) : ReactCont
         }
     }
 
+    /** Brief 096 C7: Removes a finished/rejected/cancelled package archive from cache/catalog-downloads. */
+    @ReactMethod
+    fun removeDownloadedPackage(fileName: String, promise: Promise) {
+        transferExecutor.execute {
+            try {
+                val dlRoot = File(reactApplicationContext.cacheDir, "catalog-downloads")
+                if (dlRoot.isDirectory) {
+                    val target = ModuleFileInstaller.resolveDirectFile(dlRoot, fileName)
+                    if (target.isFile) target.delete()
+                }
+                promise.resolve(null)
+            } catch (e: ModuleFileException) {
+                promise.reject(e.code, e.message, e)
+            } catch (e: Throwable) {
+                promise.reject("MODULE_REMOVE_FAILED", e.message, e)
+            }
+        }
+    }
+
     @ReactMethod
     fun installLodmodFromUri(sourceUri: String, promise: Promise) {
         // X1: Prevent startup cleanup from racing with an active install.

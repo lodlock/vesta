@@ -35,6 +35,7 @@ export default function ModulesScreen() {
   const startModelDownload = useModuleHostStore((s) => s.startModelDownload);
   const cancelModelDownload = useModuleHostStore((s) => s.cancelModelDownload);
   const catalogSources = useModuleHostStore((s) => s.catalogSources);
+  const catalogAllowPrerelease = useModuleHostStore((s) => s.catalogAllowPrerelease);
   const catalogCache = useModuleHostStore((s) => s.catalogCache);
   const catalogChecking = useModuleHostStore((s) => s.catalogChecking);
   const catalogErrors = useModuleHostStore((s) => s.catalogErrors);
@@ -48,6 +49,7 @@ export default function ModulesScreen() {
   const toggleCatalogSource = useModuleHostStore((s) => s.toggleCatalogSource);
   const removeCatalogSource = useModuleHostStore((s) => s.removeCatalogSource);
   const restoreDefaultCatalogSources = useModuleHostStore((s) => s.restoreDefaultCatalogSources);
+  const setCatalogAllowPrerelease = useModuleHostStore((s) => s.setCatalogAllowPrerelease);
   const downloadCatalogPackage = useModuleHostStore((s) => s.downloadCatalogPackage);
   const cancelCatalogPackageDownload = useModuleHostStore((s) => s.cancelCatalogPackageDownload);
 
@@ -305,6 +307,14 @@ export default function ModulesScreen() {
           >
             <Text style={styles.secondaryBtnText}>{t("modules.catalog.sourceRestoreDefault")}</Text>
           </TouchableOpacity>
+          <TouchableOpacity
+            style={styles.secondaryBtn}
+            onPress={() => void setCatalogAllowPrerelease(!catalogAllowPrerelease)}
+          >
+            <Text style={styles.secondaryBtnText}>
+              {catalogAllowPrerelease ? t("modules.catalog.prereleaseOn") : t("modules.catalog.prereleaseOff")}
+            </Text>
+          </TouchableOpacity>
         </View>
 
         <Text style={styles.sectionTitle}>{t("modules.catalog.sourcesTitle")}</Text>
@@ -391,7 +401,9 @@ export default function ModulesScreen() {
           );
         }
         return entries.map((entry) => {
-          const status = checkCatalogModuleStatus(entry, source, registry);
+          const status = checkCatalogModuleStatus(entry, source, registry, {
+            includePrerelease: catalogAllowPrerelease,
+          });
           const rel = status.latestRelease;
           const trust = rel ? resolveCatalogTrust(rel, source, []) : null;
           const expKey = `${source.id}:${entry.id}`;
@@ -458,6 +470,14 @@ export default function ModulesScreen() {
               {status.compatibility?.warnings.map((w, idx) => (
                 <Text key={idx} style={styles.muted}>{w}</Text>
               ))}
+              {status.newerIncompatible ? (
+                <Text style={styles.muted}>
+                  {t("modules.catalog.newerIncompatible", {
+                    version: status.newerIncompatible.release.version,
+                    reason: status.newerIncompatible.blockers.join(" "),
+                  })}
+                </Text>
+              ) : null}
               <View style={styles.row}>
                 {entry.exploreUrl ? (
                   <TouchableOpacity
@@ -491,6 +511,26 @@ export default function ModulesScreen() {
               {details ? (
                 <View style={styles.modelsBox}>
                   {details.description ? <Text style={styles.body}>{details.description}</Text> : null}
+                  {details.permissionInfo ? (
+                    <Text style={styles.muted}>
+                      {t("modules.catalog.permissions", {
+                        info: [
+                          details.permissionInfo.networkClass ? `network=${details.permissionInfo.networkClass}` : "",
+                          details.permissionInfo.storageAccess ? `storage=${details.permissionInfo.storageAccess}` : "",
+                          ...details.permissionInfo.requested,
+                        ]
+                          .filter(Boolean)
+                          .join(", "),
+                      })}
+                    </Text>
+                  ) : details.permissions.length > 0 ? (
+                    <Text style={styles.muted}>
+                      {t("modules.catalog.permissions", { info: details.permissions.join(", ") })}
+                    </Text>
+                  ) : null}
+                  {details.source ? (
+                    <Text style={styles.muted}>{t("modules.catalog.sourceRepo", { url: details.source })}</Text>
+                  ) : null}
                   {details.dependencies.length > 0 ? (
                     <>
                       <Text style={styles.sectionTitle}>{t("modules.catalog.dependencies")}</Text>

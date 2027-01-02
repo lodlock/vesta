@@ -1718,6 +1718,15 @@ export const EN = {
   "modules.catalog.empty": "No modules listed in this catalog yet.",
   "modules.catalog.otherSourceConfirmTitle": "Replace from another source?",
   "modules.catalog.otherSourceConfirmBody": "{id} is already installed from another source or file. Replace it with the package from {source}?",
+  "modules.catalog.noSpace": "Not enough free storage space.",
+  "modules.catalog.downloadFailed": "Could not download from this source.",
+  "modules.catalog.sourcesReadFailed": "Could not read saved catalog sources. Changes are disabled until they can be read again.",
+  "modules.catalog.allowPrerelease": "Show beta and experimental releases",
+  "modules.catalog.prereleaseOn": "Beta/experimental: On",
+  "modules.catalog.prereleaseOff": "Beta/experimental: Off",
+  "modules.catalog.newerIncompatible": "Newer version {version} cannot run here: {reason}",
+  "modules.catalog.permissions": "Permissions: {info}",
+  "modules.catalog.sourceRepo": "Source: {url}",
 
   // Images page (H7 / H8)
   "images.title": "Images",

@@ -22,6 +22,7 @@ export const OFFICIAL_CATALOG_URL =
 
 export const CATALOG_SOURCES_CONFIG_KEY = "engine_module_catalog_sources";
 export const CATALOG_CACHE_CONFIG_KEY = "engine_module_catalog_cache";
+export const CATALOG_PREFS_CONFIG_KEY = "engine_module_catalog_prefs";
 
 export const CATALOG_MAX_INDEX_BYTES = 2 * 1024 * 1024; // 2 MB
 export const CATALOG_MAX_EXPLORE_BYTES = 1 * 1024 * 1024; // 1 MB
@@ -108,7 +109,10 @@ export interface CatalogModuleEntry {
   readonly id: string;
   readonly name: string;
   readonly shortDescription: string;
+  /** Free-text display category (e.g. "Audio & Music"). Never used as a manifest kind check. */
   readonly category: string;
+  /** Optional manifest modalities (e.g. ["audio"], ["image"]). Missing means no kind judgement. */
+  readonly modalities?: readonly string[];
   readonly tags: readonly string[];
   readonly publisherName: string;
   readonly license: string;
@@ -134,6 +138,30 @@ export interface CachedCatalogRecord {
   readonly index: CatalogIndex;
 }
 
+export interface ExplorePermissionInfo {
+  readonly requested: readonly string[];
+  readonly networkClass: string | null;
+  readonly storageAccess: string | null;
+  readonly rationale: string | null;
+}
+
+export interface ExploreResourceInfo {
+  readonly downloadSizeBytes: number | null;
+  readonly installedSizeBytes: number | null;
+  readonly requiredFreeSpaceBytes: number | null;
+  readonly estimatedPeakRamBytes: number | null;
+  readonly cpuRequired: boolean | null;
+  readonly gpuRequired: boolean | null;
+  readonly npuRequired: boolean | null;
+}
+
+export interface ExploreSigningInfo {
+  readonly algorithm: string | null;
+  readonly publisherKeyId: string | null;
+  readonly certificateFingerprint: string | null;
+  readonly signatureAsset: string | null;
+}
+
 export interface ExploreDetails {
   readonly description: string;
   readonly tags: readonly string[];
@@ -141,11 +169,14 @@ export interface ExploreDetails {
   readonly license: string;
   readonly compatibility: Readonly<Record<string, unknown>>;
   readonly permissions: readonly string[];
+  readonly permissionInfo?: ExplorePermissionInfo;
   readonly dependencies: readonly CatalogDependency[];
   readonly models: readonly ModuleModelSpec[];
+  readonly resources?: ExploreResourceInfo;
   readonly knownIssues: readonly string[];
   readonly source: string;
   readonly signing: string;
+  readonly signingInfo?: ExploreSigningInfo;
 }
 
 export function createDefaultCatalogSources(): CatalogSource[] {
@@ -214,6 +245,48 @@ export function validateSourceUrl(rawUrl: string): URL {
     throw new CatalogError("invalid_source", t("modules.catalog.invalidUrl"));
   }
   return parsed;
+}
+
+/** Brief 096 C6: Normalizes a catalog URL so re-adding the same source matches installed modules. */
+export function normalizeCatalogUrl(rawUrl: string): string {
+  try {
+    const parsed = new URL(rawUrl.trim());
+    parsed.protocol = parsed.protocol.toLowerCase();
+    parsed.hostname = parsed.hostname.toLowerCase();
+    if (parsed.protocol === "https:" && parsed.port === "443") parsed.port = "";
+    parsed.hash = "";
+    const out = parsed.toString();
+    return out.endsWith("/") && parsed.pathname !== "/" ? out.slice(0, -1) : out.replace(/\/+$/, "");
+  } catch {
+    return rawUrl.trim().toLowerCase().replace(/\/+$/, "");
+  }
+}
+
+/** Brief 096 C8: Maps native Android rejection codes to our own strings; never leaks system text or hostnames. */
+export function mapNativeCatalogError(err: unknown): CatalogError {
+  if (err instanceof CatalogError) return err;
+  const code =
+    err && typeof err === "object" && typeof (err as { code?: unknown }).code === "string"
+      ? (err as { code: string }).code
+      : "";
+  switch (code) {
+    case "MODULE_OFFLINE":
+      return new CatalogError("offline", t("modules.catalog.offline"));
+    case "MODULE_TIMEOUT":
+      return new CatalogError("timeout", t("modules.catalog.timeout"));
+    case "MODULE_NOT_FOUND":
+      return new CatalogError("not_found", t("modules.catalog.notPublishedYet"));
+    case "MODULE_INSECURE_URL":
+      return new CatalogError("http_required", t("modules.catalog.httpsOnly"));
+    case "MODULE_TOO_LARGE":
+      return new CatalogError("too_large", t("modules.catalog.tooLarge"));
+    case "MODULE_HASH_MISMATCH":
+      return new CatalogError("hash_mismatch", t("modules.catalog.hashMismatch"));
+    case "MODULE_NO_SPACE":
+      return new CatalogError("http_error", t("modules.catalog.noSpace"));
+    default:
+      return new CatalogError("offline", t("modules.catalog.downloadFailed"));
+  }
 }
 
 function asStringArray(raw: unknown): string[] {
@@ -386,11 +459,13 @@ export function parseCatalogIndex(input: unknown): CatalogIndex {
       const releases = Array.isArray(e.releases)
         ? e.releases.map(parseRelease).filter((x): x is CatalogRelease => x !== null)
         : [];
+      const modalities = asStringArray(e.modalities);
       modules.push({
         id: e.id.trim(),
         name: typeof e.name === "string" && e.name.trim() ? e.name.trim() : e.id.trim(),
         shortDescription: typeof e.shortDescription === "string" ? e.shortDescription : "",
         category: typeof e.category === "string" && e.category.trim() ? e.category.trim() : "custom",
+        ...(modalities.length > 0 ? { modalities } : {}),
         tags: asStringArray(e.tags),
         publisherName: typeof e.publisherName === "string" ? e.publisherName : "",
         license: typeof e.license === "string" && e.license.trim() ? e.license.trim() : "UNKNOWN",
@@ -414,6 +489,18 @@ export function parseCatalogIndex(input: unknown): CatalogIndex {
   };
 }
 
+function nullableNumber(v: unknown): number | null {
+  return typeof v === "number" && Number.isFinite(v) ? v : null;
+}
+
+function nullableBoolean(v: unknown): boolean | null {
+  return typeof v === "boolean" ? v : null;
+}
+
+function nullableString(v: unknown): string | null {
+  return typeof v === "string" && v.trim() ? v.trim() : null;
+}
+
 export function parseExploreDetails(input: unknown): ExploreDetails {
   if (!input || typeof input !== "object" || Array.isArray(input)) {
     throw new CatalogError("invalid_json", t("modules.catalog.invalidJson"));
@@ -425,12 +512,77 @@ export function parseExploreDetails(input: unknown): ExploreDetails {
       : obj.publisher && typeof obj.publisher === "object" && typeof (obj.publisher as { name?: unknown }).name === "string"
         ? (obj.publisher as { name: string }).name
         : "";
-  const license =
-    typeof obj.license === "string"
-      ? obj.license
-      : typeof obj.licenseSpdx === "string"
-        ? obj.licenseSpdx
-        : "UNKNOWN";
+  // Brief 096 C2: Support both plain string license and 0.1.0-draft { codeLicense, licenseUrl, ... }.
+  let license = "UNKNOWN";
+  if (typeof obj.license === "string" && obj.license.trim()) {
+    license = obj.license.trim();
+  } else if (obj.license && typeof obj.license === "object" && !Array.isArray(obj.license)) {
+    const lic = obj.license as Record<string, unknown>;
+    license = nullableString(lic.codeLicense) ?? nullableString(lic.licenseSpdx) ?? nullableString(lic.licenseUrl) ?? "UNKNOWN";
+  } else if (typeof obj.licenseSpdx === "string" && obj.licenseSpdx.trim()) {
+    license = obj.licenseSpdx.trim();
+  }
+  // Brief 096 C2: Support both string[] permissions and 0.1.0-draft { requested, networkClass, storageAccess, rationale }.
+  let permissions: string[] = [];
+  let permissionInfo: ExplorePermissionInfo | undefined;
+  if (Array.isArray(obj.permissions)) {
+    permissions = asStringArray(obj.permissions);
+  } else if (obj.permissions && typeof obj.permissions === "object") {
+    const p = obj.permissions as Record<string, unknown>;
+    const requested = asStringArray(p.requested);
+    permissionInfo = {
+      requested,
+      networkClass: nullableString(p.networkClass),
+      storageAccess: nullableString(p.storageAccess),
+      rationale: nullableString(p.rationale),
+    };
+    permissions = [...requested];
+  }
+  // Brief 096 C2: Support both string source and 0.1.0-draft { repositoryUrl, releasePageUrl, ... }.
+  let source = "";
+  if (typeof obj.source === "string") {
+    source = obj.source;
+  } else if (obj.source && typeof obj.source === "object" && !Array.isArray(obj.source)) {
+    const s = obj.source as Record<string, unknown>;
+    source =
+      nullableString(s.repositoryUrl) ??
+      nullableString(s.sourceUrl) ??
+      nullableString(s.releasePageUrl) ??
+      nullableString(s.releaseIndexUrl) ??
+      nullableString(s.documentationUrl) ??
+      "";
+  } else if (typeof obj.sourceUrl === "string") {
+    source = obj.sourceUrl;
+  }
+  // Brief 096 C2: Support both string signing and 0.1.0-draft { algorithm, publisherKeyId, ... }.
+  let signing = "";
+  let signingInfo: ExploreSigningInfo | undefined;
+  if (typeof obj.signing === "string") {
+    signing = obj.signing;
+  } else if (obj.signing && typeof obj.signing === "object" && !Array.isArray(obj.signing)) {
+    const sg = obj.signing as Record<string, unknown>;
+    signingInfo = {
+      algorithm: nullableString(sg.algorithm),
+      publisherKeyId: nullableString(sg.publisherKeyId),
+      certificateFingerprint: nullableString(sg.certificateFingerprint),
+      signatureAsset: nullableString(sg.signatureAsset),
+    };
+    signing = signingInfo.algorithm ?? "";
+  }
+  // Brief 096 C2: Read resource sizes/requirements when present.
+  let resources: ExploreResourceInfo | undefined;
+  if (obj.resources && typeof obj.resources === "object" && !Array.isArray(obj.resources)) {
+    const r = obj.resources as Record<string, unknown>;
+    resources = {
+      downloadSizeBytes: nullableNumber(r.downloadSizeBytes),
+      installedSizeBytes: nullableNumber(r.installedSizeBytes),
+      requiredFreeSpaceBytes: nullableNumber(r.requiredFreeSpaceBytes),
+      estimatedPeakRamBytes: nullableNumber(r.estimatedPeakRamBytes),
+      cpuRequired: nullableBoolean(r.cpuRequired),
+      gpuRequired: nullableBoolean(r.gpuRequired),
+      npuRequired: nullableBoolean(r.npuRequired),
+    };
+  }
   return {
     description: typeof obj.description === "string" ? obj.description : "",
     tags: asStringArray(obj.tags),
@@ -440,12 +592,15 @@ export function parseExploreDetails(input: unknown): ExploreDetails {
       obj.compatibility && typeof obj.compatibility === "object" && !Array.isArray(obj.compatibility)
         ? (obj.compatibility as Record<string, unknown>)
         : {},
-    permissions: asStringArray(obj.permissions),
+    permissions,
+    ...(permissionInfo ? { permissionInfo } : {}),
     dependencies: normalizeCatalogDependencies(obj.dependencies),
-    models: parseModels(obj.models ?? obj.modelsNeeded),
+    models: parseModels(obj.models ?? obj.modelsNeeded ?? obj.modelRequirements),
+    ...(resources ? { resources } : {}),
     knownIssues: asStringArray(obj.knownIssues),
-    source: typeof obj.source === "string" ? obj.source : typeof obj.sourceUrl === "string" ? obj.sourceUrl : "",
-    signing: typeof obj.signing === "string" ? obj.signing : "",
+    source,
+    signing,
+    ...(signingInfo ? { signingInfo } : {}),
   };
 }
 
@@ -511,7 +666,11 @@ export interface HostCompatibilityInfo {
   readonly abiMajor?: number;
   readonly chip?: string | null;
   readonly availableRamBytes?: number | null;
+  /** Optional manifest kind/modality; missing means make no kind judgement (Brief 096 C1). */
   readonly kind?: string;
+  readonly modalities?: readonly string[];
+  /** Brief 096 C3: Include beta and experimental releases (default false = stable only). */
+  readonly includePrerelease?: boolean;
 }
 
 export interface CatalogCompatibility {
@@ -547,7 +706,14 @@ export function checkReleaseCompatibility(
       }),
     );
   }
-  if (host.kind && !SUPPORTED_MODALITIES.has(host.kind)) {
+  // Brief 096 C1: Only check explicit manifest modalities/kind — never free-text display category.
+  if (host.modalities && host.modalities.length > 0) {
+    for (const mod of host.modalities) {
+      if (!SUPPORTED_MODALITIES.has(mod)) {
+        blockers.push(t("modules.catalog.unsupportedKind", { kind: mod }));
+      }
+    }
+  } else if (host.kind && !SUPPORTED_MODALITIES.has(host.kind)) {
     blockers.push(t("modules.catalog.unsupportedKind", { kind: host.kind }));
   }
   // Brief 095 §6: Unknown chip or memory limits WARN rather than block.
@@ -579,6 +745,7 @@ export function checkReleaseCompatibility(
 export interface CatalogModuleStatus {
   readonly state: "installed" | "update_available" | "other_source" | "not_installed" | "incompatible";
   readonly latestRelease: CatalogRelease | null;
+  readonly newerIncompatible: { readonly release: CatalogRelease; readonly blockers: readonly string[] } | null;
   readonly installedVersion: string | null;
   readonly installedSourceId: string | null;
   readonly compatibility: CatalogCompatibility | null;
@@ -590,19 +757,42 @@ export function checkCatalogModuleStatus(
   registry: ModuleRegistryState,
   host: HostCompatibilityInfo = {},
 ): CatalogModuleStatus {
-  const sorted = [...entry.releases].sort((a, b) => compareSemver(b.version, a.version));
-  const latest = sorted[0] ?? null;
-  const compat = latest ? checkReleaseCompatibility(latest, { ...host, kind: entry.category }) : null;
+  // Brief 096 C3: Filter to stable unless user opted into beta/experimental.
+  const includePrerelease = host.includePrerelease === true;
+  const candidates = entry.releases
+    .filter((r) => includePrerelease || r.channel === "stable")
+    .sort((a, b) => compareSemver(b.version, a.version));
+  // Brief 096 C1: Never pass free-text entry.category as kind; use explicit modalities only.
+  const hostForEntry: HostCompatibilityInfo = {
+    ...host,
+    ...(entry.modalities && entry.modalities.length > 0 ? { modalities: entry.modalities } : {}),
+  };
+  let chosen: CatalogRelease | null = null;
+  let chosenCompat: CatalogCompatibility | null = null;
+  let newerIncompatible: { release: CatalogRelease; blockers: readonly string[] } | null = null;
+  for (const r of candidates) {
+    const c = checkReleaseCompatibility(r, hostForEntry);
+    if (c.runnable) {
+      chosen = r;
+      chosenCompat = c;
+      break;
+    } else if (!newerIncompatible) {
+      newerIncompatible = { release: r, blockers: c.blockers };
+    }
+  }
+  const latest = chosen ?? candidates[0] ?? null;
+  const compat = chosenCompat ?? (latest ? checkReleaseCompatibility(latest, hostForEntry) : null);
   const installedEntry = registry.modules[entry.id];
   const activeVer = installedEntry?.currentVersion
     ? installedEntry.versions[installedEntry.currentVersion] ?? null
     : null;
 
   if (!activeVer) {
-    if (!latest || !compat?.runnable) {
+    if (!chosen || !chosenCompat?.runnable) {
       return {
         state: "incompatible",
         latestRelease: latest,
+        newerIncompatible,
         installedVersion: null,
         installedSourceId: null,
         compatibility: compat,
@@ -610,38 +800,46 @@ export function checkCatalogModuleStatus(
     }
     return {
       state: "not_installed",
-      latestRelease: latest,
+      latestRelease: chosen,
+      newerIncompatible,
       installedVersion: null,
       installedSourceId: null,
-      compatibility: compat,
+      compatibility: chosenCompat,
     };
   }
 
   const installedSourceId = activeVer.sourceId ?? null;
-  if (installedSourceId !== source.id) {
+  // Brief 096 C6: Compare by normalized source URL when present (fallback to sourceId for older records).
+  const sameSource = activeVer.sourceUrl
+    ? normalizeCatalogUrl(activeVer.sourceUrl) === normalizeCatalogUrl(source.url)
+    : installedSourceId === source.id;
+  if (!sameSource) {
     // Brief 095 §5: Same id from another source or file is flagged and asked about, never silent.
     return {
       state: "other_source",
       latestRelease: latest,
+      newerIncompatible,
       installedVersion: activeVer.version,
       installedSourceId,
       compatibility: compat,
     };
   }
 
-  if (latest && compat?.runnable && compareSemver(latest.version, activeVer.version) > 0) {
+  if (chosen && chosenCompat?.runnable && compareSemver(chosen.version, activeVer.version) > 0) {
     return {
       state: "update_available",
-      latestRelease: latest,
+      latestRelease: chosen,
+      newerIncompatible,
       installedVersion: activeVer.version,
       installedSourceId,
-      compatibility: compat,
+      compatibility: chosenCompat,
     };
   }
 
   return {
     state: "installed",
     latestRelease: latest,
+    newerIncompatible,
     installedVersion: activeVer.version,
     installedSourceId,
     compatibility: compat,
@@ -718,7 +916,12 @@ export async function fetchCatalogJson(
   validateSourceUrl(url);
 
   if (opts.nativeFetchText && !opts.fetchFn) {
-    const raw = await opts.nativeFetchText(url, maxBytes, opts.expectedSha256 ?? null);
+    let raw: string;
+    try {
+      raw = await opts.nativeFetchText(url, maxBytes, opts.expectedSha256 ?? null);
+    } catch (err) {
+      throw mapNativeCatalogError(err);
+    }
     if (byteLengthUtf8(raw) > maxBytes) {
       throw new CatalogError("too_large", t("modules.catalog.tooLarge"));
     }
