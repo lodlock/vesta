@@ -1381,6 +1381,7 @@ export const EN = {
   "music.models.waitForTransfer": "Wait for {file} to finish.",
   "music.models.roleBackbone": "Backbone (choose one)",
   "music.models.roleVae": "Audio decoder (required)",
+  "music.models.roleTranscriber": "For scores from recordings (optional)",
   "music.models.status.notInstalled": "Not installed",
   "music.models.status.downloading": "Downloading {percent}%",
   "music.models.status.paused": "Paused at {percent}%",

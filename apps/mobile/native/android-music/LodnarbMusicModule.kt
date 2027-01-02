@@ -768,6 +768,7 @@ class LodnarbMusicModule(reactContext: ReactApplicationContext) : ReactContextBa
             EngineOptions(
                 durationSeconds = duration,
                 steps = song?.info?.steps?.takeIf { it > 0 } ?: 32,
+                outputFormat = song?.let { audioFormat(it.audio) } ?: "mp3",
                 cpuThreads = cpuThreads,
                 device = ComputeDevice.fromWire(device),
                 powerMode = NpuPowerMode.fromWire(power),
@@ -1046,6 +1047,7 @@ class LodnarbMusicModule(reactContext: ReactApplicationContext) : ReactContextBa
             EngineOptions(
                 durationSeconds = duration,
                 steps = song?.info?.steps?.takeIf { it > 0 } ?: 32,
+                outputFormat = song?.let { audioFormat(it.audio) } ?: "mp3",
                 cpuThreads = cpuThreads,
                 device = ComputeDevice.fromWire(device),
                 powerMode = NpuPowerMode.fromWire(power),
@@ -1212,6 +1214,15 @@ class LodnarbMusicModule(reactContext: ReactApplicationContext) : ReactContextBa
         }
     }
 
+    private fun audioFormat(audio: File): String {
+        val head = try {
+            audio.inputStream().use { input -> ByteArray(MusicBridgeCore.AUDIO_HEAD_BYTES).let { it.copyOf(input.read(it).coerceAtLeast(0)) } }
+        } catch (_: java.io.IOException) {
+            ByteArray(0)
+        }
+        return MusicBridgeCore.audioFormat(audio.extension, head)
+    }
+
     private fun buildCheckQueueResult(started: Boolean, jobId: String?): WritableMap = Arguments.createMap().apply {
         putBoolean("started", started)
         if (jobId != null) putString("jobId", jobId) else putNull("jobId")
@@ -1323,14 +1334,7 @@ class LodnarbMusicModule(reactContext: ReactApplicationContext) : ReactContextBa
             trackedLibraryId = libraryId
         }
         val deviceUsed = MusicBridgeCore.mapDeviceUsed(res.device) ?: "cpu"
-        val format = audio.extension.lowercase().let {
-            when (it) {
-                "mp3" -> "mp3"
-                "flac" -> "flac16"
-                "wav" -> "wav16"
-                else -> "mp3"
-            }
-        }
+        val format = audioFormat(audio)
         promise.resolve(Arguments.createMap().apply {
             putString("jobId", jobId)
             if (libraryId != null) putString("libraryId", libraryId) else putNull("libraryId")

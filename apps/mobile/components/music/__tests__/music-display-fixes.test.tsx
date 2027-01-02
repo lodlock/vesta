@@ -135,6 +135,32 @@ describe("music display fixes (brief 078)", () => {
     jest.restoreAllMocks();
   });
 
+  it("says what each model is for, and calls no transcriber a backbone", async () => {
+    const ModelsView = createMusicModelsComponent(() => {});
+    useMusicAddonStore.setState({
+      models: {
+        freeBytes: null,
+        activeTransferId: null,
+        models: MUSIC_MODELS.map((asset) => (
+          { asset, status: "not_installed" as const, bytesDownloaded: 0, verified: false, resumable: false, filePath: null, error: null })),
+      },
+    });
+    let tree!: ReactTestRenderer;
+    await act(async () => {
+      tree = renderer.create(
+        <ModelsView node={dummyNode} theme={resolvedTheme()} callbacks={dummyCallbacks} renderChildren={() => null} />,
+      );
+    });
+    const shown = JSON.stringify(tree.toJSON());
+    const count = (role: string, text: string) => {
+      expect([role, shown.split(text).length - 1]).toEqual([role, MUSIC_MODELS.filter((m) => m.role === role).length]);
+    };
+    count("backbone", "Backbone (choose one)");
+    count("vae", "Audio decoder (required)");
+    count("transcriber", "For scores from recordings (optional)");
+    act(() => tree.unmount());
+  });
+
   it("every button in music models, player, and songs lists meets 4.5:1 contrast in normal, disabled, and danger states", async () => {
     const theme = resolvedTheme();
     const cardBg = parseColor(theme.colors.surface, [255, 255, 255]);

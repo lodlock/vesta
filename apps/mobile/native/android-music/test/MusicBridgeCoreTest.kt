@@ -293,6 +293,14 @@ class MusicBridgeCoreTest {
         assertEquals("duration out of range", MusicBridgeCore.validateRequest(autoReq.copy(lengthMode = "fixed")))
         assertEquals("invalid length mode", MusicBridgeCore.validateRequest(autoReq.copy(lengthMode = "weird")))
 
+        // A repaired song keeps the format of its file.
+        fun flac(bits: Int) = "fLaC".toByteArray() + ByteArray(16) + byteArrayOf((0x02 or ((bits - 1) shr 4)).toByte(), (((bits - 1) and 15) shl 4).toByte())
+        fun wav(bits: Int) = "RIFF".toByteArray() + ByteArray(30) + byteArrayOf(bits.toByte(), 0)
+        for (bits in listOf(16, 24)) assertEquals("flac$bits", MusicBridgeCore.audioFormat("flac", flac(bits)))
+        for (bits in listOf(16, 24, 32)) assertEquals("wav$bits", MusicBridgeCore.audioFormat("WAV", wav(bits)))
+        assertEquals("mp3", MusicBridgeCore.audioFormat("mp3", "ID3".toByteArray()))
+        assertEquals("flac16", MusicBridgeCore.audioFormat("flac", ByteArray(0)))
+
         // Fix/New ending uses max(scoreCap, realLength) capped at 600s; falls back to saved limit when real length is unknown.
         assertEquals(300.0, MusicBridgeCore.resolveFixDurationSeconds(94.5, 480.0, 300.0), 1e-6)   // below score cap
         assertEquals(300.0, MusicBridgeCore.resolveFixDurationSeconds(300.0, 480.0, 300.0), 1e-6)  // equal to score cap

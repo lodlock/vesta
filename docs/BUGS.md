@@ -5233,6 +5233,17 @@ got the new notice. The banner for a chat with its own model was not looked at t
   a place, so a second line of a message could stay in. The message is now cut off first, and a line counts only with a file
   or address, a line and a column. Reports leave the phone only when the user shares them.
 
+### 189. A repaired song was saved as MP3, and the song list named the wrong depth
+**Status:** Fixed in code, Kotlin tests; not seen on a phone. Seen on a phone in 0.4.1.24864 (2027-01-01).
+
+- "Fix" and "New ending" gave the engine no format, so a FLAC song got its new version as MP3. They now use the format that
+  the song's file has. The original song was never changed.
+- The list called every FLAC "FLAC16" and every WAV 16 bit, because it looked only at the file's ending. The depth now
+  comes from the file's first bytes. Songs that are already in the list keep their old label.
+
+### 190. The models for scores from recordings were called "Backbone (choose one)"
+**Status:** Fixed in code; not seen on a phone. Seen on a phone in 0.4.1.24864 (2027-01-01).
+
 ## Existing parked issues
 
 ### 19. Ambiguous world-time follow-up can fall into old chat

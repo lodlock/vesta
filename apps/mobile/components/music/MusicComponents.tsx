@@ -93,7 +93,7 @@ export function createMusicModelsComponent(
       <View style={styles.list} testID="music-models-list">
         {models.map((item) => {
           const roleLabel =
-            item.asset.role === "vae" ? t("music.models.roleVae") : t("music.models.roleBackbone");
+            t(item.asset.role === "vae" ? "music.models.roleVae" : item.asset.role === "transcriber" ? "music.models.roleTranscriber" : "music.models.roleBackbone");
           const blockedByTransfer =
             activeModel !== null && activeModel.asset.id !== item.asset.id;
           const canStartTransfer =

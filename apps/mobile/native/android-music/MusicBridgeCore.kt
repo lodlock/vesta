@@ -41,6 +41,26 @@ internal object MusicBridgeCore {
         return maxOf(scoreCap, known).coerceAtMost(MAX_SECONDS)
     }
 
+    /** The first bytes of a song's file that [audioFormat] needs. */
+    const val AUDIO_HEAD_BYTES = 36
+
+    /** The format a song's file really has, with its depth, from the file's ending and its first bytes. */
+    fun audioFormat(extension: String, head: ByteArray): String {
+        fun at(i: Int) = head.getOrElse(i) { 0 }.toInt() and 0xFF
+        fun starts(text: String) = head.size >= text.length && text.indices.all { head[it] == text[it].code.toByte() }
+        val bits = when {
+            starts("fLaC") -> (((at(20) and 1) shl 4) or (at(21) shr 4)) + 1 // STREAMINFO is always the first block
+            starts("RIFF") -> at(34) or (at(35) shl 8)
+            else -> 16
+        }
+        val ending = extension.lowercase()
+        return when (ending) {
+            "flac" -> if (bits == 24) "flac24" else "flac16"
+            "wav" -> if (bits == 24 || bits == 32) "wav$bits" else "wav16"
+            else -> "mp3"
+        }
+    }
+
     private val STANDARD_TAG_KEYS = setOf(
         "TITLE", "ARTIST", "ALBUM", "ALBUMARTIST", "TRACKNUMBER",
         "DISCNUMBER", "DATE", "GENRE", "COMPOSER", "COMMENT",
