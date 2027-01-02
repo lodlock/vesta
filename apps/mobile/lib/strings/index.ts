@@ -1703,6 +1703,7 @@ export const EN = {
   "images.gallery.saveFailed": "Could not save image: {reason}",
   "images.gallery.persistFailed": "Could not save this picture to the gallery list. Your picture file is kept on the phone; try saving again.",
   "images.gallery.readFailed": "Could not read the saved gallery list. The stored list was kept untouched so nothing is lost.",
+  "images.gallery.damagedRecovered": "The saved gallery list was damaged. A copy was kept and the list was rebuilt from saved pictures.",
   "images.gallery.retrySave": "Retry saving gallery",
   "images.gallery.deleteTitle": "Delete image",
   "images.gallery.deleteBody": "Delete this image from LODNARB?",

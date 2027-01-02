@@ -185,6 +185,16 @@ export interface RestoreBeforeLoadParams {
  * - Otherwise drops the marker without starting BigMoE or touching any model.
  * - Clears the marker after the attempt so a failed restore falls through to the normal load.
  */
+async function clearChatTokenOrMarker(marker: ActiveSongMarker): Promise<void> {
+  // Brief 093 P4: When a finished picture still has imageMeta awaiting gallery save,
+  // drop only suspendToken so prompt/steps/seed survive until Images saves the entry.
+  if (marker.kind === "image" && marker.stage === "finished" && marker.imageMeta) {
+    await saveActiveSongMarker({ ...marker, suspendToken: null }).catch(() => undefined);
+    return;
+  }
+  await clearActiveSongMarker().catch(() => undefined);
+}
+
 export async function maybeRestoreSavedChatBeforeLoad(
   params: RestoreBeforeLoadParams,
 ): Promise<boolean> {
@@ -214,7 +224,7 @@ export async function maybeRestoreSavedChatBeforeLoad(
 
     // Never touch or unload an already-resident model.
     if (params.isAlreadyLoaded()) {
-      await clearActiveSongMarker().catch(() => undefined);
+      await clearChatTokenOrMarker(marker);
       bootRecoveryChecked = true;
       outcome = "already_loaded";
       return;
@@ -237,7 +247,7 @@ export async function maybeRestoreSavedChatBeforeLoad(
 
     // Only restore if the model wanted NOW is the saved model (with the same compute mode when known).
     if (!params.wantedModelId || params.wantedModelId !== saved.model.id) {
-      await clearActiveSongMarker().catch(() => undefined);
+      await clearChatTokenOrMarker(marker);
       bootRecoveryChecked = true;
       outcome = "mismatch";
       return;
@@ -245,7 +255,7 @@ export async function maybeRestoreSavedChatBeforeLoad(
     if (params.resolveWantedCompute) {
       const wantedCompute = await params.resolveWantedCompute(params.wantedModelId).catch(() => null);
       if (wantedCompute !== null && wantedCompute !== saved.compute) {
-        await clearActiveSongMarker().catch(() => undefined);
+        await clearChatTokenOrMarker(marker);
         bootRecoveryChecked = true;
         outcome = "mismatch";
         return;
@@ -271,7 +281,7 @@ export async function maybeRestoreSavedChatBeforeLoad(
       if (keepMarker) {
         allowMusicRecoveryRetry();
       } else {
-        await clearActiveSongMarker().catch(() => undefined);
+        await clearChatTokenOrMarker(marker);
         bootRecoveryChecked = true;
       }
     }

@@ -76,26 +76,46 @@ async function writeJsonConfig(key: string, value: unknown): Promise<boolean> {
   }
 }
 
+export const IMAGES_GALLERY_DAMAGED_BACKUP_KEY = "images_gallery_damaged_backup";
+
 type StrictGalleryRead =
   | { ok: true; items: ImageGalleryItem[] }
-  | { ok: false; error: string };
+  | { ok: false; kind: "read_error"; error: string }
+  | { ok: false; kind: "corrupt"; raw: string; error: string };
 
-/** Brief 089 (4): Distinguishes an empty gallery from a read/parse error so stored data is never overwritten. */
+/**
+ * Brief 089 (4) / Brief 093 P3: Distinguishes an empty gallery, a read I/O error
+ * (which blocks writing), and damaged JSON (which is backed up and rebuilt from PNGs).
+ */
 async function readGalleryStrict(): Promise<StrictGalleryRead> {
   let raw: string | null;
   try {
     raw = await getConfig(IMAGES_GALLERY_CONFIG_KEY);
   } catch (err) {
-    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    return { ok: false, kind: "read_error", error: err instanceof Error ? err.message : String(err) };
   }
   if (!raw || !raw.trim()) return { ok: true, items: [] };
   try {
     const parsed = JSON.parse(raw) as unknown;
-    if (!Array.isArray(parsed)) return { ok: false, error: "Gallery list is not an array." };
+    if (!Array.isArray(parsed)) {
+      return { ok: false, kind: "corrupt", raw, error: "Gallery list is not an array." };
+    }
     return { ok: true, items: parsed as ImageGalleryItem[] };
   } catch (err) {
-    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    return { ok: false, kind: "corrupt", raw, error: err instanceof Error ? err.message : String(err) };
   }
+}
+
+/** Brief 093 P1: Always replaces any existing entry with the same id or file name. */
+export function upsertGalleryItem(
+  items: ImageGalleryItem[],
+  item: ImageGalleryItem,
+): ImageGalleryItem[] {
+  const fileName = galleryFileNameFromUri(item.uri);
+  const rest = items.filter(
+    (existing) => existing.id !== item.id && galleryFileNameFromUri(existing.uri) !== fileName,
+  );
+  return [item, ...rest];
 }
 
 /** Brief 089 (3): Waits for gallery persistence and retries on failure. */
@@ -263,6 +283,12 @@ function readInstalledLayout(root: string | null, rec: InstalledVersionRecord | 
 
 let eventsSubscribed = false;
 let startupCleanupDone = false;
+let galleryRecoveryDone = false;
+
+export function resetImageRecoveryForTests(): void {
+  startupCleanupDone = false;
+  galleryRecoveryDone = false;
+}
 
 /** X1: Startup cleanup runs once per app start, never while an install runs or waits. */
 export function shouldRunStartupCleanup(state: {
@@ -304,9 +330,36 @@ export const useModuleHostStore = create<ModuleHostStoreState>((set, get) => ({
     const imageSettings = parseImageSettings(await readJsonConfig(IMAGES_SETTINGS_CONFIG_KEY));
     const galleryRead = await readGalleryStrict();
     let gallery: ImageGalleryItem[] = galleryRead.ok ? galleryRead.items : get().gallery;
-    const galleryReadFailed = !galleryRead.ok;
-    let gallerySavePending = false;
-    let loadError: string | null = galleryReadFailed ? t("images.gallery.readFailed") : null;
+    let galleryReadFailed = false;
+    let gallerySavePending = get().gallerySavePending;
+    let loadError: string | null = null;
+    let rebuiltFromCorrupt = false;
+    if (!galleryRead.ok) {
+      if (galleryRead.kind === "corrupt") {
+        // Brief 093 P3: Keep a backup copy of the damaged text, tell the user once,
+        // and rebuild the gallery list from complete PNG files instead of blocking forever.
+        let backedUp = false;
+        try {
+          await setConfig(IMAGES_GALLERY_DAMAGED_BACKUP_KEY, galleryRead.raw);
+          backedUp = true;
+        } catch {
+          backedUp = false;
+        }
+        if (backedUp) {
+          gallery = [];
+          galleryReadFailed = false;
+          gallerySavePending = false;
+          rebuiltFromCorrupt = true;
+          loadError = t("images.gallery.damagedRecovered");
+        } else {
+          galleryReadFailed = true;
+          loadError = t("images.gallery.readFailed");
+        }
+      } else {
+        galleryReadFailed = true;
+        loadError = t("images.gallery.readFailed");
+      }
+    }
 
     const native = lodnarbModuleHostNative();
     let workerAvailable = false;
@@ -427,47 +480,55 @@ export const useModuleHostStore = create<ModuleHostStoreState>((set, get) => ({
     }
 
     const activeMarker = await loadActiveSongMarker().catch(() => null);
-    if (native?.listGalleryFiles && galleryRead.ok) {
-      // Brief 089 (3): Reconcile complete PNGs on disk without an entry (temp files already cleaned natively).
-      const onDisk = await native.listGalleryFiles().catch(() => null);
-      if (onDisk) {
-        const known = new Set(gallery.map((g) => galleryFileNameFromUri(g.uri)));
-        const recovered: ImageGalleryItem[] = [];
-        for (const f of onDisk) {
-          if (known.has(f.fileName)) continue;
-          const meta =
-            activeMarker?.kind === "image" && activeMarker.imageMeta?.fileName === f.fileName
-              ? activeMarker.imageMeta
-              : undefined;
-          recovered.push({
-            id: meta ? activeMarker!.jobId : f.fileName.replace(/\.png$/i, ""),
-            uri: toFileUri(f.path),
-            moduleId: meta?.moduleId ?? "unknown",
-            moduleVersion: meta?.moduleVersion ?? "",
-            width: meta?.width ?? f.width,
-            height: meta?.height ?? f.height,
-            steps: meta?.steps ?? 0,
-            seed: meta?.seed ?? 0,
-            prompt: meta?.prompt ?? "",
-            createdAt: f.createdAt,
-            durationMs: meta?.durationMs ?? 0,
-          });
-        }
-        if (recovered.length > 0) {
-          gallery = [...recovered, ...gallery];
-          const saved = await writeGalleryWithRetry(gallery);
-          if (saved) {
-            gallerySavePending = false;
-            if (activeMarker?.kind === "image" && activeMarker.stage === "finished" && !activeMarker.suspendToken) {
-              await clearActiveSongMarker().catch(() => undefined);
-            }
-          } else {
-            gallerySavePending = true;
-            loadError = t("images.gallery.persistFailed");
+    const shouldRecoverGallery =
+      !galleryReadFailed &&
+      !get().imageRunning &&
+      (!galleryRecoveryDone || rebuiltFromCorrupt);
+    if (shouldRecoverGallery) {
+      let recoveredAny = false;
+      if (native?.listGalleryFiles) {
+        // Brief 089 (3) / Brief 093 P1: Clean up temp files & reconcile complete PNGs ONCE per start
+        // (and after corrupt JSON backup), never while a picture is running.
+        galleryRecoveryDone = true;
+        const onDisk = await native.listGalleryFiles().catch(() => null);
+        if (onDisk) {
+          const known = new Set(gallery.map((g) => galleryFileNameFromUri(g.uri)));
+          for (const f of onDisk) {
+            if (known.has(f.fileName)) continue;
+            const meta =
+              activeMarker?.kind === "image" && activeMarker.imageMeta?.fileName === f.fileName
+                ? activeMarker.imageMeta
+                : undefined;
+            gallery = upsertGalleryItem(gallery, {
+              id: meta ? activeMarker!.jobId : f.fileName.replace(/\.png$/i, ""),
+              uri: toFileUri(f.path),
+              moduleId: meta?.moduleId ?? "unknown",
+              moduleVersion: meta?.moduleVersion ?? "",
+              width: meta?.width ?? f.width,
+              height: meta?.height ?? f.height,
+              steps: meta?.steps ?? 0,
+              seed: meta?.seed ?? 0,
+              prompt: meta?.prompt ?? "",
+              createdAt: f.createdAt,
+              durationMs: meta?.durationMs ?? 0,
+            });
+            recoveredAny = true;
           }
-        } else if (activeMarker?.kind === "image" && activeMarker.stage === "finished" && !activeMarker.suspendToken) {
-          await clearActiveSongMarker().catch(() => undefined);
         }
+      }
+      if (recoveredAny || rebuiltFromCorrupt) {
+        const saved = await writeGalleryWithRetry(gallery);
+        if (saved) {
+          gallerySavePending = false;
+          if (activeMarker?.kind === "image" && activeMarker.stage === "finished" && !activeMarker.suspendToken) {
+            await clearActiveSongMarker().catch(() => undefined);
+          }
+        } else {
+          gallerySavePending = true;
+          loadError = t("images.gallery.persistFailed");
+        }
+      } else if (activeMarker?.kind === "image" && activeMarker.stage === "finished" && !activeMarker.suspendToken) {
+        await clearActiveSongMarker().catch(() => undefined);
       }
     }
 
@@ -482,7 +543,8 @@ export const useModuleHostStore = create<ModuleHostStoreState>((set, get) => ({
       gallery,
       galleryReadFailed,
       gallerySavePending,
-      lastError: loadError,
+      // Brief 093 P1: Do not overwrite an existing lastError with null when load() has nothing new to say.
+      lastError: loadError !== null ? loadError : get().lastError,
       lastImage: gallery[0] ?? null,
       modelStates,
       activeModuleLayoutJson,
@@ -1023,7 +1085,7 @@ export const useModuleHostStore = create<ModuleHostStoreState>((set, get) => ({
           createdAt: Date.now(),
           durationMs: outcome.durationMs,
         };
-        const nextGallery = [item, ...get().gallery];
+        const nextGallery = upsertGalleryItem(get().gallery, item);
         const warnText = restoreErrKind === "no_room"
           ? t("images.status.chatNoRoom")
           : outcome.warnings[0]?.detail ?? null;

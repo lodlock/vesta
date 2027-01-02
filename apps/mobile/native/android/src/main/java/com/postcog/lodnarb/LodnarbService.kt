@@ -266,18 +266,6 @@ class LodnarbService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
-    override fun onTaskRemoved(rootIntent: Intent?) {
-        // Brief 089 (5): Clear a module-only notification if the user swipes the app away.
-        if (fgState.moduleActive && !fgState.shouldRestartSticky()) {
-            fgState.setModule(false, null, -1, false)
-            setMusicWakeLockActive(false)
-            if (isForeground) stopForeground(STOP_FOREGROUND_REMOVE)
-            isForeground = false
-            stopSelf()
-        }
-        super.onTaskRemoved(rootIntent)
-    }
-
     override fun onDestroy() {
         setMusicWakeLockActive(false)
         if (isForeground) {

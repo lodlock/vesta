@@ -128,7 +128,7 @@ import { IMAGES_GALLERY_CONFIG_KEY } from "../image-template";
 import { ImageJobController, type ImageJobPorts } from "../image-controller";
 import { canStartImage, canStartMusic, resetNpuGuardForTests } from "../npu-guard";
 import { createEmptyModuleRegistry, recordInstalledVersion } from "../registry";
-import { useModuleHostStore } from "../store";
+import { resetImageRecoveryForTests, useModuleHostStore } from "../store";
 
 function seedImageModule() {
   const registry = recordInstalledVersion(createEmptyModuleRegistry(), {
@@ -183,6 +183,7 @@ beforeEach(() => {
   resetMusicRecoveryForTests();
   resetMusicDependenciesForTests();
   resetNpuGuardForTests();
+  resetImageRecoveryForTests();
   seedImageModule();
 });
 
@@ -406,7 +407,10 @@ describe("Brief 089: shared active job marker & kill recovery", () => {
     });
     expect(restored).toBe(true);
     expect(restoredToken).toBe("bckp-img-089");
-    expect(await loadActiveSongMarker()).toBeNull();
+    // Brief 093 P4: suspendToken is cleared, while imageMeta is kept until Images clears it.
+    const afterChat = await loadActiveSongMarker();
+    expect(afterChat?.suspendToken).toBeNull();
+    expect(afterChat?.imageMeta?.prompt).toBe("private lantern bridge");
   });
 
   it("kill after restoreChat but before gallery save keeps imageMeta intact across chat recovery", async () => {
@@ -483,7 +487,10 @@ describe("Brief 089: shared active job marker & kill recovery", () => {
     });
     expect(restored).toBe(false);
     expect(restoreCalled).toBe(false);
-    expect(await loadActiveSongMarker()).toBeNull();
+    // Brief 093 P4: suspendToken is dropped on mismatch, while finished imageMeta survives.
+    const afterMismatch = await loadActiveSongMarker();
+    expect(afterMismatch?.suspendToken).toBeNull();
+    expect(afterMismatch?.imageMeta?.prompt).toBe("private mountain lake");
   });
 
   it("waits for gallery save, retries on failure, tells the user, and allows manual retry", async () => {
@@ -533,7 +540,8 @@ describe("Brief 089: shared active job marker & kill recovery", () => {
     expect(await loadActiveSongMarker()).toBeNull();
   });
 
-  it("never overwrites an unreadable stored gallery list and tells the user", async () => {
+  it("never overwrites an unreadable stored gallery list and backs up damaged JSON once", async () => {
+    // Damaged JSON (readable string) is backed up under its own key, rebuilt from PNGs, and tells the user once.
     const corruptRaw = "{not-valid-json";
     mockConfig[IMAGES_GALLERY_CONFIG_KEY] = corruptRaw;
     mockNative.listGalleryFiles.mockResolvedValue([
@@ -548,10 +556,22 @@ describe("Brief 089: shared active job marker & kill recovery", () => {
     ]);
 
     await useModuleHostStore.getState().load();
-    const afterLoad = useModuleHostStore.getState();
-    expect(afterLoad.galleryReadFailed).toBe(true);
-    expect(afterLoad.lastError).toBe(t("images.gallery.readFailed"));
-    expect(mockConfig[IMAGES_GALLERY_CONFIG_KEY]).toBe(corruptRaw);
+    const afterCorrupt = useModuleHostStore.getState();
+    expect(afterCorrupt.galleryReadFailed).toBe(false);
+    expect(afterCorrupt.lastError).toBe(t("images.gallery.damagedRecovered"));
+    expect(mockConfig.images_gallery_damaged_backup).toBe(corruptRaw);
+    expect(afterCorrupt.gallery).toHaveLength(1);
+
+    // Throwing getConfig (real read I/O failure) blocks ALL writes and preserves stored value.
+    const existing = mockConfig[IMAGES_GALLERY_CONFIG_KEY]!;
+    mockGetConfig.mockImplementation(async (key: string) => {
+      if (key === IMAGES_GALLERY_CONFIG_KEY) throw new Error("sqlite busy");
+      return mockConfig[key] ?? null;
+    });
+    await useModuleHostStore.getState().load();
+    expect(useModuleHostStore.getState().galleryReadFailed).toBe(true);
+    expect(useModuleHostStore.getState().lastError).toBe(t("images.gallery.readFailed"));
+    expect(mockConfig[IMAGES_GALLERY_CONFIG_KEY]).toBe(existing);
 
     // Making a new picture must NOT overwrite the unreadable stored gallery list.
     seedImageModule();
@@ -565,33 +585,17 @@ describe("Brief 089: shared active job marker & kill recovery", () => {
       error: "",
     });
     await useModuleHostStore.getState().createImage();
-    expect(mockConfig[IMAGES_GALLERY_CONFIG_KEY]).toBe(corruptRaw);
+    expect(mockConfig[IMAGES_GALLERY_CONFIG_KEY]).toBe(existing);
 
     // retrySaveGallery must refuse to overwrite the unreadable list.
     expect(await useModuleHostStore.getState().retrySaveGallery()).toBe(false);
-    expect(mockConfig[IMAGES_GALLERY_CONFIG_KEY]).toBe(corruptRaw);
+    expect(mockConfig[IMAGES_GALLERY_CONFIG_KEY]).toBe(existing);
 
     // deleteGalleryItem must refuse to overwrite the unreadable list.
     const firstId = useModuleHostStore.getState().gallery[0]!.id;
     await useModuleHostStore.getState().deleteGalleryItem(firstId);
-    expect(mockConfig[IMAGES_GALLERY_CONFIG_KEY]).toBe(corruptRaw);
+    expect(mockConfig[IMAGES_GALLERY_CONFIG_KEY]).toBe(existing);
     expect(mockNative.removeGalleryImage).not.toHaveBeenCalled();
-
-    // Non-array JSON is also treated as unreadable.
-    mockConfig[IMAGES_GALLERY_CONFIG_KEY] = JSON.stringify({ broken: true });
-    await useModuleHostStore.getState().load();
-    expect(useModuleHostStore.getState().galleryReadFailed).toBe(true);
-    expect(mockConfig[IMAGES_GALLERY_CONFIG_KEY]).toBe(JSON.stringify({ broken: true }));
-
-    // Throwing getConfig is also treated as unreadable and does not overwrite.
-    mockGetConfig.mockImplementation(async (key: string) => {
-      if (key === IMAGES_GALLERY_CONFIG_KEY) throw new Error("sqlite busy");
-      return mockConfig[key] ?? null;
-    });
-    await useModuleHostStore.getState().load();
-    expect(useModuleHostStore.getState().galleryReadFailed).toBe(true);
-    expect(useModuleHostStore.getState().lastError).toBe(t("images.gallery.readFailed"));
-    expect(mockConfig[IMAGES_GALLERY_CONFIG_KEY]).toBe(JSON.stringify({ broken: true }));
   });
 
   it("after a simulated app kill, the next picture and the next song can both start", async () => {
