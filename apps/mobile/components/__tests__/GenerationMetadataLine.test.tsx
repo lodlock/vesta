@@ -429,16 +429,15 @@ describe("the compact summary is two lines that fit the bubble", () => {
   });
 
   it("bounds the summary column to the width it is given", () => {
-    // `flex: 1` with `minWidth: 0` is what makes the ellipsis fire instead of
-    // the column growing: without minWidth:0 a child Text's intrinsic width
-    // wins on Android and the block renders outside the bubble, which is the
-    // second half of what the device showed.
+    // `flexShrink: 1` (flexBasis: "auto") with `minWidth: 0` bounds the column
+    // without triggering Yoga's flexBasis: 0 height mismatch on short bubbles.
     const tree = renderLine("compact", PHONE_CASES[2].run);
     const column = StyleSheet.flatten(
       tree.root.findByProps({ testID: "metadata-summary-lines" }).props.style,
     );
 
-    expect(column.flex).toBe(1);
+    expect(column.flex).toBeUndefined();
+    expect(column.flexShrink).toBe(1);
     expect(column.minWidth).toBe(0);
   });
 
