@@ -1425,6 +1425,7 @@ export const EN = {
   "music.queue.title": "Queue",
   "music.queue.empty": "The queue is empty.",
   "music.queue.held": "Queue is on hold.",
+  "music.queue.waitingTurn": "{count} song(s) waiting for their turn.",
   "music.queue.waitingCool": "{count} song(s) waiting for the phone to cool.",
   "music.queue.waitingImage": "{count} song(s) waiting until the image is finished.",
   "music.queue.waitingChat": "{count} song(s) waiting for the current chat answer.",

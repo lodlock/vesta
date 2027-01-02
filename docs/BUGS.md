@@ -5211,6 +5211,15 @@ got the new notice. The banner for a chat with its own model was not looked at t
 - Found with it: when the chat could not be put away for a queued song, giving the engine back started the next try at
   once, without end. The queue tries again at its next own check instead.
 
+### 186. The song queue said that it waits for the phone to cool when it did not
+**Status:** Fixed in code, tests pass; not seen on a phone. Seen on a phone in 0.4.1.24864 (2027-01-01).
+
+- "Waiting for the phone to cool" was the text for every case without another reason, also at 28 °C while another song was
+  being made. It now says that the songs wait for their turn, and names the heat only when the phone is hot.
+- A pause puts the queue on hold, and the page did not learn it: the button still said "Hold queue", and nothing showed that
+  the queue would not go on. The page now reads the queue again after every song, so "Queue is on hold." and the button to
+  let it go on appear at once.
+
 ## Existing parked issues
 
 ### 19. Ambiguous world-time follow-up can fall into old chat

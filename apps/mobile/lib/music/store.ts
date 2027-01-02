@@ -1610,6 +1610,8 @@ function attachSubscriptions(): void {
   });
   unsubNpuOwner = onNpuOwnerChange((owner, before) => {
     useMusicAddonStore.setState({ waitingForImage: owner?.kind === "image" });
+    // The engine holds the queue when a song is paused, and the phone may be hot after one: the page must know.
+    if (owner === null && before?.kind === "music") void useMusicAddonStore.getState().refreshQueue();
     const s = useMusicAddonStore.getState();
     if (owner === null && before?.kind === "image" && s.queue.items.length > 0 && !s.queue.held) void s.admitQueueIfReady();
   });

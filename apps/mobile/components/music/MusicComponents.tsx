@@ -14,6 +14,7 @@ import {
   useMusicAddonStore,
 } from "../../lib/music/store";
 import type { MusicSongRecord } from "../../lib/music/types";
+import { queueStatusText } from "../../lib/music/queue-status";
 import { t } from "../../lib/strings";
 import {
   ACTION_MENU_MIN_TARGET,
@@ -595,16 +596,7 @@ export function createMusicSongsComponent(
         ]
       : [];
 
-    const queueStatus =
-      queue.items.length === 0
-        ? t("music.queue.empty")
-        : queue.held
-          ? t("music.queue.held")
-          : waitingForImage
-            ? t("music.queue.waitingImage", { count: queue.items.length })
-          : queue.hostWait
-            ? t("music.queue.waitingChat", { count: queue.items.length })
-            : t("music.queue.waitingCool", { count: queue.items.length });
+    const queueStatus = queueStatusText(queue, waitingForImage);
 
     return (
       <View style={styles.list} testID="music-songs-list">

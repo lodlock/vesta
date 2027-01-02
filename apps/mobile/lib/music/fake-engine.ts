@@ -696,6 +696,7 @@ export class FakeMusicEngine implements MusicEngine {
     if (!req || req.jobId !== jobId) return;
     if (this.currentState.status !== "running") return;
     this.dispose();
+    this.queueHeld = true; // as the real engine does
     this.unfinishedMap.set(jobId, {
       id: jobId,
       seconds: req.seconds,
