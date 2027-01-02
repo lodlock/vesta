@@ -462,6 +462,7 @@ function makeController(d: MusicDependencies): MusicController {
         outputDirsBeforeStart: null,
       }),
     onSongSettled: () => clearActiveSongMarker(),
+    onRestoreNoRoom: () => allowMusicRecoveryRetry(),
     onHashProgress: (progress) => {
       const pct = progress.bytesTotal > 0 ? Math.round((progress.bytesDone / progress.bytesTotal) * 100) : 0;
       const text = progress.partCount > 1
@@ -984,6 +985,30 @@ let queueToken: ChatSuspendToken | null = null;
 let queueNpuJobId: string | null = null;
 /** The queue puts the chat away itself. If that fails, its own release must not start the next try at once, without end. */
 let queueSuspending = false;
+/** While the queue restores the chat itself, release events must never trigger another admit try. */
+let queueRestoring = false;
+/** Exponential backoff state for repeated identical queue refusals (brief 092 item 3). */
+let lastQueueRefusalReason: string | null = null;
+let queueRefusalCount = 0;
+let queueNextRetryAt = 0;
+
+function resetQueueRefusalBackoff(): void {
+  lastQueueRefusalReason = null;
+  queueRefusalCount = 0;
+  queueNextRetryAt = 0;
+}
+
+function recordQueueRefusal(reason: string | null): void {
+  const key = (reason ?? "queued song did not start").trim() || "queued song did not start";
+  if (lastQueueRefusalReason === key) {
+    queueRefusalCount += 1;
+  } else {
+    lastQueueRefusalReason = key;
+    queueRefusalCount = 1;
+  }
+  const delayMs = Math.min(5 * 60_000, 10_000 * Math.pow(2, queueRefusalCount - 1));
+  queueNextRetryAt = Date.now() + delayMs;
+}
 
 function releaseQueueNpu(): void {
   if (queueNpuJobId === null) return;
@@ -998,6 +1023,8 @@ const notStartedText = (o: Extract<MusicRunOutcome, { kind: "suspend_failed" }>)
   statusText: o.npuTaken ? o.error : t("music.status.suspendFailed", { reason: o.error }),
 });
 let queueJobId: string | null = null;
+/** Tracks whether the current queued job has been observed running, so idle before start is not treated as a crash. */
+let queueJobSawRunningId: string | null = null;
 let pendingFinishedQueueJobId: string | null = null;
 let queueActionChain: Promise<unknown> = Promise.resolve();
 const pendingQueuedMeta = new Map<string, MusicQueuedItem>();
@@ -1028,25 +1055,31 @@ async function restoreQueueChatUnlocked(
   const tokenToRestore = queueToken;
   queueToken = null;
   queueJobId = null;
+  queueJobSawRunningId = null;
   const native = deps.engine as { setAdmitReason?: (r: string | null) => Promise<void> };
   await native.setAdmitReason?.("waiting for the chat model").catch(() => undefined);
   let restoreError: string | null = null;
   let restoreErrorKind: import("./chat-suspender").ChatRestoreErrorKind | null = null;
-  if (tokenToRestore) {
-    try {
-      await deps.suspender.restore(tokenToRestore);
-      deps.logger({ level: "info", event: "music.chat_restored", fields: { source: "queue" } });
-    } catch (err) {
-      restoreError = sanitizeMusicMessage(err instanceof Error ? err.message : String(err));
-      restoreErrorKind = err instanceof ChatRestoreError ? err.kind : null;
-      deps.logger({
-        level: "error",
-        event: "music.chat_restore_failed",
-        fields: { source: "queue", detail: restoreError },
-      });
+  queueRestoring = true;
+  try {
+    if (tokenToRestore) {
+      try {
+        await deps.suspender.restore(tokenToRestore);
+        deps.logger({ level: "info", event: "music.chat_restored", fields: { source: "queue" } });
+      } catch (err) {
+        restoreError = sanitizeMusicMessage(err instanceof Error ? err.message : String(err));
+        restoreErrorKind = err instanceof ChatRestoreError ? err.kind : null;
+        deps.logger({
+          level: "error",
+          event: "music.chat_restore_failed",
+          fields: { source: "queue", detail: restoreError },
+        });
+      }
     }
+    releaseQueueNpu();
+  } finally {
+    queueRestoring = false;
   }
-  releaseQueueNpu();
   if (restoreErrorKind === "no_room") {
     // Keep the active-song marker on disk so the next chat load retries restoring (brief 086 Q2).
     allowMusicRecoveryRetry();
@@ -1106,12 +1139,75 @@ async function restoreQueueChatUnlocked(
   });
 }
 
+async function pollQueuedJobCompletion(options?: { alreadyLocked?: boolean }): Promise<boolean> {
+  const activeJobId = queueJobId;
+  if (queueToken === null || activeJobId === null || pendingFinishedQueueJobId === activeJobId) {
+    return false;
+  }
+  let st: MusicEngineState;
+  try {
+    st = await deps.engine.state(activeJobId);
+  } catch {
+    return false;
+  }
+  const runFinished = async (terminalState: MusicEngineState): Promise<void> => {
+    if (options?.alreadyLocked) {
+      try {
+        await finishQueuedJob(terminalState);
+      } catch (err) {
+        pendingFinishedQueueJobId = null;
+        await restoreQueueChatUnlocked(sanitizeMusicMessage(err instanceof Error ? err.message : String(err)));
+      }
+      return;
+    }
+    await handleQueuedJobFinished(terminalState);
+  };
+  if (
+    st.jobId === activeJobId &&
+    (st.status === "completed" ||
+      st.status === "cancelled" ||
+      st.status === "failed" ||
+      st.status === "paused")
+  ) {
+    if (pendingFinishedQueueJobId === activeJobId) return false;
+    pendingFinishedQueueJobId = activeJobId;
+    await runFinished(st);
+    return true;
+  }
+    if (st.status === "running" || st.status === "cancelling") {
+      queueJobSawRunningId = activeJobId;
+    }
+  if (st.status === "idle" && queueJobSawRunningId === activeJobId && (!st.jobId || st.jobId === activeJobId)) {
+    // Dropped terminal event where a previously running job returned to idle: check result before marking failed.
+    const maybeResult = await deps.engine.result(activeJobId).catch(() => null);
+    if (pendingFinishedQueueJobId === activeJobId) return false;
+    pendingFinishedQueueJobId = activeJobId;
+    await runFinished({
+      ...st,
+      jobId: activeJobId,
+      status: maybeResult ? "completed" : "failed",
+      error: maybeResult ? null : { code: "engine_failed", detail: "queued song stopped unexpectedly" },
+    });
+    return true;
+  }
+  return false;
+}
+
 async function admitQueueIfReadyUnlocked(
   get: () => MusicStoreState,
   nowId?: string,
 ): Promise<{ admitted: boolean; reason?: string; note?: string }> {
-  const queue = await get().refreshQueue();
+  await pollQueuedJobCompletion({ alreadyLocked: true });
+  const queue = (await deps.engine.getQueueState?.().catch(() => EMPTY_QUEUE)) ?? EMPTY_QUEUE;
+  useMusicAddonStore.setState({ queue });
   const native = deps.engine as { setAdmitReason?: (r: string | null) => Promise<void> };
+  if (!nowId && Date.now() < queueNextRetryAt) {
+    return {
+      admitted: false,
+      reason: "backoff",
+      note: lastQueueRefusalReason ?? undefined,
+    };
+  }
   // Before the chat is asked: it is put away for the picture too, and that is not an answer being written.
   if (getNpuOwner()?.kind === "image") {
     await native.setAdmitReason?.("waiting for an image to finish").catch(() => undefined);
@@ -1135,7 +1231,12 @@ async function admitQueueIfReadyUnlocked(
       reason: queue.items.length === 0 ? "empty" : queue.held ? "held" : "cooling",
     };
   }
-  const targetItem = (nowId ? queue.items.find((q) => q.id === nowId) : undefined) ?? queue.items[0];
+  const targetItem = nowId ? queue.items.find((q) => q.id === nowId) : queue.items[0];
+  if (!targetItem) {
+    const msg = t("music.queue.missingItem");
+    useMusicAddonStore.setState({ statusText: msg, statusTone: "warning" });
+    return { admitted: false, reason: "not_found", note: msg };
+  }
   const targetId = targetItem.id;
   if (queueToken === null) {
     const claim = acquireNpuOwner("music", `queue:${targetId}`);
@@ -1163,6 +1264,7 @@ async function admitQueueIfReadyUnlocked(
   }
   pendingQueuedMeta.set(targetId, targetItem);
   queueJobId = targetId;
+  queueJobSawRunningId = null;
   let started = true;
   let refusedNote: string | null = null;
   let actualJobId = targetId;
@@ -1182,15 +1284,19 @@ async function admitQueueIfReadyUnlocked(
   }
   if (!started) {
     pendingQueuedMeta.delete(targetId);
+    recordQueueRefusal(refusedNote);
     await restoreQueueChatUnlocked(refusedNote);
     return { admitted: false, reason: "start_refused", note: refusedNote ?? undefined };
   }
+  resetQueueRefusalBackoff();
   if (actualJobId !== targetId) {
-    pendingQueuedMeta.set(actualJobId, targetItem);
+    const actualItem = queue.items.find((q) => q.id === actualJobId) ?? targetItem;
+    pendingQueuedMeta.set(actualJobId, actualItem);
     pendingQueuedMeta.delete(targetId);
     queueJobId = actualJobId;
   }
-  await get().refreshQueue();
+  const updatedQueue = (await deps.engine.getQueueState?.().catch(() => EMPTY_QUEUE)) ?? EMPTY_QUEUE;
+  useMusicAddonStore.setState({ queue: updatedQueue });
   return { admitted: true };
 }
 
@@ -1353,6 +1459,7 @@ async function finishQueuedJob(engineState: MusicEngineState): Promise<void> {
         const nextJobId = nextItem.id;
         pendingQueuedMeta.set(nextJobId, nextItem);
         queueJobId = nextJobId;
+        queueJobSawRunningId = null;
         pendingFinishedQueueJobId = null;
         await saveActiveSongMarker({
           jobId: nextJobId,
@@ -1521,6 +1628,8 @@ export interface MusicStoreState {
   saveSong: (song: MusicSongRecord) => Promise<void>;
   deleteSong: (id: string) => Promise<void>;
   retryUnsavedSongs: () => Promise<void>;
+  stopUnconfirmed: boolean;
+  retryStopAndRelease: () => Promise<boolean>;
   deleteAllSongTexts: () => Promise<number>;
 }
 
@@ -1580,6 +1689,9 @@ function attachSubscriptions(): void {
           statusTone: running ? "running" : prev.statusTone,
         }));
         void useMusicAddonStore.getState().updateRestingDim(running && Boolean(engineState.heat));
+        if (running && queueJobId !== null && engineState.jobId === queueJobId) {
+          queueJobSawRunningId = queueJobId;
+        }
         if (
           queueToken !== null &&
           queueJobId !== null &&
@@ -1614,7 +1726,7 @@ function attachSubscriptions(): void {
     if (owner === null && before?.kind === "image" && s.queue.items.length > 0 && !s.queue.held) void s.admitQueueIfReady();
   });
   unsubOwnerRelease = onEngineReleased(() => {
-    if (queueSuspending) return;
+    if (queueSuspending || queueRestoring) return;
     const s = useMusicAddonStore.getState();
     if (!s.isRunning && controller.currentJobId === null && s.queue.items.length > 0 && !s.queue.held) {
       void s.admitQueueIfReady();
@@ -1714,7 +1826,10 @@ export function resetMusicDependenciesForTests(): void {
   queueToken = null;
   releaseQueueNpu();
   queueSuspending = false;
+  queueRestoring = false;
+  resetQueueRefusalBackoff();
   queueJobId = null;
+  queueJobSawRunningId = null;
   pendingFinishedQueueJobId = null;
   queueActionChain = Promise.resolve();
   pendingQueuedMeta.clear();
@@ -1739,6 +1854,7 @@ export function resetMusicDependenciesForTests(): void {
     models: EMPTY_MODELS,
     songs: [],
     unsavedSongs: [],
+    stopUnconfirmed: false,
     unfinishedSongs: [],
     queue: EMPTY_QUEUE,
     waitingForImage: false,
@@ -1922,8 +2038,16 @@ async function runTranscription(
         isRunning: false,
         isPausable: false,
         progressText: "",
-        statusTone: "danger",
-        statusText: formatRestoreStatus(base, outcome.restoreError, outcome.restoreErrorKind),
+        ...(outcome.stopUnconfirmed
+          ? {
+              stopUnconfirmed: true,
+              statusTone: "warning" as const,
+              statusText: t("music.status.stopUnconfirmed"),
+            }
+          : {
+              statusTone: "danger" as const,
+              statusText: formatRestoreStatus(base, outcome.restoreError, outcome.restoreErrorKind),
+            }),
       });
       return null;
     }
@@ -1945,6 +2069,7 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
   models: EMPTY_MODELS,
   songs: [],
   unsavedSongs: [],
+  stopUnconfirmed: false,
   unfinishedSongs: [],
   queue: EMPTY_QUEUE,
   waitingForImage: false,
@@ -2644,8 +2769,16 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
         isRunning: false,
         isPausable: false,
         progressText: "",
-        statusTone: "danger",
-        statusText: formatRestoreStatus(formatEngineError(outcome.error), outcome.restoreError, outcome.restoreErrorKind),
+        ...(outcome.stopUnconfirmed
+          ? {
+              stopUnconfirmed: true,
+              statusTone: "warning" as const,
+              statusText: t("music.status.stopUnconfirmed"),
+            }
+          : {
+              statusTone: "danger" as const,
+              statusText: formatRestoreStatus(formatEngineError(outcome.error), outcome.restoreError, outcome.restoreErrorKind),
+            }),
       });
     } else {
       set({ isRunning: false, isPausable: false, progressText: "" });
@@ -2790,6 +2923,7 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
     appForeground = foreground;
     if (foreground) {
       lastScreenTouchAt = nowMs;
+      await pollQueuedJobCompletion();
       return;
     }
     if (screenDimmed) {
@@ -2917,9 +3051,6 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
     );
     const outcome = await controller.run(effectiveSettings, draft);
     void get().updateRestingDim(false);
-    if (outcome.kind !== "suspend_failed" && outcome.kind !== "suspend_cancelled" && outcome.kind !== "busy" && outcome.kind !== "validation_failed" && outcome.restoreErrorKind === "no_room") {
-      allowMusicRecoveryRetry();
-    }
 
     const formatRestoreStatus = (base: string, err: string | null, kind?: import("./chat-suspender").ChatRestoreErrorKind | null): string => {
       if (!err) return base;
@@ -3012,8 +3143,16 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
         isRunning: false,
         isHashing: false,
         progressText: "",
-        statusTone: "danger",
-        statusText: formatRestoreStatus(base, outcome.restoreError, outcome.restoreErrorKind),
+        ...(outcome.stopUnconfirmed
+          ? {
+              stopUnconfirmed: true,
+              statusTone: "warning" as const,
+              statusText: t("music.status.stopUnconfirmed"),
+            }
+          : {
+              statusTone: "danger" as const,
+              statusText: formatRestoreStatus(base, outcome.restoreError, outcome.restoreErrorKind),
+            }),
       });
     }
 
@@ -3021,6 +3160,7 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
       outcome.kind !== "busy" &&
       outcome.kind !== "validation_failed" &&
       outcome.kind !== "paused" &&
+      !(outcome.kind === "failed" && outcome.stopUnconfirmed) &&
       get().queue.items.length > 0 &&
       !get().queue.held
     ) {
@@ -3117,8 +3257,16 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
         isPausable: false,
         unfinishedSongs,
         progressText: "",
-        statusTone: outcome.error.code === "nothing_to_fix" ? "success" : "danger",
-        statusText: formatRestore(formatEngineError(outcome.error), outcome.restoreError, outcome.restoreErrorKind),
+        ...(outcome.stopUnconfirmed
+          ? {
+              stopUnconfirmed: true,
+              statusTone: "warning" as const,
+              statusText: t("music.status.stopUnconfirmed"),
+            }
+          : {
+              statusTone: outcome.error.code === "nothing_to_fix" ? ("success" as const) : ("danger" as const),
+              statusText: formatRestore(formatEngineError(outcome.error), outcome.restoreError, outcome.restoreErrorKind),
+            }),
       });
     } else if (outcome.kind === "suspend_failed") {
       set({ isRunning: false, isPausable: false, unfinishedSongs, progressText: "", ...notStartedText(outcome) });
@@ -3128,6 +3276,7 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
     if (
       outcome.kind !== "busy" &&
       outcome.kind !== "paused" &&
+      !(outcome.kind === "failed" && outcome.stopUnconfirmed) &&
       get().queue.items.length > 0 &&
       !get().queue.held
     ) {
@@ -3265,8 +3414,16 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
         isRunning: false,
         isPausable: false,
         progressText: "",
-        statusTone: "danger",
-        statusText: formatRestore(formatEngineError(outcome.error), outcome.restoreError, outcome.restoreErrorKind),
+        ...(outcome.stopUnconfirmed
+          ? {
+              stopUnconfirmed: true,
+              statusTone: "warning" as const,
+              statusText: t("music.status.stopUnconfirmed"),
+            }
+          : {
+              statusTone: "danger" as const,
+              statusText: formatRestore(formatEngineError(outcome.error), outcome.restoreError, outcome.restoreErrorKind),
+            }),
       });
     } else if (outcome.kind === "suspend_failed") {
       set({ isRunning: false, isPausable: false, progressText: "", ...notStartedText(outcome) });
@@ -3276,6 +3433,7 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
     if (
       outcome.kind !== "busy" &&
       outcome.kind !== "paused" &&
+      !(outcome.kind === "failed" && outcome.stopUnconfirmed) &&
       get().queue.items.length > 0 &&
       !get().queue.held
     ) {
@@ -3868,9 +4026,31 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
   },
 
   refreshQueue: async () => {
+    await pollQueuedJobCompletion();
     const queue = (await deps.engine.getQueueState?.().catch(() => EMPTY_QUEUE)) ?? EMPTY_QUEUE;
     set({ queue });
     return queue;
+  },
+
+  retryStopAndRelease: async () => {
+    const res = await controller.retryStopAndRelease();
+    if (!res.stopped) {
+      set({
+        stopUnconfirmed: true,
+        statusText: t("music.status.stopUnconfirmed"),
+        statusTone: "warning",
+      });
+      return false;
+    }
+    set({
+      stopUnconfirmed: false,
+      isRunning: false,
+      isPausable: false,
+      progressText: "",
+      statusTone: res.restoreError ? "warning" : "idle",
+      statusText: formatRestoreStatus(t("music.status.idle"), res.restoreError, res.restoreErrorKind),
+    });
+    return true;
   },
 
   addToQueue: async () => {
@@ -4010,9 +4190,12 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
   },
 
   holdQueue: async (hold) => {
+    if (!hold) resetQueueRefusalBackoff();
     await enqueueQueueAction(async () => {
+      await pollQueuedJobCompletion({ alreadyLocked: true });
       await deps.engine.holdQueue?.(hold).catch(() => undefined);
-      const queue = await get().refreshQueue();
+      const queue = (await deps.engine.getQueueState?.().catch(() => EMPTY_QUEUE)) ?? EMPTY_QUEUE;
+      set({ queue });
       if (
         hold &&
         queueToken !== null &&

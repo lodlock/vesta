@@ -1163,10 +1163,12 @@ class LodnarbMusicModule(reactContext: ReactApplicationContext) : ReactContextBa
         runOnMainThread {
             val cleanNow = nowId?.takeIf { it.isNotBlank() }
             val queueBefore = studio.library.queued()
-            val candidate = cleanNow?.let { n -> queueBefore.firstOrNull { it.first == n } } ?: queueBefore.firstOrNull()
+            val candidateIdSelected = MusicBridgeCore.selectQueueCandidate(cleanNow, queueBefore.map { it.first })
+            val candidate = candidateIdSelected?.let { id -> queueBefore.firstOrNull { it.first == id } }
             if (candidate == null) {
                 LodnarbMusicHost.closeAdmission()
-                promise.resolve(buildCheckQueueResult(started = false, jobId = null))
+                val noteOverride = if (cleanNow != null) "That queued song is no longer in the queue." else null
+                promise.resolve(buildCheckQueueResult(started = false, jobId = null, noteOverride = noteOverride))
                 return@runOnMainThread
             }
             val candidateId = candidate.first
@@ -1212,11 +1214,11 @@ class LodnarbMusicModule(reactContext: ReactApplicationContext) : ReactContextBa
         }
     }
 
-    private fun buildCheckQueueResult(started: Boolean, jobId: String?): WritableMap = Arguments.createMap().apply {
+    private fun buildCheckQueueResult(started: Boolean, jobId: String?, noteOverride: String? = null): WritableMap = Arguments.createMap().apply {
         putBoolean("started", started)
         if (jobId != null) putString("jobId", jobId) else putNull("jobId")
         putBoolean("held", studio.queueHeld)
-        val note = studio.queueNote
+        val note = noteOverride ?: studio.queueNote
         if (note != null) putString("note", note) else putNull("note")
         val wait = studio.queueHostWait
         if (wait != null) putString("hostWait", wait) else putNull("hostWait")

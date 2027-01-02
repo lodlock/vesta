@@ -305,4 +305,21 @@ class MusicBridgeCoreTest {
         assertTrue(MusicBridgeCore.isContextExceededError("prefix 1200 + budget 4000 exceeds context 4096"))
         assertFalse(MusicBridgeCore.isContextExceededError("network timeout"))
     }
+
+    @Test fun `brief 092 missed queue terminal state and missing Start now id`() {
+        // Item 1: missed queued song end detection.
+        assertTrue(MusicBridgeCore.isMissedQueueTerminalState("q-1", "q-1", "completed"))
+        assertTrue(MusicBridgeCore.isMissedQueueTerminalState("q-1", "q-1", "failed"))
+        assertTrue(MusicBridgeCore.isMissedQueueTerminalState("q-1", "q-1", "cancelled"))
+        assertTrue(MusicBridgeCore.isMissedQueueTerminalState("q-1", "q-1", "paused"))
+        assertFalse(MusicBridgeCore.isMissedQueueTerminalState("q-1", "q-1", "running"))
+        assertFalse(MusicBridgeCore.isMissedQueueTerminalState("q-1", "q-2", "completed"))
+
+        // Item 4: Start now with a missing id must return null, never the first queued song.
+        assertEquals("q-2", MusicBridgeCore.selectQueueCandidate("q-2", listOf("q-1", "q-2")))
+        assertNull(MusicBridgeCore.selectQueueCandidate("missing", listOf("q-1", "q-2")))
+        assertEquals("q-1", MusicBridgeCore.selectQueueCandidate(null, listOf("q-1", "q-2")))
+        assertEquals("q-1", MusicBridgeCore.selectQueueCandidate("  ", listOf("q-1", "q-2")))
+        assertNull(MusicBridgeCore.selectQueueCandidate(null, emptyList()))
+    }
 }

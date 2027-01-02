@@ -205,6 +205,7 @@ export type MusicRunOutcome =
       kind: "failed";
       jobId: string;
       error: MusicEngineError;
+      stopUnconfirmed?: boolean;
       restoreError: string | null;
       restoreErrorKind?: ChatRestoreErrorKind | null;
     };
@@ -223,6 +224,8 @@ export interface MusicControllerDeps {
   fallbackPollIntervalMs?: number;
   /** Consecutive `engine.state()` rejections tolerated before aborting. Default: 5. */
   maxConsecutivePollFailures?: number;
+  /** Maximum time (ms) to wait while confirming the engine stopped after an error/cancel. Default: 5000. */
+  stopConfirmTimeoutMs?: number;
   /** Optional persistence hook so an OS kill during a song can restore the chat on next launch. */
   onSongStart?: (
     jobId: string,
@@ -233,6 +236,8 @@ export interface MusicControllerDeps {
   /** Updates the persisted marker to `"finished"` as soon as the engine reports success (before DB save). */
   onSongFinished?: (jobId: string, token: ChatSuspendToken, startedAt: number) => Promise<void>;
   onSongSettled?: (jobId: string) => Promise<void>;
+  /** Called in one place whenever restoring the chat after any song fails with `no_room`. */
+  onRestoreNoRoom?: () => void;
   onHashProgress?: (progress: ModelHashProgress) => void;
   onHashDone?: () => void;
 }
@@ -436,14 +441,17 @@ export class MusicController {
   private readonly pollIntervalMs: number;
   private readonly fallbackPollIntervalMs: number;
   private readonly maxConsecutivePollFailures: number;
+  private readonly stopConfirmTimeoutMs: number;
   private readonly onSongStart?: MusicControllerDeps["onSongStart"];
   private readonly onSongFinished?: MusicControllerDeps["onSongFinished"];
   private readonly onSongSettled?: MusicControllerDeps["onSongSettled"];
+  private readonly onRestoreNoRoom?: MusicControllerDeps["onRestoreNoRoom"];
   private readonly onHashProgress?: MusicControllerDeps["onHashProgress"];
   private readonly onHashDone?: MusicControllerDeps["onHashDone"];
   private activeJobId: string | null = null;
   private cancelRequested = false;
   private pauseRequested = false;
+  private pendingStop: { jobId: string; token: ChatSuspendToken; draft?: MusicDraft } | null = null;
   private seq = 1;
 
   constructor(deps: MusicControllerDeps) {
@@ -457,15 +465,116 @@ export class MusicController {
     this.pollIntervalMs = deps.pollIntervalMs ?? 50;
     this.fallbackPollIntervalMs = deps.fallbackPollIntervalMs ?? DEFAULT_FALLBACK_POLL_INTERVAL_MS;
     this.maxConsecutivePollFailures = deps.maxConsecutivePollFailures ?? DEFAULT_MAX_CONSECUTIVE_POLL_FAILURES;
+    this.stopConfirmTimeoutMs = deps.stopConfirmTimeoutMs ?? 5000;
     this.onSongStart = deps.onSongStart;
     this.onSongFinished = deps.onSongFinished;
     this.onSongSettled = deps.onSongSettled;
+    this.onRestoreNoRoom = deps.onRestoreNoRoom;
     this.onHashProgress = deps.onHashProgress;
     this.onHashDone = deps.onHashDone;
   }
 
   get currentJobId(): string | null {
     return this.activeJobId;
+  }
+
+  get hasPendingStop(): boolean {
+    return this.pendingStop !== null;
+  }
+
+  /**
+   * One shared stop-confirmation loop for every kind of song (Create, Fix, New ending, Continue,
+   * Speed test, Transcription). Retries failed state reads until the deadline; if still unproven,
+   * asks `stopEngineProcess()` when offered, and never deletes any file on disk.
+   */
+  private async confirmEngineStopped(
+    jobId: string,
+    opts?: { sendCancel?: boolean },
+  ): Promise<"stopped" | "completed" | "unconfirmed"> {
+    if (opts?.sendCancel !== false) {
+      await this.engine.cancel(jobId).catch(() => undefined);
+    }
+    const deadline = this.now() + Math.max(0, this.stopConfirmTimeoutMs);
+    const stepMs = Math.max(5, Math.min(this.pollIntervalMs, 100));
+    do {
+      try {
+        const st = await this.engine.state(jobId);
+        if (st.jobId === jobId && TERMINAL.has(st.status)) {
+          return st.status === "completed" ? "completed" : "stopped";
+        }
+        if (st.status === "idle") {
+          return "stopped";
+        }
+      } catch {
+        // Transient read failure during stop check: keep retrying until deadline.
+      }
+      if (this.now() >= deadline) break;
+      await new Promise((r) => setTimeout(r, stepMs));
+    } while (this.now() < deadline);
+
+    if (this.engine.stopEngineProcess) {
+      const killed = await this.engine.stopEngineProcess().catch(() => false);
+      if (killed) {
+        try {
+          const st = await this.engine.state(jobId);
+          if (st.status === "idle" || (st.jobId === jobId && TERMINAL.has(st.status))) {
+            return st.status === "completed" ? "completed" : "stopped";
+          }
+        } catch {
+          return "stopped";
+        }
+      }
+    }
+    return "unconfirmed";
+  }
+
+  private async restoreChatAndSettle(
+    jobId: string,
+    token: ChatSuspendToken,
+    draft?: MusicDraft,
+  ): Promise<{ restoreError: string | null; restoreErrorKind: ChatRestoreErrorKind | null }> {
+    let restoreError: string | null = null;
+    let restoreErrorKind: ChatRestoreErrorKind | null = null;
+    try {
+      await this.suspender.restore(token);
+      this.logger({
+        level: "info",
+        event: "music.chat_restored",
+        fields: { jobId },
+      });
+    } catch (err) {
+      restoreError = sanitizeMusicMessage(err instanceof Error ? err.message : String(err), draft);
+      restoreErrorKind = err instanceof ChatRestoreError ? err.kind : null;
+      this.logger({
+        level: "error",
+        event: "music.chat_restore_failed",
+        fields: { jobId, detail: restoreError },
+      });
+    }
+    if (restoreErrorKind === "no_room") {
+      this.onRestoreNoRoom?.();
+    } else {
+      await this.onSongSettled?.(jobId).catch(() => undefined);
+    }
+    return { restoreError, restoreErrorKind };
+  }
+
+  /** Retries confirming that a previously unconfirmed job stopped; releases chat & NPU once proven. */
+  async retryStopAndRelease(): Promise<{
+    stopped: boolean;
+    restoreError: string | null;
+    restoreErrorKind: ChatRestoreErrorKind | null;
+  }> {
+    const pending = this.pendingStop;
+    if (!pending) return { stopped: true, restoreError: null, restoreErrorKind: null };
+    const status = await this.confirmEngineStopped(pending.jobId, { sendCancel: true });
+    if (status === "unconfirmed") {
+      return { stopped: false, restoreError: null, restoreErrorKind: null };
+    }
+    this.pendingStop = null;
+    const restored = await this.restoreChatAndSettle(pending.jobId, pending.token, pending.draft);
+    releaseNpuOwner("music", pending.jobId);
+    return { stopped: true, ...restored };
   }
 
   async run(settings: MusicSettings, draft: MusicDraft): Promise<MusicRunOutcome> {
@@ -523,27 +632,12 @@ export class MusicController {
 
     const cancelAndConfirmStopped = async (): Promise<boolean> => {
       if (!engineStartAccepted) return false;
-      await this.engine.cancel(jobId).catch(() => undefined);
-      const deadline = Date.now() + 5000;
-      while (Date.now() < deadline) {
-        try {
-          const st = await this.engine.state(jobId);
-          if (st.jobId === jobId && TERMINAL.has(st.status)) {
-            if (st.status === "completed") {
-              jobCompleted = true;
-              return false;
-            }
-            return true;
-          }
-          if (st.status === "idle") {
-            return true;
-          }
-        } catch {
-          return false;
-        }
-        await new Promise((r) => setTimeout(r, Math.max(10, Math.min(this.pollIntervalMs, 100))));
+      const res = await this.confirmEngineStopped(jobId, { sendCancel: true });
+      if (res === "completed") {
+        jobCompleted = true;
+        return false;
       }
-      return false;
+      return res === "stopped";
     };
 
     try {
@@ -811,31 +905,24 @@ export class MusicController {
       outcome = { kind: "failed", jobId, error: { code: "engine_failed", detail }, restoreError: null };
       return outcome;
     } finally {
-      if (token) {
-        try {
-          await this.suspender.restore(token);
-          this.logger({
-            level: "info",
-            event: "music.chat_restored",
-            fields: { jobId },
-          });
-        } catch (err) {
-          restoreError = sanitizeMusicMessage(err instanceof Error ? err.message : String(err), draft);
-          restoreErrorKind = err instanceof ChatRestoreError ? err.kind : null;
-          this.logger({
-            level: "error",
-            event: "music.chat_restore_failed",
-            fields: { jobId, detail: restoreError },
-          });
+      const stopUnconfirmed = Boolean(token && engineStartAccepted && !jobCompleted && !engineConfirmedStopped);
+      if (stopUnconfirmed && token) {
+        // Keep chat suspended, NPU claimed, and song files untouched until stop is proven.
+        this.pendingStop = { jobId, token, draft };
+        if (outcome && outcome.kind === "failed") {
+          outcome.stopUnconfirmed = true;
         }
-        if (restoreErrorKind !== "no_room") {
-          await this.onSongSettled?.(jobId).catch(() => undefined);
+      } else {
+        if (token) {
+          const restored = await this.restoreChatAndSettle(jobId, token, draft);
+          restoreError = restored.restoreError;
+          restoreErrorKind = restored.restoreErrorKind;
         }
+        releaseNpuOwner("music", jobId);
       }
       this.activeJobId = null;
       this.cancelRequested = false;
       this.pauseRequested = false;
-      releaseNpuOwner("music", jobId);
       if (outcome && outcome.kind !== "suspend_failed" && outcome.kind !== "suspend_cancelled") {
         outcome.restoreError = restoreError;
         if (restoreErrorKind !== null) {
@@ -1090,29 +1177,34 @@ export class MusicController {
       return outcome;
     } catch (err) {
       if (engineStartAccepted && !jobCompleted && !engineConfirmedStopped) {
-        await this.engine.cancel(jobId).catch(() => undefined);
+        const stopRes = await this.confirmEngineStopped(jobId, { sendCancel: true });
+        if (stopRes === "completed") {
+          jobCompleted = true;
+        } else if (stopRes === "stopped") {
+          engineConfirmedStopped = true;
+        }
       }
       const detail = sanitizeMusicMessage(err instanceof Error ? err.message : String(err));
       outcome = { kind: "failed", jobId, error: { code: "engine_failed", detail }, restoreError: null };
       return outcome;
     } finally {
-      if (token) {
-        try {
-          await this.suspender.restore(token);
-          this.logger({ level: "info", event: "music.chat_restored", fields: { jobId } });
-        } catch (err) {
-          restoreError = sanitizeMusicMessage(err instanceof Error ? err.message : String(err));
-          restoreErrorKind = err instanceof ChatRestoreError ? err.kind : null;
-          this.logger({ level: "error", event: "music.chat_restore_failed", fields: { jobId, detail: restoreError } });
+      const stopUnconfirmed = Boolean(token && engineStartAccepted && !jobCompleted && !engineConfirmedStopped);
+      if (stopUnconfirmed && token) {
+        this.pendingStop = { jobId, token };
+        if (outcome && outcome.kind === "failed") {
+          outcome.stopUnconfirmed = true;
         }
-        if (restoreErrorKind !== "no_room") {
-          await this.onSongSettled?.(jobId).catch(() => undefined);
+      } else {
+        if (token) {
+          const restored = await this.restoreChatAndSettle(jobId, token);
+          restoreError = restored.restoreError;
+          restoreErrorKind = restored.restoreErrorKind;
         }
+        releaseNpuOwner("music", jobId);
       }
       this.activeJobId = null;
       this.cancelRequested = false;
       this.pauseRequested = false;
-      releaseNpuOwner("music", jobId);
       if (outcome && outcome.kind !== "suspend_failed" && outcome.kind !== "suspend_cancelled") {
         outcome.restoreError = restoreError;
         if (restoreErrorKind !== null) outcome.restoreErrorKind = restoreErrorKind;
