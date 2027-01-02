@@ -41,7 +41,7 @@ import {
   translateMusicKey,
 } from "../lib/music/template";
 import type { MusicAbcConvertResult, MusicSongTags } from "../lib/music/engine";
-import { LODNARB_PTE_THEME } from "../lib/music/theme";
+import { resolveThemeAppearance, useAddonThemeStore } from "../lib/pte-theme/store";
 import { semanticSamplingPresetForMode, type MusicModelId, type MusicNumericSettingKey, type MusicSongRecord } from "../lib/music/types";
 import { t } from "../lib/strings";
 import { colors, radii, spacing, typography } from "../lib/theme";
@@ -148,6 +148,9 @@ export default function MusicScreen() {
   const updateField = useMusicAddonStore((s) => s.updateField);
   const clearRevealForPanel = useMusicAddonStore((s) => s.clearRevealForPanel);
 
+  const activeTheme = useAddonThemeStore((s) => s.activeTheme);
+  const themeLoaded = useAddonThemeStore((s) => s.loaded);
+  const hydrateTheme = useAddonThemeStore((s) => s.hydrate);
   const [activeScreenId, setActiveScreenId] = useState<string>(MUSIC_SCREEN_COMPOSE);
   const [renameTarget, setRenameTarget] = useState<MusicSongRecord | null>(null);
   const [renameText, setRenameText] = useState("");
@@ -168,6 +171,12 @@ export default function MusicScreen() {
     setConverterResult(null);
     setConverterStatus("");
   }, []);
+
+  useEffect(() => {
+    if (!themeLoaded) {
+      void hydrateTheme();
+    }
+  }, [themeLoaded, hydrateTheme]);
 
   useEffect(() => {
     if (!loaded) {
@@ -925,8 +934,8 @@ export default function MusicScreen() {
         definition={MUSIC_UI_TEMPLATE}
         hostId="lodnarb"
         profileId="default"
-        appearance="light"
-        theme={LODNARB_PTE_THEME}
+        appearance={resolveThemeAppearance(activeTheme, "light")}
+        theme={activeTheme}
         actionPrefixes={ACTION_PREFIXES}
         handlers={handlers}
         controlledState={controlledState}

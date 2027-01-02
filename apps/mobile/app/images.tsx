@@ -8,7 +8,7 @@ import { useRouter } from "expo-router";
 import { createDefaultComponentRegistry } from "@postcog/components-react-native";
 import type { ActionHandler, AppStateMap, ConfirmationRequest } from "@postcog/core";
 import { HostedPage } from "../components/music/HostedPage";
-import { LODNARB_PTE_THEME } from "../lib/music/theme";
+import { resolveThemeAppearance, useAddonThemeStore } from "../lib/pte-theme/store";
 import {
   IMAGES_ACTION_PREFIX,
   IMAGES_SCREEN_MAIN,
@@ -60,6 +60,14 @@ export default function ImagesScreen() {
   const shareGalleryItem = useModuleHostStore((s) => s.shareGalleryItem);
   const deleteGalleryItem = useModuleHostStore((s) => s.deleteGalleryItem);
 
+  const activeTheme = useAddonThemeStore((s) => s.activeTheme);
+  const themeLoaded = useAddonThemeStore((s) => s.loaded);
+  const hydrateTheme = useAddonThemeStore((s) => s.hydrate);
+  useEffect(() => {
+    if (!themeLoaded) {
+      void hydrateTheme();
+    }
+  }, [themeLoaded, hydrateTheme]);
   const [selected, setSelected] = useState<ImageGalleryItem | null>(null);
 
   useEffect(() => {
@@ -215,8 +223,8 @@ export default function ImagesScreen() {
           definition={resolved.definition}
           hostId="lodnarb"
           profileId="default"
-          appearance="dark"
-          theme={LODNARB_PTE_THEME}
+          appearance={resolveThemeAppearance(activeTheme, "light")}
+          theme={activeTheme}
           actionPrefixes={ACTION_PREFIXES}
           handlers={handlers}
           controlledState={controlledState}

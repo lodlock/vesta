@@ -262,7 +262,7 @@ export class DocumentPickerMusicFilePicker implements MusicFilePicker {
 export async function deleteCachedPickedAudio(uri: string): Promise<void> {
   if (!uri || !uri.startsWith("file://")) return;
   try {
-    const FS = require("expo-file-system") as {
+    const FS = require("expo-file-system/legacy") as {
       cacheDirectory?: string | null;
       deleteAsync?: (fileUri: string, opts?: { idempotent?: boolean }) => Promise<void>;
     };

@@ -21,4 +21,6 @@
     <cache-path name="music_share" path="music-share/" />
     <!-- Single staged PNG when sharing a generated image (never exposes models/, DB, or prompts). -->
     <cache-path name="image_share" path="image-share/" />
+    <!-- Single staged JSON file when exporting an add-on PTE theme. -->
+    <cache-path name="theme_share" path="theme-share/" />
 </paths>

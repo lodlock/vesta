@@ -24,6 +24,7 @@ import {
 } from "../../lib/orchestrator/knowledge-manager";
 import { ComputeDefault } from "../ComputeModes";
 import { BackgroundMemories } from "./BackgroundMemories";
+import { AddOnThemeCard } from "./AddOnThemeCard";
 import { CloudBackupSetting } from "./CloudBackupSetting";
 import { ShakeReportSettings } from "./ShakeReportSettings";
 import { isRouterAvailable } from "../../lib/native/router-spike";
@@ -1013,6 +1014,7 @@ export default function SettingsScreen() {
       <Text style={styles.sectionTitle}>{t("music.addons.section")}</Text>
       <View style={styles.card}>
         <MusicAddonSwitch />
+        <AddOnThemeCard />
       </View>
 
       {/* About section */}
