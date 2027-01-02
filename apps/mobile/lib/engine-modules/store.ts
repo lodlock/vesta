@@ -15,6 +15,7 @@ import {
   CATALOG_SOURCES_CONFIG_KEY,
   OFFICIAL_SOURCE_ID,
   OFFICIAL_SOURCE_NAME,
+  compareSemver,
   createDefaultCatalogSources,
   fetchCatalogIndex,
   fetchExploreDetails,
@@ -553,23 +554,23 @@ export const useModuleHostStore = create<ModuleHostStoreState>((set, get) => ({
               // Skip unreadable/invalid manifest on disk.
             }
           }
-          // Brief 103 #1: Only expose versions referenced by pointer.json. A version left in
-          // versions/ after a kill between promoteStaging and writePointer is never used or listed.
-          const current = dm.current && versions[dm.current] ? dm.current : null;
-          if (current) {
+          // Brief 108 A: List every healthy version reported natively (interrupted installs are
+          // already hidden and cleaned up via `.activating` in native code). If pointer.json is
+          // missing or unreadable, pick the newest healthy version and rewrite the pointer.
+          const verKeys = Object.keys(versions).sort(compareSemver);
+          if (verKeys.length > 0) {
+            const hasUsableCurrent = Boolean(dm.current && versions[dm.current]);
+            const current = hasUsableCurrent ? dm.current! : verKeys[verKeys.length - 1]!;
             const previous = dm.previous && dm.previous !== current && versions[dm.previous] ? dm.previous : null;
-            const pointedVersions: Record<string, InstalledVersionRecord> = {
-              [current]: versions[current]!,
-            };
-            if (previous) {
-              pointedVersions[previous] = versions[previous]!;
+            if (!hasUsableCurrent) {
+              await native.writeModulePointer?.(dm.id, current, previous)?.catch(() => undefined);
             }
             rebuilt[dm.id] = {
               id: dm.id,
-              kind: pointedVersions[current]!.kind,
+              kind: versions[current]!.kind,
               currentVersion: current,
               previousVersion: previous,
-              versions: pointedVersions,
+              versions,
             };
           }
         }

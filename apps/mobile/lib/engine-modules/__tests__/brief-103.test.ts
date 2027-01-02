@@ -43,6 +43,7 @@ const mockNative = {
   }[]),
   listGalleryFiles: jest.fn(async () => []),
   isModelVerified: jest.fn(async () => false),
+  writeModulePointer: jest.fn(async () => undefined),
   fetchCatalogText: jest.fn(),
   removeStaging: jest.fn(async () => undefined),
 };
@@ -201,33 +202,83 @@ describe("Brief 103 #1: activateModuleVersion removes broken promoted version sa
     expect(casePrevious.removedVersions).toEqual([]);
   });
 
-  it("does not select an unpointed version after a kill between promote and writePointer", async () => {
+  it("keeps all three healthy versions listed when pointer.json is valid (Brief 108 A)", async () => {
     resetImageRecoveryForTests();
+    mockNative.writeModulePointer.mockClear();
     mockNative.listInstalledOnDisk.mockResolvedValue([
       {
-        id: "lodnarb.test.killed",
+        id: "lodnarb.test.three",
+        current: "0.1.2",
+        previous: "0.1.1",
+        versions: [
+          { version: "0.1.0", manifestJson: makeManifestJson("lodnarb.test.three", "0.1.0"), sizeBytes: 100 },
+          { version: "0.1.1", manifestJson: makeManifestJson("lodnarb.test.three", "0.1.1"), sizeBytes: 100 },
+          { version: "0.1.2", manifestJson: makeManifestJson("lodnarb.test.three", "0.1.2"), sizeBytes: 100 },
+        ],
+      },
+    ]);
+    await useModuleHostStore.getState().load();
+    const mod = useModuleHostStore.getState().registry.modules["lodnarb.test.three"];
+    expect(mod?.currentVersion).toBe("0.1.2");
+    expect(mod?.previousVersion).toBe("0.1.1");
+    expect(Object.keys(mod?.versions ?? {}).sort()).toEqual(["0.1.0", "0.1.1", "0.1.2"]);
+    expect(mockNative.writeModulePointer).not.toHaveBeenCalled();
+  });
+
+  it("picks newest healthy version and rewrites pointer when pointer.json is missing or broken (Brief 108 A)", async () => {
+    resetImageRecoveryForTests();
+    mockNative.writeModulePointer.mockClear();
+    mockNative.listInstalledOnDisk.mockResolvedValue([
+      {
+        id: "lodnarb.test.noptr",
         current: null,
         previous: null,
         versions: [
-          { version: "1.0.0", manifestJson: makeManifestJson("lodnarb.test.killed", "1.0.0"), sizeBytes: 100 },
+          { version: "0.1.0", manifestJson: makeManifestJson("lodnarb.test.noptr", "0.1.0"), sizeBytes: 100 },
+          { version: "0.10.0", manifestJson: makeManifestJson("lodnarb.test.noptr", "0.10.0"), sizeBytes: 100 },
+          { version: "0.2.0", manifestJson: makeManifestJson("lodnarb.test.noptr", "0.2.0"), sizeBytes: 100 },
         ],
       },
+      {
+        id: "lodnarb.test.brokenptr",
+        current: "9.9.9",
+        previous: "0.1.0",
+        versions: [
+          { version: "0.1.0", manifestJson: makeManifestJson("lodnarb.test.brokenptr", "0.1.0"), sizeBytes: 100 },
+          { version: "0.1.1", manifestJson: makeManifestJson("lodnarb.test.brokenptr", "0.1.1"), sizeBytes: 100 },
+          { version: "0.1.2", manifestJson: "{not-json", sizeBytes: 100 },
+        ],
+      },
+    ]);
+    await useModuleHostStore.getState().load();
+    const reg = useModuleHostStore.getState().registry;
+    expect(reg.modules["lodnarb.test.noptr"]?.currentVersion).toBe("0.10.0");
+    expect(reg.modules["lodnarb.test.noptr"]?.previousVersion).toBeNull();
+    expect(Object.keys(reg.modules["lodnarb.test.noptr"]?.versions ?? {}).sort()).toEqual(["0.1.0", "0.10.0", "0.2.0"]);
+    expect(mockNative.writeModulePointer).toHaveBeenCalledWith("lodnarb.test.noptr", "0.10.0", null);
+
+    expect(reg.modules["lodnarb.test.brokenptr"]?.currentVersion).toBe("0.1.1");
+    expect(reg.modules["lodnarb.test.brokenptr"]?.previousVersion).toBe("0.1.0");
+    expect(Object.keys(reg.modules["lodnarb.test.brokenptr"]?.versions ?? {}).sort()).toEqual(["0.1.0", "0.1.1"]);
+    expect(mockNative.writeModulePointer).toHaveBeenCalledWith("lodnarb.test.brokenptr", "0.1.1", "0.1.0");
+  });
+
+  it("keeps an interrupted install hidden when native omits it via .activating (Brief 108 A)", async () => {
+    resetImageRecoveryForTests();
+    mockNative.listInstalledOnDisk.mockResolvedValue([
       {
         id: "lodnarb.test.upgrade",
         current: "1.0.0",
         previous: null,
         versions: [
           { version: "1.0.0", manifestJson: makeManifestJson("lodnarb.test.upgrade", "1.0.0"), sizeBytes: 100 },
-          { version: "2.0.0", manifestJson: makeManifestJson("lodnarb.test.upgrade", "2.0.0"), sizeBytes: 100 },
         ],
       },
     ]);
     await useModuleHostStore.getState().load();
-    const reg = useModuleHostStore.getState().registry;
-    expect(reg.modules["lodnarb.test.killed"]).toBeUndefined();
-    expect(reg.modules["lodnarb.test.upgrade"]?.currentVersion).toBe("1.0.0");
-    expect(reg.modules["lodnarb.test.upgrade"]?.previousVersion).toBeNull();
-    expect(reg.modules["lodnarb.test.upgrade"]?.versions["2.0.0"]).toBeUndefined();
+    const mod = useModuleHostStore.getState().registry.modules["lodnarb.test.upgrade"];
+    expect(mod?.currentVersion).toBe("1.0.0");
+    expect(Object.keys(mod?.versions ?? {})).toEqual(["1.0.0"]);
   });
 });
 

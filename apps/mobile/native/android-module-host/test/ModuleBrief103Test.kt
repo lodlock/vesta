@@ -119,6 +119,23 @@ class ModuleBrief103Test {
             assertFalse("Unpointed 2.0.0 must be removed at next start", File(root, "$id/versions/2.0.0").exists())
             assertTrue("Pointed 1.0.0 must remain", File(root, "$id/versions/1.0.0/manifest.json").isFile)
             assertFalse("Activating marker must be cleared", File(root, "$id/.activating").exists())
+            // Case B: even when pointer.json is missing or unreadable, an interrupted .activating version stays hidden.
+            val noPtrRoot = tempRoot("lodnarb_108_noptr_")
+            try {
+                writeManifest(File(noPtrRoot, "$id/versions/1.0.0"), id, "1.0.0")
+                writeManifest(File(noPtrRoot, "$id/.staging/2.0.0"), id, "2.0.0")
+                ModuleFileInstaller.promoteStaging(noPtrRoot, id, "2.0.0")
+                val listedNoPtr = ModuleFileInstaller.listInstalledModulesOnDisk(noPtrRoot)
+                assertEquals(1, listedNoPtr.size)
+                @Suppress("UNCHECKED_CAST")
+                val versNoPtr = listedNoPtr[0]["versions"] as List<Map<String, Any?>>
+                assertEquals(listOf("1.0.0"), versNoPtr.map { it["version"] })
+                ModuleFileInstaller.cleanupStaleStaging(noPtrRoot)
+                assertFalse(File(noPtrRoot, "$id/versions/2.0.0").exists())
+                assertTrue(File(noPtrRoot, "$id/versions/1.0.0/manifest.json").isFile)
+            } finally {
+                cleanup(noPtrRoot)
+            }
         } finally {
             cleanup(root)
         }
